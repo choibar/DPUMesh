@@ -8,7 +8,9 @@
 node pool을 선택한다. [peer_node_pool.c](peer_node_pool.c)는 signed required peer/방향,
 단일 pinned control session, node IPsec association과 raw QP grant를 관리하고 Rust worker가
 요청 없이 H2를 prewarm한다. `DPUMESH_NODE_POOL_FIXTURE=1`은 별도의 시험용 RPC policy와
-Host backend 연결을 활성화한다. 운영 request별 Linkerd policy/discovery 연결은 C단계다.
+Host backend 연결을 활성화한다. C단계의 `node_pool_http.rs`와 app `node_pool.rs`는 검증된
+source Host origin·VIP discovery를 공유 H2에 연결하고 RPC마다 실제 Linkerd policy를 적용한다.
+이 경로에서는 B fixture를 끈다. [진행 상태와 검증](../../../design/RDMA_NODE_POOL.md)을 참고한다.
 
 ## 한눈에 보는 구성
 

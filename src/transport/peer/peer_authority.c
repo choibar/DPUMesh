@@ -202,6 +202,11 @@ static int registration_authorized(const struct peer_authority *a,
 
     /* Readiness removes a Service endpoint; it does not invalidate the Pod's
      * identity. Service membership is checked separately when opening a pair. */
+    if(pod->name[0]) {
+        char workload[DMESH_WORKLOAD_MAX];
+        int n=snprintf(workload,sizeof(workload),"{\"ns\":\"%s\",\"pod\":\"%s\"}",pod->namespace_name,pod->name);
+        if(n<0 || n>=(int)sizeof(workload) || strcmp(workload,r->identity.workload)) return 0;
+    }
     return 1;
 }
 

@@ -35,8 +35,8 @@ worker counts other than one; it does not silently take a minimum/remap workers.
 
 Run both DPUs with `DPUMESH_PEER_POOL=node-h2`, `DMESH_NUM_WORKERS=1`, and
 `DPUMESH_NODE_POOL_FIXTURE=1`. The latter enables **development fixture policy**
-and a probe listener on DPU loopback port 17270. Production per-request Linkerd
-policy and the source Host/VIP connector belong to stage C. With no receiving
+and a probe listener on DPU loopback port 17270. The Stage C source Host/VIP
+and per-request Linkerd policy path below runs with this flag disabled. With no receiving
 adapter, incoming streams are refused.
 
 Before starting application Pods, verify `/ready` is 503 with a required peer
@@ -59,6 +59,39 @@ destination dynamically creates its worker-local native Host DMA backend.
 The probe injects the source RPC on the DPU; it does not validate the source
 Host DMA/Linkerd policy path. Stop both runtimes and experiment helpers after
 testing. Hardware evidence is kept separately from memory-carrier unit tests.
+
+## Stage C Host/VIP and request policy
+
+Use node-H2 mode with `DPUMESH_NODE_POOL_FIXTURE=0`. The normal DMA acceptor
+installs the receiving request adapter on its worker. Source requests carry
+their verified registration and original destination through outbound policy,
+discovery and replica selection. The connector validates that selection against
+the signed Service UID, endpoint Pod UID and port before opening a stream on
+the already prewarmed H2. A missing lane or managed topology mismatch fails;
+there is no managed TCP fallback or request-triggered D2D handshake.
+
+The controller emits signed Pod names and Service UIDs. Its node-pool mode
+advertises endpoints only for one IPv4/TCP port with equal Service/endpoint
+port, matching EndpointSlice Service owner UID, namespace, Pod UID/IP/node.
+Unsupported Service VIPs remain managed but have no admissible endpoint.
+
+Each receiving RPC reconstructs source IP/ServiceAccount identity and uses
+the signed destination Pod name/namespace to discover its actual Linkerd
+inbound HTTP policy. Policy stores start denied; method/path/header checks,
+filters and local rate limits run before Host backend creation. A controller
+stream ending or policy update retires affected RPCs. Cached Host H2 backends
+retain only the destination registration, and apply no first-caller identity.
+
+For a development VIP test, `DMESH_ROUTES` may point to the existing validated
+routing manifest consumed by mock policy/destination services; `run-dpu.sh`
+then unsets the incompatible direct-endpoint `MOCK_POLICY_ECHO_TARGET` setting.
+Manifest selections are still checked against signed Kubernetes authority.
+Use the native Host `channel-bench` client with `DPUMESH_SERVICE_IP` set to the
+Service VIP and `DPUMESH_SERVICE_PORT` to its port. This exercises source Host
+DMA and real Linkerd policy code with fixture control-plane responses.
+Initial coverage is one worker and HTTP/2; no large-layout performance claim
+follows from this test. Stop all experiment helpers and restore controller
+selection after testing.
 
 ## Build and run
 

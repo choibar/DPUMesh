@@ -46,6 +46,40 @@ int peer_node_pool_lane_detach(struct peer_node_pool_worker *, unsigned slot, ui
 long peer_node_pool_lane_read(struct peer_node_pool_worker *, unsigned, uint64_t, void *, size_t);
 long peer_node_pool_lane_write(struct peer_node_pool_worker *, unsigned, uint64_t, const void *, size_t);
 int peer_node_pool_transport_ready(struct peer_node_pool *);
+int peer_node_pool_lane_valid(struct peer_node_pool_worker *, unsigned, uint64_t);
+struct peer_node_rpc_workload {
+    uint32_t ip;
+    char uid[DMESH_POD_UID_MAX], node[DMESH_K8S_NAME_MAX];
+    char namespace_name[DMESH_K8S_NAMESPACE_MAX], service_account[DMESH_K8S_NAME_MAX];
+    char name[DMESH_K8S_NAME_MAX];
+};
+/* Immutable per-request authority pin, never a Pod-pair transport context.
+ * The local registration watch keeps authority alive until RPC/IO retirement. */
+struct peer_node_rpc {
+    uint64_t session, epoch, generation;
+    uint32_t vip;
+    uint16_t port, vip_port, worker;
+    uint8_t outgoing;
+    const _Atomic unsigned *active;
+    struct peer_authority *authority;
+    const _Atomic unsigned *source_active;
+    uint64_t source_session, source_epoch;
+    struct peer_node_rpc_workload source, destination;
+    char service_key[DMESH_K8S_NAMESPACE_MAX + DMESH_SVC_NAME_MAX];
+    char service_uid[DMESH_POD_UID_MAX];
+};
+_Static_assert(sizeof(struct peer_node_rpc)==2064,"node RPC Rust/C ABI");
+int peer_node_pool_rpc_source(struct peer_node_pool_worker *, unsigned, uint64_t,
+    const struct peer_flow_origin *, uint32_t original_ip, uint16_t original_port,
+    uint32_t endpoint_ip, uint16_t endpoint_port, struct peer_node_rpc *);
+int peer_node_pool_rpc_destination(struct peer_node_pool_worker *, unsigned, uint64_t,
+    const char *source_uid, const char *destination_uid, uint16_t port, struct peer_node_rpc *);
+int peer_node_pool_rpc_active(const struct peer_node_rpc *);
+int peer_node_pool_rpc_local(struct peer_node_pool_worker *, const struct peer_flow_origin *,
+    uint32_t original_ip, uint16_t original_port, uint32_t endpoint_ip, uint16_t endpoint_port,
+    struct peer_node_rpc *);
+int peer_node_pool_rpc_backend(const struct peer_node_rpc *, struct peer_node_rpc *);
+void peer_node_pool_rpc_release(struct peer_node_rpc *);
 /* Stage-B fixture only: topology placement + exact local registration. This
  * does not implement Linkerd request policy; production adapters must add it. */
 struct peer_node_fixture_destination {

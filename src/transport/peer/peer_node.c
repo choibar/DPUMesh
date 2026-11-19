@@ -71,7 +71,29 @@ int peer_node_remote(uint32_t ip, uint16_t port)
     pthread_mutex_unlock(&route_lock);
     return result;
 }
+int peer_node_managed(uint32_t ip)
+{
+    pthread_mutex_lock(&route_lock);
+    struct peer_authority_view *v=route_node?peer_authority_acquire(route_node->authority):NULL;
+    const struct dmesh_topology_tables *t=peer_authority_tables(v);
+    int result=0;
+    for(size_t i=0;t && i<t->pod_count;i++) result |= htonl(t->pods[i].ip_be)==ip;
+    for(size_t i=0;t && i<t->service_count;i++) result |= htonl(t->services[i].cluster_ip_be)==ip;
+    peer_authority_release(v);
+    pthread_mutex_unlock(&route_lock);
+    return result;
+}
 
+int peer_node_rpc_local(unsigned worker,const struct peer_flow_origin *origin,uint32_t original_ip,
+    uint16_t original_port,uint32_t endpoint_ip,uint16_t endpoint_port,struct peer_node_rpc *out)
+{
+    pthread_mutex_lock(&route_lock);
+    int rc=EACCES;
+    if(route_node && route_node->pool && worker<route_node->count)
+        rc=peer_node_pool_rpc_local(route_node->workers[worker].pool,origin,original_ip,original_port,
+            endpoint_ip,endpoint_port,out);
+    pthread_mutex_unlock(&route_lock);return rc;
+}
 static uint64_t now_ns(void)
 {
     struct timespec t;

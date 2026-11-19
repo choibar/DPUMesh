@@ -10,6 +10,16 @@ worker-local backend creation requests and pinned-registration admission. It
 requires the DOCA SDK and prebuilt transport archives (`ninja -C src/transport/build`);
 the tests use DmeshIo fixtures and open no device or real Host channel.
 
+The C-stage node-pool test also checks real signed UID/Service/VIP authority
+pins, an unregistered destination, a source with no Service endpoint, wrong
+VIP/port/source/generation, same-IP Pod replacement and local/remote registration
+revocation. Its Host backend pin does not retain the first caller. The DOCA
+tests cover late RPC guard pointers and policy-cancelled body admission.
+`cargo test -p linkerd-app-inbound --lib policy:: --locked` includes distinct
+caller IP/identity checks on one backend, live policy changes, deny-before-data
+and closed/error/EOF policy streams. These are host-only policy/NIC fixtures;
+native Host/VIP validation is recorded separately in hardware artifacts.
+
 | Test | Covers |
 |---|---|
 | `peer_node_pool_test` and `--quarantine` | Signed no-Pod deployment; mandatory node-H2 ALPN, one pinned mTLS control independent of H2 direction, exact worker/revision contract and rollback rejection; matching directional exporter material, RX/TX barriers before QP activation, delayed bootstrap/H2 attach, single owner, raw bytes; immediate producer gate before BLOCK reaches worker, reader retirement and failed destroy retaining quarantine/NotReady. Uses real TLS/control/association with fake NIC/crypto. |

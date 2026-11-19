@@ -12,8 +12,8 @@ The document grammar is design/CONTROL.md's, one record per line:
 
     version=<u64, strictly increasing>
     node=<name>,<rdma-ip>:<port>,<dpu-pub-hex64>
-    pod=<pod-uid>,<node>,<namespace>,<service-account>,<pod-ipv4>
-    service=<namespace>/<name>,<cluster-ipv4>:<port>
+    pod=<pod-uid>,<node>,<namespace>,<service-account>,<pod-ipv4>[,<pod-name>]
+    service=<namespace>/<name>,<cluster-ipv4>:<port>[,<service-uid>]
     endpoint=<namespace>/<name>,<pod-uid>
     protected=<namespace>/<name>
     signature=<key-id>,<hex128>
@@ -303,6 +303,7 @@ def build_body(
     slices: list[dict[str, Any]],
     protected: list[str],
     log=lambda message: None,
+    node_pool: bool = False,
 ) -> str:
     lines = [f"version={version}"]
     if len(node_lines) > GEN_NODE_MAX:
@@ -312,6 +313,7 @@ def build_body(
     lines.extend(node_lines)
 
     pod_uids: set[str] = set()
+    pod_placements: dict[str, tuple[str,str,str]] = {}
     for pod in pods:
         metadata = pod.get("metadata", {})
         spec = pod.get("spec", {})
@@ -326,13 +328,18 @@ def build_body(
         if uid in pod_uids:
             continue
         pod_uids.add(uid)
-        lines.append(f"pod={uid},{node},{namespace},{account},{ip}")
+        pod_placements[uid] = (ip,node,namespace)
+        name = str(metadata.get("name") or "")
+        suffix = f",{name}" if name else ""
+        lines.append(f"pod={uid},{node},{namespace},{account},{ip}{suffix}")
     if len(pod_uids) > GEN_POD_MAX:
         raise ControllerError(
             f"{len(pod_uids)} pods exceed GEN_POD_MAX={GEN_POD_MAX}; refused, not truncated"
         )
 
     service_keys: set[str] = set()
+    service_ports: dict[str, int] = {}
+    service_uids: dict[str, str] = {}
     for service in services:
         metadata = service.get("metadata", {})
         spec = service.get("spec", {})
@@ -344,8 +351,16 @@ def build_body(
         port = ports[0].get("port")
         if not isinstance(port, int) or not 0 < port < 65536:
             continue
+        supported = (len(ports) == 1 and ports[0].get("protocol", "TCP") == "TCP"
+                     and ports[0].get("targetPort", port) == port)
+        if node_pool and not supported:
+            log(f"skipping unsupported node-pool Service ports: {key}")
         service_keys.add(key)
-        lines.append(f"service={key},{cluster_ip}:{port}")
+        service_ports[key] = port if supported else 0
+        uid = str(metadata.get("uid") or "")
+        service_uids[key] = uid
+        suffix = f",{uid}" if POD_UID_RE.fullmatch(uid) else ""
+        lines.append(f"service={key},{cluster_ip}:{port}{suffix}")
     if len(service_keys) > GEN_SERVICE_MAX:
         raise ControllerError(
             f"{len(service_keys)} services exceed GEN_SERVICE_MAX={GEN_SERVICE_MAX};"
@@ -360,6 +375,15 @@ def build_body(
         key = f"{namespace}/{service_name}"
         if not service_name or key not in service_keys:
             continue
+        if node_pool:
+            ports = endpoint_slice.get("ports") or []
+            if (endpoint_slice.get("addressType") != "IPv4" or len(ports) != 1
+                    or ports[0].get("protocol", "TCP") != "TCP"
+                    or ports[0].get("port") != service_ports[key]
+                    or not any(r.get("kind") == "Service" and r.get("uid") == service_uids[key]
+                               for r in metadata.get("ownerReferences") or [])):
+                log(f"skipping unsupported node-pool EndpointSlice ports: {key}")
+                continue
         for endpoint in endpoint_slice.get("endpoints") or []:
             if (endpoint.get("conditions") or {}).get("ready") is not True:
                 continue
@@ -369,6 +393,13 @@ def build_body(
                 if uid:
                     log(f"skipping endpoint {key} -> {uid}: pod not placed yet")
                 continue
+            if node_pool:
+                pod_ip,pod_node,pod_namespace = pod_placements[uid]
+                if (namespace != pod_namespace or target.get("namespace", namespace) != pod_namespace
+                        or endpoint.get("addresses") != [pod_ip]
+                        or endpoint.get("nodeName", pod_node) != pod_node):
+                    log(f"skipping mismatched node-pool EndpointSlice placement: {key} -> {uid}")
+                    continue
             if (key, uid) in seen_endpoints:
                 continue
             seen_endpoints.add((key, uid))
@@ -407,10 +438,10 @@ def service_targets_body(version: int, topology: str) -> str:
         if line.startswith("service="):
             key, separator, address = line[len("service="):].partition(",")
             if separator:
-                services[key] = address
+                services[key] = address.partition(",")[0]
         elif line.startswith("pod="):
             fields = line[len("pod="):].split(",")
-            if len(fields) == 5:
+            if len(fields) in (5, 6):
                 pod_ips[fields[0]] = fields[4]
         elif line.startswith("endpoint="):
             key, separator, uid = line[len("endpoint="):].partition(",")
@@ -471,7 +502,7 @@ def pod_placements(document: str) -> dict[str, str]:
     for line in document.splitlines():
         if line.startswith("pod="):
             fields = line[len("pod="):].split(",")
-            if len(fields) == 5:
+            if len(fields) in (5, 6):
                 placements[fields[0]] = fields[1]
         elif line.startswith("signature="):
             break
@@ -520,6 +551,7 @@ class Controller:
             slices,
             self.args.protected,
             log=lambda message: print(f"dpumesh-controller: {message}", file=sys.stderr, flush=True),
+            node_pool=bool(getattr(self.args, "node_pools_file", None)),
         )
         pool_lines = node_pool_records(getattr(self.args, "node_pools_file", None), node_lines)
         if pool_lines:

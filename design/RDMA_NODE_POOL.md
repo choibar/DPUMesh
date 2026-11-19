@@ -1,6 +1,6 @@
 # Native DPUMesh: lane당 단일 D2D H2 connection을 사용하는 RDMA node pool
 
-작성일: 2026-11-05 · 개정일: 2026-11-20 · 상태: A단계 커밋, B단계 1-worker native fixture 실장비 검증 완료
+작성일: 2026-11-05 · 개정일: 2026-11-20 · 상태: A·B단계 checkpoint, C단계 1-worker Host/VIP 실장비 검증 완료
 
 이 문서는 native Host DMA → DPU Linkerd → peer RDMA 경로를 공유 node pool로
 변경하는 계약이다. **각 D2D RDMA lane에는 H2 connection을 정확히 하나만 두고,
@@ -17,11 +17,13 @@ downstream 배치와 같은 worker의 Host backend 생성 로직을 D2D까지 �
 
 기준 `52cccf2`에서 `feature/peer/per-node`를 만들었다. Linkerd submodule도 같은 이름의
 브랜치에서 작업한다. A단계 checkpoint는 parent `2416beb`, Linkerd `25cb364f`다.
+B단계 checkpoint는 parent `3e803a4`, Linkerd `4cc56f0b`이며 worker CPU 배정은 오름차순이다.
 기본 runtime은 per-Pod-pair 경로이며, `DPUMESH_PEER_POOL=node-h2`를 선택하면 B단계의
-1-worker node manager/raw carrier/H2 prewarm을 사용한다. **운영 request별 Linkerd policy와
-VIP discovery 연결은 C단계다.** B단계 RPC fixture는 `DPUMESH_NODE_POOL_FIXTURE=1`에서만
-동작하며 시험용 policy를 사용한다. fixture를 켜거나 production request adapter를 등록하지
-않으면 수신 stream은 거절한다.
+1-worker node manager/raw carrier/H2 prewarm을 사용한다. C단계 adapter는 검증된 source Host
+origin과 outbound discovery가 선택한 replica를 공유 node H2에 연결하고, 수신 RPC마다 실제
+Linkerd inbound policy와 목적지 Host backend를 적용한다. B단계 RPC fixture는
+`DPUMESH_NODE_POOL_FIXTURE=1`에서만 동작하며 시험용 policy를 사용한다.
+C단계 검증에서는 이 fixture를 끄며, receiving adapter가 없으면 stream을 거절한다.
 
 - [dmesh-node-pool](../linkerd2-proxy/linkerd/dmesh-node-pool/src/lib.rs): worker별 peer registry,
   mode/version·역할·revision·worker 일치 검증, 단일 사용 H2 handshake permit, RPC instance/stream
@@ -104,9 +106,37 @@ DPA receipt는 `error=0`이었다. [실장비 보고서](../bench-results/native
 목적지 종료에서는 live DMA 참조 때문에 worker를 보수적으로 보관하는 기존 동작이 관찰됐다.
 이를 프로세스 내부의 완전한 graceful cleanup 검증으로 간주하지 않는다.
 
-C단계에서 verified source Host origin·VIP discovery와 실제 request별 Linkerd policy를 native H2
-adapter에 연결한다. 기존 `dmesh_remote_pool`을 공유 node H2로 대체하는 운영 HTTP connector도
-C단계 범위다. B fixture의 source는 DPU probe이며 source Host DMA 경로의 검증을 대신하지 않는다.
+C단계에서 추가한 구성요소는 다음과 같다.
+
+- [HTTP connector](../linkerd2-proxy/linkerd/doca/src/node_pool_http.rs)는 source Host registration의
+  UID/session/epoch/generation과 원래 VIP, discovery가 고른 endpoint의 Service UID·Pod UID·port를
+  현재 signed snapshot에서 대조한다. 이미 준비된 `(Wi, peer node)`의 H2 sender만 사용하며
+  application의 내부 UID header를 모두 덮어쓴다. local replica도 같은 검증과 정책 adapter로
+  보낸다. managed 주소는 철회 후에도 기억하고 TCP fallback을 막으며, 외부 TCP 경로는 유지한다.
+- [native RPC pin](../src/transport/peer/peer_node_pool.h)은 RPC의 source/destination·Service 관계와
+  local registration을 고정한다. 새 Pod가 같은 IP를 써도 UID나 등록을 바꾸지 않으며 source가
+  Service endpoint일 것을 요구하지 않는다. Host backend pin에는 첫 caller를 보관하지 않는다.
+- [수신 policy adapter](../linkerd2-proxy/linkerd/app/src/node_pool.rs)는 signed Pod 이름과 namespace로
+  목적지 workload의 policy watch를 고른다. RPC마다 복원한 source IP·ServiceAccount identity로
+  기존 `FusedHttpPolicy`의 method/path/header 인가·filter·local rate limit을 적용한다.
+  node policy store는 deny 상태로 시작하고 실제 HTTP policy를 기다린다. policy 갱신·controller
+  stream 종료는 해당 RPC를 중단하며, backend setup 중에도 grant를 유지하지 않는다.
+- H2 body는 flow control·trailer 검증과 함께 전달한다. RPC/peer admission 128개, Host backend 32개,
+  body 2MiB, RPC/body 처리 구간 30초와 backend setup 5초 상한을 둔다. 취소된 upload는 종료하고 등록 참조는
+  body/Host I/O가 끝난 뒤 반환한다. ABI descriptor의 64B cacheline 격리는 그대로 유지한다.
+- controller는 optional signed Pod name·Service UID 필드를 추가한다. node mode의 endpoint는
+  단일 IPv4/TCP·동일 Service/endpoint port, EndpointSlice owner Service UID·Pod UID/IP/node와
+  namespace가 일치할 때만 게시한다. 미지원 port의 Service VIP는 managed 주소로 남기되
+  replica를 게시하지 않는다. 이전 body 형식과 Host feed projection은 계속 읽을 수 있다.
+
+B fixture의 source는 DPU probe이며 source Host DMA 경로의 검증을 대신하지 않는다.
+C단계는 B probe를 끈 상태에서 실제 source Host→VIP→공유 node H2→destination Host의
+64B echo, 정책 거절·복구, 새 UID의 Pod 교체와 stale discovery 거절을 실장비로 확인했다.
+Pod와 정책이 바뀌어도 양단 QP bootstrap/H2 준비는 각각 한 번으로 유지됐으며 Host backend만
+새 목적지 등록으로 생성됐다. policy watch 재연결 중의 요청은 bounded 취소될 수 있고 자동
+재전송하지 않는다. 기존 worker 보관 동작을 완전한 graceful SDK cleanup으로 해석하지 않는다.
+[C단계 보고서](../bench-results/native-node-pool-c-20261120/report.txt)에 최종 source/binary hash,
+개발 controller fixture와 실제 전송 경로의 구분, 검증 로그와 정리 상태를 기록했다(local artifacts).
 W=16, 여러 peer/Pod의 resource slope·공정성, 방향 배치 검증, rekey/장애·장시간 시험은 D~F 범위다.
 기존 pair mode의 dmesh4 wire/arena headroom은 별도로 유지한다.
 

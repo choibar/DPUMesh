@@ -29,5 +29,9 @@ int peer_node_free(struct peer_node **);
 /* Routing membership only: 1 remote ready endpoint, -1 remote unavailable,
  * 0 not remote. The connection OPEN revalidates UID/registration independently. */
 int peer_node_remote(uint32_t ip, uint16_t port);
+int peer_node_managed(uint32_t ip); /* signed Pod or Service VIP, independent of port */
+struct peer_node_rpc;
+int peer_node_rpc_local(unsigned worker,const struct peer_flow_origin *,uint32_t original_ip,
+    uint16_t original_port,uint32_t endpoint_ip,uint16_t endpoint_port,struct peer_node_rpc *);
 
 #endif

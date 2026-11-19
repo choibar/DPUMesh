@@ -17,6 +17,7 @@ struct dmesh_gen_node {
 
 struct dmesh_gen_service {
     char key[DMESH_K8S_NAMESPACE_MAX + DMESH_SVC_NAME_MAX]; /* "namespace/name" */
+    char uid[DMESH_POD_UID_MAX]; /* optional legacy input; required by node RPCs */
     uint32_t cluster_ip_be;
     uint16_t port;
     uint8_t is_protected;
@@ -29,6 +30,7 @@ struct dmesh_gen_service {
 
 struct dmesh_gen_pod {
     char uid[DMESH_POD_UID_MAX];  /* RFC 4122 text, 36 used */
+    char name[DMESH_K8S_NAME_MAX]; /* policy workload, signed with UID/placement */
     char node_name[DMESH_K8S_NAME_MAX];
     char namespace_name[DMESH_K8S_NAMESPACE_MAX];
     char service_account[DMESH_K8S_NAME_MAX];

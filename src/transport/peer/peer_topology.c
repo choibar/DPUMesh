@@ -457,8 +457,9 @@ dmesh_topology_parse(const char *document, size_t length,
             pool->workers = (uint16_t)workers;
             tables->node_pool_count++;
         } else if (memcmp(line, "pod=", 4) == 0) {
-            /* pod-uid,node-name,namespace,service-account,pod-ipv4 */
-            if (split_fields(body, body_len, f, fl, 8) != 5)
+            /* Legacy five fields, optionally followed by signed Pod name. */
+            size_t fields = split_fields(body, body_len, f, fl, 8);
+            if (fields != 5 && fields != 6)
                 goto malformed;
             struct dmesh_gen_pod *pod = &tables->pods[tables->pod_count];
             if (!span_pod_uid(f[0], fl[0]) ||
@@ -471,12 +472,15 @@ dmesh_topology_parse(const char *document, size_t length,
                 !span_dns_subdomain(f[3], fl[3], 253) ||
                 !span_copy(pod->service_account, sizeof(pod->service_account),
                            f[3], fl[3]) ||
-                !span_ipv4(f[4], fl[4], &pod->ip_be))
+                !span_ipv4(f[4], fl[4], &pod->ip_be) ||
+                (fields == 6 && (!span_dns_subdomain(f[5], fl[5], 253) ||
+                    !span_copy(pod->name, sizeof(pod->name), f[5], fl[5]))))
                 goto malformed;
             tables->pod_count++;
         } else if (memcmp(line, "service=", 8) == 0) {
-            /* namespace/name,cluster-ipv4:port */
-            if (split_fields(body, body_len, f, fl, 8) != 2)
+            /* Legacy two fields, optionally followed by Service UID. */
+            size_t fields = split_fields(body, body_len, f, fl, 8);
+            if (fields != 2 && fields != 3)
                 goto malformed;
             struct dmesh_gen_service *service =
                 &tables->services[tables->service_count];
@@ -487,7 +491,9 @@ dmesh_topology_parse(const char *document, size_t length,
                 !span_ipv4(f[1], (size_t)(colon - f[1]),
                            &service->cluster_ip_be) ||
                 !span_port(colon + 1, fl[1] - (size_t)(colon - f[1]) - 1,
-                           &service->port))
+                           &service->port) ||
+                (fields == 3 && (!span_pod_uid(f[2], fl[2]) ||
+                    !span_copy(service->uid, sizeof(service->uid), f[2], fl[2]))))
                 goto malformed;
             service->interned = -1;
             tables->service_count++;

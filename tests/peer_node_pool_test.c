@@ -102,6 +102,86 @@ static void alpn_mismatch(void)
         for(unsigned s=0;s<2;s++) {peer_tls_conn_free(tls[s]);peer_tls_ctx_free(ctx[s]);}
     }
 }
+static const char *rpc_src="11111111-1111-1111-1111-111111111111";
+static const char *rpc_dst="22222222-2222-2222-2222-222222222222";
+static const char *rpc_new="33333333-3333-3333-3333-333333333333";
+static const char *rpc_local="44444444-4444-4444-4444-444444444444";
+static struct peer_flow_origin register_rpc(struct peer_authority *authority,unsigned side,
+    const char *uid,const char *ip,uint64_t session,uint64_t generation)
+{
+    uint8_t seal[16]={9},nonce[32]={7};nonce[1]=(uint8_t)session;
+    struct dmesh_registration_assertion_msg reg={.type=DMESH_MSG_REG_ASSERTION,.version=DMESH_LOCAL_VERSION};
+    struct dmesh_workload_identity *id=&reg.identity;
+    id->type=DMESH_IDENTITY_TYPE;id->version=DMESH_IDENTITY_VERSION;
+    dmesh_wire_put_u64_le(id->issued_at_le,100);dmesh_wire_put_u64_le(id->expires_at_le,130);
+    dmesh_wire_put_u64_le(id->channel_generation_le,generation);id->channel_slot_le[0]=(uint8_t)session;
+    memset(id->daemon_incarnation,3,16);memcpy(id->nonce,nonce,32);
+    strcpy(id->cluster_id,"cluster");strcpy(id->node_name,side?"node-b":"node-a");
+    strcpy(id->namespace_name,"bench");strcpy(id->service_account,"default");
+    strcpy(id->pod_uid,uid);strcpy(id->pod_ip,ip);
+    strcpy(id->pod_name,!strcmp(uid,rpc_src)?"caller":!strcmp(uid,rpc_local)?"local-caller":"backend");
+    strcpy(id->container_name,"app");memset(id->container_id,'a',64);
+    assert(!dmesh_registration_seal(seal,&reg));
+    assert(!peer_authority_register(authority,session,1,seal,nonce,110,&reg));
+    struct peer_flow_origin origin={.session_id=session,.session_epoch=1,.generation=generation,.channel_slot=(uint32_t)session};
+    strcpy(origin.pod_uid,uid);strcpy(origin.namespace_name,"bench");strcpy(origin.service_account,"default");
+    return origin;
+}
+static void rpc_contract(struct peer_node_pool *p[2],struct peer_authority *authority[2],
+    struct peer_node_lane_info info[2],char *base,size_t n,EVP_PKEY *signer,const char *keys)
+{
+    struct peer_node_rpc tx,rx,backend,local,local_backend;
+    struct peer_node_pool_worker *src=&p[1]->worker,*dst=&p[0]->worker;
+    uint32_t endpoint=htonl(0x0a010001),vip=htonl(0x0a600001);
+    assert(peer_node_pool_rpc_destination(dst,info[0].slot,info[0].instance,rpc_src,rpc_dst,8080,&rx)==EACCES);
+    struct peer_flow_origin origin=register_rpc(authority[1],1,rpc_src,"10.1.0.2",101,5);
+    (void)register_rpc(authority[0],0,rpc_dst,"10.1.0.1",100,6);
+    assert(!peer_node_pool_rpc_source(src,info[1].slot,info[1].instance,&origin,vip,8080,endpoint,8080,&tx));
+    assert(!strcmp(tx.source.uid,rpc_src) && !strcmp(tx.destination.uid,rpc_dst));
+    assert(!peer_node_pool_rpc_destination(dst,info[0].slot,info[0].instance,rpc_src,rpc_dst,8080,&rx));
+    assert(!peer_node_pool_rpc_backend(&rx,&backend) && !backend.source.uid[0]);
+    assert(peer_node_pool_rpc_active(&tx) && peer_node_pool_rpc_active(&rx) && peer_node_pool_rpc_active(&backend));
+    assert(!strcmp(rx.destination.name,"backend"));
+    struct peer_node_rpc rejected;
+    assert(peer_node_pool_rpc_source(src,info[1].slot,info[1].instance,&origin,vip,80,endpoint,8080,&rejected)==EACCES);
+    assert(peer_node_pool_rpc_source(src,info[1].slot,info[1].instance,&origin,vip,8080,endpoint,9090,&rejected)==EACCES);
+    struct peer_flow_origin forged=origin;strcpy(forged.pod_uid,rpc_dst);
+    assert(peer_node_pool_rpc_source(src,info[1].slot,info[1].instance,&forged,vip,8080,endpoint,8080,&rejected)==EACCES);
+    forged=origin;forged.generation++;
+    assert(peer_node_pool_rpc_source(src,info[1].slot,info[1].instance,&forged,vip,8080,endpoint,8080,&rejected)==EACCES);
+    assert(peer_node_pool_rpc_destination(dst,info[0].slot,info[0].instance,rpc_dst,rpc_dst,8080,&rejected)==EACCES);
+    struct peer_flow_origin local_origin=register_rpc(authority[0],0,rpc_local,"10.1.0.3",102,7);
+    assert(!peer_node_pool_rpc_local(dst,&local_origin,vip,8080,endpoint,8080,&local));
+    assert(!peer_node_pool_rpc_backend(&local,&local_backend) && !local_backend.source_active);
+    peer_authority_retire_session(authority[0],102,1);
+    assert(!peer_node_pool_rpc_active(&local) && peer_node_pool_rpc_active(&local_backend));
+    peer_node_pool_rpc_release(&local);peer_node_pool_rpc_release(&local_backend);
+    /* A new Pod reuses the IP. Old RPCs and delayed headers keep the old UID;
+     * no old binding may adopt the new registration or endpoint. */
+    char doc[4096];memcpy(doc,base,n);doc[n]=0;doc[8]='3';
+    char *change=doc;
+    while((change=strstr(change,rpc_dst))) {memcpy(change,rpc_new,36);change+=36;}
+    size_t bytes=n;sign_doc(doc,&bytes,signer);
+    for(unsigned s=0;s<2;s++) assert(peer_authority_adopt(authority[s],doc,bytes,keys)==DMESH_TOPOLOGY_ADOPTED);
+    (void)register_rpc(authority[0],0,rpc_new,"10.1.0.1",200,8);
+    assert(!peer_node_pool_rpc_active(&tx) && !peer_node_pool_rpc_active(&rx) && !peer_node_pool_rpc_active(&backend));
+    assert(peer_node_pool_rpc_destination(dst,info[0].slot,info[0].instance,rpc_src,rpc_dst,8080,&rejected)==EACCES);
+    struct peer_node_rpc new_tx,new_rx;
+    assert(!peer_node_pool_rpc_source(src,info[1].slot,info[1].instance,&origin,vip,8080,endpoint,8080,&new_tx));
+    assert(!strcmp(new_tx.destination.uid,rpc_new));
+    assert(!peer_node_pool_rpc_destination(dst,info[0].slot,info[0].instance,rpc_src,rpc_new,8080,&new_rx));
+    assert(new_rx.session==200 && new_rx.generation==8 && rx.session==100);
+    peer_authority_retire_session(authority[1],101,1);assert(!peer_node_pool_rpc_active(&new_tx));
+    struct peer_node_rpc *pins[]={&tx,&rx,&backend,&new_tx,&new_rx};
+    for(unsigned i=0;i<sizeof(pins)/sizeof(*pins);i++) peer_node_pool_rpc_release(pins[i]);
+    for(unsigned s=0;s<2;s++) {
+        peer_authority_retire_all(authority[s]);unsigned cursor=0;struct peer_local_registration r;
+        while(peer_authority_retiring(authority[s],&cursor,&r)) assert(!peer_authority_retired_done(authority[s],r.session_id,r.session_epoch));
+    }
+    base[8]='4';memcpy(doc,base,n);bytes=n;sign_doc(doc,&bytes,signer);
+    for(unsigned s=0;s<2;s++) assert(peer_authority_adopt(authority[s],doc,bytes,keys)==DMESH_TOPOLOGY_ADOPTED);
+    assert(fake[0].prepared==1 && fake[1].prepared==1);
+}
 int main(int argc,char **argv)
 {
     int quarantine=argc==2 && !strcmp(argv[1],"--quarantine");
@@ -160,9 +240,15 @@ int main(int argc,char **argv)
     assert(peer_node_pool_lane_write(&p[1]->worker,info[1].slot,info[1].instance,"PRI",3)==3);
     char bytes[3];assert(peer_node_pool_lane_read(&p[0]->worker,info[0].slot,info[0].instance,bytes,3)==3);
     assert(!memcmp(bytes,"PRI",3));
+    n+=(size_t)sprintf(base+n,"pod=%s,node-b,bench,default,10.1.0.2,caller\n"
+        "pod=%s,node-a,bench,default,10.1.0.1,backend\n"
+        "pod=%s,node-a,bench,default,10.1.0.3,local-caller\n"
+        "service=bench/server,10.96.0.1:8080,55555555-5555-5555-5555-555555555555\n"
+        "endpoint=bench/server,%s\n",rpc_src,rpc_dst,rpc_local,rpc_dst);
     base[8]='2';memcpy(doc,base,n);signed_len=n;sign_doc(doc,&signed_len,signer);
     for(unsigned s=0;s<2;s++) assert(peer_authority_adopt(authority[s],doc,signed_len,keys)==DMESH_TOPOLOGY_ADOPTED);
     pump(p,100);assert(fake[0].prepared==1 && fake[1].prepared==1);
+    rpc_contract(p,authority,info,base,n,signer,keys);
     for(unsigned s=0;s<2;s++) {
         unsigned controls=0;
         for(unsigned i=0;i<2*POOLS;i++) controls+=!!p[s]->controls[i].session;
@@ -170,7 +256,7 @@ int main(int argc,char **argv)
     }
     /* Direction changes without a newer pool revision are rejected even when
      * the topology document's version increased and its signature is valid. */
-    char reverse[4096];memcpy(reverse,base,n);reverse[n]=0;reverse[8]='3';
+    char reverse[4096];memcpy(reverse,base,n);reverse[n]=0;reverse[8]='5';
     char *direction=strstr(reverse,"node_pool=node-b,node-a");assert(direction);
     memcpy(direction,"node_pool=node-a,node-b",strlen("node_pool=node-a,node-b"));
     signed_len=n;sign_doc(reverse,&signed_len,signer);
