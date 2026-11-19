@@ -34,6 +34,8 @@ int peer_wim_configure_native(struct peer_wim_qp *qp, uint64_t base, uint32_t ke
     configs++;
     return configure_error;
 }
+int peer_wim_data_admit(struct peer_wim_qp *qp, unsigned entries)
+{ assert(qp && entries); return 1; }
 int peer_wim_admit(struct peer_wim_qp *qp, unsigned entries)
 { assert(qp && entries); return 1; }
 int peer_wim_head(struct peer_wim_qp *qp, uint64_t id, uint64_t delta)

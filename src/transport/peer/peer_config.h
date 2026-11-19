@@ -59,6 +59,9 @@ _Static_assert(PEER_RDMA_MAX_WORKERS > 0 && PEER_RDMA_MAX_WORKERS <= 16,
 #define PEER_WRITE_RING_DEFAULT (2u * 1024u * 1024u)
 #define PEER_WRITE_RING_MAX (16u * 1024u * 1024u)
 #define PEER_WRITE_BUDGET 128u
+/* Logical DATA completion lengths are bounded independently of wire framing.
+ * Raw H2 can submit single-byte fragments; no header-size-derived division. */
+#define PEER_WRITE_COMPLETION_REQUESTS 65536u
 #define PEER_WRITE_BOOTSTRAP_TIMEOUT_NS 5000000000ull
 
 /* ==================== ARM: control and connection limits ==================== */

@@ -1,16 +1,21 @@
 # Verification
 
 `make test` runs the host-only checks and the ABI contract; no device is opened.
+`make test-peer-node-pool` separately runs the Rust node-H2 codec, admission,
+lifetime and real-H2 fake-byte-carrier tests in the Linkerd submodule. It needs
+Cargo but no DOCA device or transport archives. The fixture uses a test policy;
+it does not establish native prewarm or production Linkerd request authorization.
 
 | Test | Covers |
 |---|---|
 | `peer_imm_bootstrap_test` | Production IMM+DPA ARM adapter: exact 64B native HELLO, rejection of legacy/corrupt metadata, IPsec-before-connect, delayed local SEND readiness barrier, 128B scratch, mirrored-ring wrap and source retention across failed descriptor publication/QP destruction |
 | `peer_dpa_runtime_test` | Production peer scheduler: per-context work budgets, round-robin fairness, detached context skipping, last STOP and idle yield |
 | `peer_dmesh4_test` | Control HELLO/PROPOSE headers accept the current protocol version and reject legacy/future versions; actual four-byte header and one-byte/max DATA, namespace isolation, delayed reader/NIC/RELEASE_ACK barriers, production handle-return gate, 65,537 complete slot reuses without stream generations |
-| `peer_rdma_layout_test` and its 2/8/129-node builds; `test-peer-config` | Shared D2D lane capacities, derived CQ/hash bounds, counter notification bounds, invalid settings and production per-peer admission including retained slots, using real transport structs and live lists |
-| `peer_write_completion_test` | Compact 8B DPA fences and 2B ARM WRITE lengths, cumulative completion and arena reference release, 64KiB frames, ID wrap, FIFO growth/reuse, failed-publication rollback and invalid completion rejection |
+| `peer_rdma_layout_test` and its 2/8/129-node builds; `test-peer-config` | Unified 64B command size/alignment/stride, type-specific union offsets, every I/O/lifecycle/pending entry's cacheline isolation, pending/FIFO bytes, shared D2D lane capacities, derived CQ/hash bounds, counter notification bounds, invalid settings and production per-peer admission including retained slots |
+| `peer_write_completion_test` | Compact 8B DPA fences and 2B ARM WRITE lengths, cumulative completion and arena reference release, 1..3B fragments and 64KiB writes, independent byte/request caps with credit progress at DATA exhaustion, ID wrap, FIFO growth/reuse, failed-publication rollback and invalid completion rejection |
 | `peer_connection_test` | Direct arena TX source addresses and exclusive header headroom, pressure retry, ACK-before-NIC completion, connection/token reuse with outstanding NIC holds, failed-post destroy fence, connection/worker arena caps, RX wrap and partial ACK |
-| `peer_write_completion_dpa_test` | Production IMM+DPA: 64B bootstrap, zero-byte RQ reposts, DATA/credit counter wrap and validation, WRITE coalescing, delayed CQEs, logical/physical/fence-ring wrap, SQ/fence backpressure, epoch wake retry/suppression and STOP writeback |
+| `peer_write_completion_dpa_test` | Production IMM+DPA: unified type/union commands, 64B FIFO wrap/publication, stale binding rejection, REMOVE control-union fence, 1..3B sources and DPA-derived WRITE positions across ring wrap, 64B bootstrap, zero-byte RQ reposts, DATA/credit counter wrap, WRITE coalescing, delayed CQEs, logical/physical/fence-ring wrap, SQ/fence backpressure, epoch wake retry/suppression and STOP writeback |
+| `test-peer-node-pool` | Canonical UUID/Base64url/port codec and header stripping; negotiated mode/version, fixed owners and one H2 permit per lane; stream-specific policy, cancellation, pinned registration, stale async completion, drain/quarantine caps; one real H2 over a fragmented memory carrier with multiple callers/backends, small HPACK tables, RST, policy denial and forged metadata |
 | `peer_fence_stats_test.py` | Batch-weighted fence summaries, duplicate log suppression, whole-window trimming and histogram percentile ranges |
 | `native_header_contract_test.py` | Public headers compile as C and C++ |
 | `abi_contract_test.sh` | Exported symbols of `libdpumesh.so.6` and the preload shim match `fixtures/native_abi_lp64.txt` |

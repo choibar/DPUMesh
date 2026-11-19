@@ -268,7 +268,7 @@ static uint64_t wim_carrier_tx_space(const struct wim_carrier_conn *c)
 
 static int wim_carrier_tx_admit(struct wim_carrier_conn *c)
 {
-    int admit = peer_wim_admit(c->dpa_qp, 1);
+    int admit = peer_wim_data_admit(c->dpa_qp, 1);
     if (admit < 0)
         wim_carrier_fail(c, "descriptor-admission");
     return admit;

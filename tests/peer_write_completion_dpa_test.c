@@ -18,7 +18,7 @@ static void *zero_cache_aligned(size_t bytes)
     return p;
 }
 enum { WRITE, IMM, SEND };
-static struct { unsigned kind; uint32_t bytes, immediate; } posts[32];
+static struct { unsigned kind; uint32_t bytes, immediate; uint64_t source, remote; } posts[32];
 static unsigned nposts;
 static unsigned nreceives, receive_bytes, receive_acks;
 static unsigned writebacks;
@@ -34,12 +34,16 @@ void doca_dpa_dev_rdma_post_write(uint64_t qp, uint32_t connection,
     uint32_t rkey, uint64_t remote, uint32_t key, uint64_t src, uint32_t bytes, unsigned flags) {
     (void)qp; (void)connection; (void)rkey; (void)remote; (void)key; (void)src; (void)flags;
     record(WRITE, bytes, 0);
+    posts[nposts - 1].source = src;
+    posts[nposts - 1].remote = remote;
 }
 void doca_dpa_dev_rdma_post_write_imm(uint64_t qp, uint32_t connection,
     uint32_t rkey, uint64_t remote, uint32_t key, uint64_t src, uint32_t bytes,
     uint32_t immediate, unsigned flags) {
     (void)qp; (void)connection; (void)rkey; (void)remote; (void)key; (void)src; (void)flags;
     record(IMM, bytes, immediate);
+    posts[nposts - 1].source = src;
+    posts[nposts - 1].remote = remote;
 }
 
 void doca_dpa_dev_rdma_post_receive(uint64_t qp, uint32_t key, uint64_t src, uint32_t bytes) {
@@ -161,9 +165,9 @@ static void queue_data(struct wim_device *s)
     unsigned entry = peer_dpa_work_push(&s->pending, 0);
     assert(entry);
     s->pending_request[entry - 1] = (struct wim_request){
-        .op = WIM_DATA, .lane = 0, .qpn = l->binding.qpn,
-        .generation = l->binding.generation, .sequence = l->consumed + 1, .bytes = 4,
-        .data = {.src = 0xb00000, .delta = l->tx_tail + 4, .key = 2, .id = l->data_id + 1}};
+        .type = WIM_DATA, .lane = 0, .qpn = l->binding.qpn,
+        .generation = l->binding.generation, .sequence = l->consumed + 1,
+        .data = {.bytes = 4, .src = 0xb00000, .key = 2, .id = l->data_id + 1}};
 }
 
 static int can_admit(struct wim_device *s, struct wim_shared *shared)
@@ -180,14 +184,14 @@ static void bootstrap(uint32_t bytes, int valid) {
     struct wim_lane *l = &s->lane[0];
     l->binding = (struct wim_binding){.qp=1, .device=1, .generation=1};
     nposts = nreceives = receive_bytes = receive_acks = 0;
-    struct wim_request r = {.op=WIM_RECEIVE, .generation=1, .sequence=1,
-        .bytes=bytes, .data={.src=0x400000, .key=2}};
+    struct wim_request r = {.type=WIM_RECEIVE, .generation=1, .sequence=1,
+        .buffer={.bytes=bytes, .src=0x400000, .key=2}};
     unsigned flags = 0;
     assert(wim_request(l, o, &r, &flags));
     if (!valid) {
         assert(l->failed && o->error && !nreceives);
         l->failed = 0; o->error = 0;
-        r.op = WIM_SEND_BOOT;
+        r.type = WIM_SEND_BOOT;
         assert(wim_request(l, o, &r, &flags));
         assert(l->failed && o->error && !nposts);
         free(shared); free(s); return;
@@ -199,7 +203,7 @@ static void bootstrap(uint32_t bytes, int valid) {
     assert(!l->failed && !l->busy[WIM_RECV] && receive_acks == 1);
     assert(o->done[WIM_RECV].id == 1 && o->done[WIM_RECV].bytes == bytes);
     assert(receive_bytes == bytes); /* Reposted notification also has zero bytes. */
-    r.op = WIM_SEND_BOOT; r.sequence = 2;
+    r.type = WIM_SEND_BOOT; r.sequence = 2;
     assert(wim_request(l, o, &r, &flags));
     assert(!l->failed && nposts == 1 && posts[0].kind == SEND && posts[0].bytes == bytes);
     /* The CQ length must match the mode before publishing completion. */
@@ -219,8 +223,8 @@ static void submit(struct wim_device *s, struct wim_shared *shared,
     s->fence_stats_enabled = 1;
     uint64_t end = q->posted_bytes + bytes;
     assert(!peer_write_completion_post(q, bytes, end));
-    struct wim_request r = {.op=WIM_DATA, .generation=1, .sequence=++sequence,
-        .bytes=bytes, .data={.src=src, .delta=end, .key=2, .id=q->posted_id}};
+    struct wim_request r = {.type=WIM_DATA, .generation=1, .sequence=++sequence,
+        .data={.bytes=bytes, .src=src, .key=2, .id=q->posted_id}};
     unsigned commit = 0;
     assert(wim_request(l, o, &r, &commit));
     assert(!l->failed && commit == WIM_COMMIT_SEND);
@@ -258,8 +262,8 @@ static void run(uint32_t initial_id) {
     assert(nposts == 0 && l->last_data.bytes == 3072); /* Two requests, one WRITE. */
     /* A control descriptor shares sequence numbering but never takes a DATA ID. */
     l->rx_tail = 64;
-    struct wim_request credit = {.op=WIM_HEAD, .generation=1, .sequence=++sequence,
-        .data={.src=1, .delta=64}};
+    struct wim_request credit = {.type=WIM_HEAD, .generation=1, .sequence=++sequence,
+        .credit.bytes=64};
     unsigned flags = 0;
     assert(wim_request(l, o, &credit, &flags) && flags == WIM_COMMIT_HEAD);
     wim_defer_commit(s, &batch, 0, flags);
@@ -328,8 +332,8 @@ static void run(uint32_t initial_id) {
     assert(shared->fence_snapshot.stats.samples == 4); /* Frozen until next request. */
 
     /* Reject missing/duplicate logical IDs before changing the DATA prefix. */
-    struct wim_request bad = {.op=WIM_DATA, .generation=1, .sequence=++sequence,
-        .bytes=64, .data={.src=0xa00000, .delta=l->tx_tail+64, .key=2, .id=l->data_id+2u}};
+    struct wim_request bad = {.type=WIM_DATA, .generation=1, .sequence=++sequence,
+        .data={.bytes=64, .src=0xa00000, .key=2, .id=l->data_id+2u}};
     flags = 0;
     uint32_t previous = l->data_id;
     assert(wim_request(l, o, &bad, &flags));
@@ -397,6 +401,12 @@ static void immediate_counters(void)
     assert(!l->failed && l->tx_head == (UINT64_C(1) << 32) + 12);
     immediate_completion(s, q, 0, 12); /* Duplicate credit is harmless. */
     assert(!l->failed && q->status[0].head == l->tx_head);
+    /* Raw H2 fragments need not contain a complete 4B legacy DATA header. */
+    for (uint32_t bytes = 1; bytes <= 3; bytes++) {
+        uint64_t tail = l->rx_tail;
+        immediate_completion(s, q, bytes, (uint32_t)tail + bytes);
+        assert(!l->failed && l->rx_tail == tail + bytes);
+    }
     before = nreceives;
     immediate_completion(s, q, 0, 17); /* Credit cannot exceed posted data. */
     assert(l->failed && q->status[0].error && nreceives == before);
@@ -406,6 +416,71 @@ static void immediate_counters(void)
     l->failed = q->status[0].error = 0; l->busy[WIM_RECV] = 1;
     immediate_completion(s, q, 4, (uint32_t)l->rx_tail + 4u); /* DATA before HELLO. */
     assert(l->failed && q->status[0].error);
+    free(q); free(s);
+}
+
+static void cacheline_fifo_wrap_and_stale_binding(void)
+{
+    struct wim_device *s = zero_cache_aligned(sizeof(*s));
+    struct wim_shared *q = zero_cache_aligned(sizeof(*q));
+    struct wim_lane *l = &s->lane[0];
+    l->binding = (struct wim_binding){.qp=1, .device=1,
+        .generation=1, .capacity=65536};
+    l->installed = l->completion_base_valid = 1;
+    l->tx_tail = l->tx_head = 65534; /* Cross the actual remote ring boundary. */
+    struct peer_wim ctx = {.shared=q};
+    struct peer_wim_qp arm = {.ctx=&ctx, .qpn=10, .generation=1};
+    struct wim_request configure = {.type=WIM_CONFIGURE,
+        .config={.base=0x100000, .capacity=65536, .key=3}};
+    assert(!enqueue(&arm, &configure));
+    drain(s, q);
+    assert(!l->failed && l->configured && l->remote_base == 0x100000);
+    assert(l->remote_capacity == 65536 && l->remote_key == 3 && l->consumed == 1);
+    uint64_t tail = l->tx_tail;
+    uint64_t source = 0x400000; /* No header headroom, even for a 1B fragment. */
+    for (unsigned i = 0; i < WIM_RING + 3; i++) {
+        unsigned bytes = 1 + i % 3;
+        nposts = 0;
+        struct wim_request r = {.type=WIM_DATA,
+            .data={.bytes=bytes, .src=source, .key=2, .id=i+1}};
+        assert(!enqueue(&arm, &r));
+        assert(q->data.entry[(i + 1u) % WIM_RING].producer_tail == i + 2u);
+        drain(s, q);
+        assert(!l->failed && l->tx_tail == tail + bytes && l->consumed == i + 2u);
+        assert(q->data_credit.consumed == i + 2u);
+        assert(nposts == 1 && posts[0].kind == IMM && posts[0].bytes == bytes);
+        assert(posts[0].source == source && posts[0].remote == l->remote_base + tail % 65536);
+        assert(posts[0].immediate == (uint32_t)(tail + bytes));
+        send_completion(s, q, l->fence[l->fence_first].counter);
+        assert(!l->fence_count && q->status[0].completed_id == i + 1u);
+        tail += bytes;
+        source += bytes + 17; /* Noncontiguous sources must not be concatenated. */
+    }
+    /* An old generation's published entry is consumed without touching the
+     * new QP's sequence, byte counters, DATA IDs, or source completion prefix. */
+    uint64_t consumed = l->consumed;
+    q->data.entry[ctx.data_tail % WIM_RING] = (struct wim_request){
+        .producer_tail=ctx.data_tail+1, .sequence=9999, .type=WIM_DATA,
+        .qpn=10, .generation=2, .data={.bytes=1, .src=source, .key=2, .id=9999}};
+    ctx.data_tail++;
+    nposts = 0;
+    drain(s, q);
+    assert(!l->failed && l->consumed == consumed && l->tx_tail == tail && !nposts);
+    assert(q->data_credit.consumed == ctx.data_tail);
+
+    /* REMOVE cannot overtake an unpublished DATA entry. Its fence is carried
+     * in the control union of the same 64B descriptor type. */
+    q->control[0] = (struct wim_request){.producer_tail=1, .sequence=1,
+        .type=WIM_REMOVE, .lane=0, .generation=1, .control.data_fence=ctx.data_tail+1};
+    drain(s, q);
+    assert(!s->paused && !q->control_consumed);
+    struct wim_request r = {.type=WIM_DATA,
+        .data={.bytes=3, .src=source, .key=2, .id=l->data_id+1}};
+    assert(!enqueue(&arm, &r));
+    drain(s, q);
+    assert(!l->failed && l->tx_tail == tail + 3 && !q->control_consumed);
+    drain(s, q);
+    assert(s->paused && !l->installed && q->control_consumed == 1 && q->control_ack == 1);
     free(q); free(s);
 }
 
@@ -432,7 +507,7 @@ static void wake_epoch(void)
     q->wait.seen = 1; q->wait.epoch = 2;
     peer_write_imm_dpa_drain(&a, 0, (uintptr_t)s, 1);
     assert(messages == 1); /* Already scanned status needs no wake. */
-    q->control[0] = (struct wim_request){.ticket=1, .sequence=7, .op=WIM_STOP};
+    q->control[0] = (struct wim_request){.producer_tail=1, .sequence=7, .type=WIM_STOP};
     unsigned wb = writebacks;
     assert(peer_write_imm_dpa_drain(&a, 0, (uintptr_t)s, 1) == 1);
     assert(!a.rdma_states[0] && q->stopped == 7 && writebacks == wb + 1 && messages == 1);
@@ -440,6 +515,7 @@ static void wake_epoch(void)
 }
 
 int main(void) {
+    cacheline_fifo_wrap_and_stale_binding();
     immediate_counters(); wake_epoch();
     bootstrap(64, 1);
     bootstrap(4096, 0);

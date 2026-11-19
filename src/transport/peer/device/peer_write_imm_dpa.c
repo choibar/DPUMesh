@@ -245,60 +245,66 @@ wim_request(struct wim_lane *l, struct wim_status *o, const struct wim_request *
         return 0;
     if (r->generation != l->binding.generation || !r->sequence)
         goto bad;
-    if (r->op == WIM_CONFIGURE) {
+    if (r->type == WIM_CONFIGURE) {
         if (l->configured || !r->config.base ||
-            r->bytes < 65536 || r->bytes > 16u * 1024u * 1024u || (r->bytes & (r->bytes - 1)) ||
-            r->config.base > UINT64_MAX - 2ull * r->bytes)
+            r->config.capacity < 65536 || r->config.capacity > 16u * 1024u * 1024u ||
+            (r->config.capacity & (r->config.capacity - 1)) ||
+            r->config.base > UINT64_MAX - 2ull * r->config.capacity)
             goto bad;
 
         l->remote_base = r->config.base;
         l->remote_key = r->config.key;
-        l->remote_capacity = r->bytes;
+        l->remote_capacity = r->config.capacity;
         l->configured = 1;
         return 1;
     }
 
-    unsigned slot = wim_control_slot(r->op);
-    if ((r->op != WIM_DATA && (slot >= WIM_CONTROLS || l->busy[slot])) || !r->data.src ||
-        r->data.src > UINT64_MAX - r->bytes)
+    unsigned slot = wim_control_slot(r->type);
+    if (r->type == WIM_DATA) {
+        if (!r->data.src || r->data.src > UINT64_MAX - r->data.bytes)
+            goto bad;
+    } else if (slot >= WIM_CONTROLS || l->busy[slot])
+        goto bad;
+    else if (r->type != WIM_HEAD &&
+             (!r->buffer.src || r->buffer.src > UINT64_MAX - r->buffer.bytes))
         goto bad;
 
     doca_dpa_dev_device_set(l->binding.device);
-    if (r->op == WIM_RECEIVE && slot == WIM_RECV &&
-        r->bytes == wim_hello_size()) {
+    if (r->type == WIM_RECEIVE && slot == WIM_RECV &&
+        r->buffer.bytes == wim_hello_size()) {
         if (l->recv_source)
             goto bad;
 
-        doca_dpa_dev_rdma_post_receive(l->binding.qp, r->data.key, r->data.src, r->bytes);
+        doca_dpa_dev_rdma_post_receive(l->binding.qp, r->buffer.key, r->buffer.src, r->buffer.bytes);
         o->rq_posts++;
 
-        l->recv_source = r->data.src;
-        l->recv_key = r->data.key;
+        l->recv_source = r->buffer.src;
+        l->recv_key = r->buffer.key;
 
         /* First entry receives the protected SEND hello. Remaining
          * entries consume only WRITE_IMM notifications: no payload
          * RX buffers, and DATA always lands in the remote ring. */
         for (unsigned n = 1; n < WIM_IMM_RQ; n++) {
-            doca_dpa_dev_rdma_post_receive(l->binding.qp, r->data.key, r->data.src, 0);
+            doca_dpa_dev_rdma_post_receive(l->binding.qp, r->buffer.key, r->buffer.src, 0);
             o->rq_posts++;
         }
 
         l->rq_live = WIM_IMM_RQ;
 
-    } else if (r->op == WIM_SEND_BOOT && slot == WIM_BOOT &&
-               r->bytes == wim_hello_size()) {
+    } else if (r->type == WIM_SEND_BOOT && slot == WIM_BOOT &&
+               r->buffer.bytes == wim_hello_size()) {
         l->control_counter[slot] = l->post_index++;
         doca_dpa_dev_rdma_post_send(l->binding.qp,
                                     l->binding.connection,
-                                    r->data.key,
-                                    r->data.src,
-                                    r->bytes,
+                                    r->buffer.key,
+                                    r->buffer.src,
+                                    r->buffer.bytes,
                                     DOCA_DPA_DEV_SUBMIT_FLAG_FLUSH);
-    } else if (r->op == WIM_DATA && l->configured) {
-        if (r->bytes < PEER_DATA_HEADER_BYTES || r->bytes > 65536 || l->tx_head > l->tx_tail ||
+    } else if (r->type == WIM_DATA && l->configured) {
+        if (!r->data.bytes || r->data.bytes > 65536 || l->tx_head > l->tx_tail ||
             l->tx_tail - l->tx_head > l->remote_capacity ||
-            r->bytes > l->remote_capacity - (l->tx_tail - l->tx_head) ||
-            l->tx_tail > UINT64_MAX - r->bytes || r->data.delta != l->tx_tail + r->bytes ||
+            r->data.bytes > l->remote_capacity - (l->tx_tail - l->tx_head) ||
+            l->tx_tail > UINT64_MAX - r->data.bytes ||
             r->data.id != l->data_id + 1u)
             goto bad;
 
@@ -308,12 +314,12 @@ wim_request(struct wim_lane *l, struct wim_status *o, const struct wim_request *
                                  .remote = l->remote_base + l->tx_tail % l->remote_capacity,
                                  .key = r->data.key,
                                  .rkey = l->remote_key,
-                                 .bytes = r->bytes};
+                                 .bytes = r->data.bytes};
         struct wim_write *p = &l->last_data;
         if (l->last_data_valid && p->key == next.key && p->rkey == next.rkey &&
             p->src + p->bytes == next.src && p->remote + p->bytes == next.remote &&
             next.bytes <= 65536u - p->bytes) {
-            p->bytes += r->bytes;
+            p->bytes += r->data.bytes;
         } else {
             if (l->last_data_valid)
                 wim_flush_data(l);
@@ -321,21 +327,21 @@ wim_request(struct wim_lane *l, struct wim_status *o, const struct wim_request *
             l->last_data_valid = 1;
         }
 
-        l->tx_tail += r->bytes;
+        l->tx_tail += r->data.bytes;
         l->data_id = r->data.id;
         o->data_posts++;
         *commit = WIM_COMMIT_SEND;
-    } else if (r->op == WIM_HEAD && slot == WIM_CREDIT && l->configured) {
-        if (!r->data.delta || r->data.delta > UINT64_MAX - l->rx_head ||
-            l->rx_head + r->data.delta > l->rx_tail)
+    } else if (r->type == WIM_HEAD && slot == WIM_CREDIT && l->configured) {
+        if (!r->credit.bytes || r->credit.bytes > UINT64_MAX - l->rx_head ||
+            l->rx_head + r->credit.bytes > l->rx_tail)
             goto bad;
 
-        l->rx_head += r->data.delta;
+        l->rx_head += r->credit.bytes;
         *commit = WIM_COMMIT_HEAD;
     } else
         goto bad;
 
-    if (r->op != WIM_DATA) {
+    if (r->type != WIM_DATA) {
         l->id[slot] = r->sequence;
         l->busy[slot] = 1;
     }
@@ -367,15 +373,15 @@ peer_write_imm_dpa_drain(struct peer_dpa_thread_arg *a, unsigned context, uint64
      * descriptors, pauses CQ, then ACKs. ARM destroys QP before RESUME. */
     while (work < controls) {
         volatile struct wim_request *src = &q->control[s->control_head % WIM_RING];
-        if (src->ticket != s->control_head + 1)
+        if (src->producer_tail != s->control_head + 1)
             break;
 
-        struct wim_request r = *src; /* immutable after release-published ticket */
-        if (r.op == WIM_REMOVE && r.lane < WIM_LANES &&
+        struct wim_request r = *src; /* immutable after release-published producer_tail */
+        if (r.type == WIM_REMOVE && r.lane < WIM_LANES &&
             (s->data_head < r.control.data_fence || s->pending.head[r.lane]))
             break;
 
-        if (r.op == WIM_INSTALL && r.lane < WIM_LANES && !s->paused && !s->resume_id &&
+        if (r.type == WIM_INSTALL && r.lane < WIM_LANES && !s->paused && !s->resume_id &&
             !s->lane[r.lane].installed && s->count < WIM_LANES) {
             struct wim_lane *l = &s->lane[r.lane];
             __builtin_memset(l, 0, sizeof(*l));
@@ -395,7 +401,7 @@ peer_write_imm_dpa_drain(struct peer_dpa_thread_arg *a, unsigned context, uint64
                 q->status[r.lane].generation = l->binding.generation;
 
             }
-        } else if (r.op == WIM_REMOVE && r.lane < WIM_LANES) {
+        } else if (r.type == WIM_REMOVE && r.lane < WIM_LANES) {
             if (s->fence_stats_enabled)
                 wim_fence_snapshot(s, q, r.lane);
             s->paused = 1;
@@ -408,15 +414,15 @@ peer_write_imm_dpa_drain(struct peer_dpa_thread_arg *a, unsigned context, uint64
                     s->active[i] = s->active[--s->count];
                     break;
                 }
-        } else if (r.op == WIM_FENCE_SNAPSHOT && s->fence_stats_enabled &&
+        } else if (r.type == WIM_FENCE_SNAPSHOT && s->fence_stats_enabled &&
                    r.lane < WIM_LANES && s->lane[r.lane].installed &&
                    r.generation == s->lane[r.lane].binding.generation) {
             wim_fence_snapshot(s, q, r.lane);
-        } else if (r.op == WIM_RESUME && s->paused && !s->resume_id) {
+        } else if (r.type == WIM_RESUME && s->paused && !s->resume_id) {
             s->paused = 0;
             s->resume_id = r.sequence;
             s->flush_left = s->cq_capacity;
-        } else if (r.op == WIM_STOP && !s->count && !s->paused && !s->resume_id) {
+        } else if (r.type == WIM_STOP && !s->count && !s->paused && !s->resume_id) {
             if (context == DPA_RDMA_CONTEXTS)
                 a->rdma_state = 0;
             else
@@ -433,7 +439,7 @@ peer_write_imm_dpa_drain(struct peer_dpa_thread_arg *a, unsigned context, uint64
         s->control_head++;
         q->control_consumed = s->control_head;
 
-        if (r.op != WIM_RESUME)
+        if (r.type != WIM_RESUME)
             q->control_ack = r.sequence;
         dirty = 1;
         work++;
@@ -447,7 +453,7 @@ peer_write_imm_dpa_drain(struct peer_dpa_thread_arg *a, unsigned context, uint64
          imported < requests && s->pending.free && !s->paused && !s->resume_id;
          imported++) {
         volatile struct wim_request *src = &q->data.entry[s->data_head % WIM_RING];
-        if (src->ticket != s->data_head + 1)
+        if (src->producer_tail != s->data_head + 1)
             break;
 
         struct wim_request r = *src;
@@ -539,7 +545,7 @@ peer_write_imm_dpa_drain(struct peer_dpa_thread_arg *a, unsigned context, uint64
                      * bounds every unseen delta, including 32-bit wrap. */
                     int valid =
                         l->recv_source && !l->busy[WIM_RECV] && l->rq_live &&
-                        (bytes ? (bytes >= PEER_DATA_HEADER_BYTES && bytes <= 65536 && l->rx_tail >= l->rx_head &&
+                        (bytes ? (bytes <= 65536 && l->rx_tail >= l->rx_head &&
                                   l->rx_tail - l->rx_head <= l->binding.capacity &&
                                   peer_write_imm_extend(l->rx_tail,
                                                         low,

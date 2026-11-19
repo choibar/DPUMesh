@@ -1,0 +1,185 @@
+# Peer 디렉토리 안내
+
+이 디렉토리는 DPU 사이에서 Pod의 connection을 전달하는 코드다. **누가 통신할 수 있는지 확인하는 제어 경로**와 **허가된 데이터를 옮기는 RDMA/DPA 경로**를 함께 구현한다. Native Host↔DPU DMA 자체는 인접한 `common/`, `host/`, `dpu/`의 책임이다.
+
+현재 `peer_node_new()`가 구성하는 데이터 경로는 **WRITE_WITH_IMM + DPA**다. 노드 간 제어 메시지는 **TCP 위의 TLS 1.3**, 데이터 패킷 보호는 **NIC inline IPsec**을 사용한다. `peer_carrier_tcp.c`가 존재한다고 해서 현재 운영 데이터 경로가 TCP로 전환되는 것은 아니다.
+
+## 한눈에 보는 구성
+
+| 기능 단위 | 답하는 질문 | 먼저 볼 파일 |
+|---|---|---|
+| 노드 runtime 조립 | 무엇을 생성하고 어떤 순서로 진행·종료하는가? | [peer_node.c](peer_node.c) |
+| 신원·등록·topology | 이 Pod와 노드를 현재 신뢰할 근거가 있는가? | [peer_authority.h](peer_authority.h), [local_control_session.c](local_control_session.c) |
+| 노드 간 제어 | 상대 노드와 연결 허가·키 교체·철회를 어떻게 합의하는가? | [peer_manager.h](peer_manager.h), [peer_association.h](peer_association.h) |
+| NIC 암호화 설정 | 누가 NIC에 키와 송수신 규칙을 설치하는가? | [peer_crypto_client.h](peer_crypto_client.h), [peer_crypto_owner.c](peer_crypto_owner.c) |
+| connection·채널 | OPEN, DATA, ACK, FIN과 버퍼·handle 수명을 어떻게 관리하는가? | [peer_connection_io.h](peer_connection_io.h), [peer_channel.h](peer_channel.h) |
+| pair 연결·프레임 | 허가를 worker 연결에 적용하고 데이터를 어떻게 표현하는가? | [peer_pair_transport.h](peer_pair_transport.h), [peer_pair_protocol.h](peer_pair_protocol.h) |
+| ARM RDMA 어댑터 | 전송 요청을 어떻게 DPA 작업으로 게시하는가? | [peer_carrier_write_imm.c](peer_carrier_write_imm.c), [peer_write_imm_dpa.c](peer_write_imm_dpa.c) |
+| DPA 실행 | 실제 NIC 작업·완료·알림을 누가 처리하는가? | [device/peer_write_imm_dpa.c](device/peer_write_imm_dpa.c) |
+
+물리적으로는 다음 세 영역이다. 아래 기능별 구분은 파일 이동을 뜻하지 않는다.
+
+```text
+peer/
+├── peer_*.c / peer_*.h   ARM runtime, 제어·등록, 공통 형식과 API
+├── local_*.c / local_*.h 로컬 Host↔DPU 제어 세션과 등록 메시지 규격
+├── peer_crypto_owner.c  별도 프로세스의 진입점
+├── meson.build          ARM 라이브러리와 crypto owner 빌드
+├── device/              DPA 실행 코드와 내부 상태
+└── legacy/              현재 빌드에서 제외된 이전 구현
+```
+
+## 실행 주체와 전체 흐름
+
+| 실행 주체 | 소유하는 상태와 역할 |
+|---|---|
+| runtime의 dispatcher/등록 제어 | topology와 등록 상태 갱신·철회. worker와 manager는 authority snapshot을 보유해 읽는다. |
+| runtime의 peer manager 전용 스레드 | 노드 간 TLS 제어 세션과 association 상태. worker에게 명령을, crypto client에게 하드웨어 설정 요청을 보낸다. |
+| runtime의 ARM data worker | connection, channel, pair transport, QP 관련 상태와 진행. manager와는 mailbox로 명령·결과를 교환한다. |
+| 별도 `dpumesh_crypto_owner` 프로세스 | DOCA Flow/DPDK를 통해 NIC의 IPsec SA와 forwarding/drop 규칙을 관리한다. |
+| DPA thread | ARM이 게시한 작업을 실행하고 NIC WQE/CQE, 수신 알림과 완료 상태를 처리한다. |
+
+노드 간 연결은 다음 관계로 만들어진다.
+
+```text
+검증된 등록·topology (authority)
+          │ 신원·허가 근거
+          ▼
+peer manager ── TCP/TLS 제어 ── 상대 노드의 peer manager
+     │
+     ├── mailbox 명령/결과 ── ARM worker의 pair transport
+     │
+     └── crypto client ── UNIX socket ── crypto owner ── NIC IPsec 설정
+```
+
+허가된 connection의 주요 송신 경로는 다음 순서로 읽으면 된다. 함수 호출을 전부 나열한 그림은 아니며, 수신은 반대 방향으로 처리된다.
+
+```text
+Linkerd Rust bridge (linkerd/doca/src/peer.rs)
+  → peer_connection_io           : 바이트 I/O, RX/TX 버퍼와 token
+  → peer_channel          : connection 상태, ACK와 데이터 보관 책임
+      └─ peer_pair_protocol   : 내부 메시지 ↔ dmesh4/1 프레임 변환
+  → peer_pair_transport   : 허가된 pair 연결 선택·유효성 확인
+  → peer_carrier_write_imm   : 등록된 송신 원본과 원격 byte ring 관리
+  → peer_write_imm_dpa    : descriptor 게시와 완료 ID 추적
+  → device 엔진          : NIC WRITE/IMM 실행과 CQ 완료 처리
+```
+
+연결 설정·키 교체·종료에서는 manager와 worker가 추가로 협력한다. manager는 worker의 QP를 직접 조작하지 않으며, 암호화 규칙 설치는 crypto owner의 완료 응답으로 확인한다.
+
+## 이름이 비슷한 개념 구분
+
+| 용어 | 이 코드에서의 의미 |
+|---|---|
+| peer connection | Linkerd에 제공하는 논리적인 양방향 바이트 연결. OPEN/DATA/FIN과 ACK 상태를 가지며, 한 H2 연결의 여러 H2 stream을 함께 운반할 수 있다. |
+| channel / pair channel | connection들을 담는 DPU 간 논리 채널. 현재 pair 경로에서는 검증된 Pod pair와 연결된다. |
+| association | 제어 계층에서 합의한 보안 관계. 키 epoch, 허가 lease와 NIC 암호화 규칙의 수명을 묶는다. |
+| lane / QP | 실제 RDMA 연결과 그 식별자. association과 worker 연결 상태에 결합된다. |
+| DPA context / EU | context는 작업 FIFO와 엔진 상태의 단위이고, EU는 thread가 배치되는 실행 자원이다. ARM worker ID와 항상 같은 번호·개수인 것은 아니다. |
+
+H2 stream은 HTTP/2 연결 안의 개별 요청·응답이며 peer connection과 1:1로 대응하지 않는다. 코드의 API·자료형은 connection으로 부르되, 기존 wire 메시지 이름 `STREAM_OPEN`, `STREAM_ACK`, `STREAM_FIN` 등의 식별자와 숫자 값은 유지한다.
+
+`peer_control_session`은 **DPU↔DPU mTLS 제어 세션**을 관리한다. `local_control_session`은 **같은 노드의 paired Host↔DPU 제어 세션과 등록 수명**을 관리한다. Host 측 신뢰 daemon인 `dpumeshd`와 TLS 세션을 유지하고, 각 Pod의 Comch 연결에서 받은 assertion을 이 세션에 결합해 검증한다. dispatcher는 이를 통해 등록·철회를 authority에 연결한다. Host↔DPU Comch 세션은 upstream의 프로토콜 10을 따르며, `SHUTDOWN=22`·`TAILS=23`을 유지한다. 선택적 등록 확장은 `REG_CHALLENGE=24`·`REG_ASSERTION=25`를 사용한다. Host 라이브러리와 앱은 공개 ABI 6 기준으로 다시 빌드한다.
+
+## 기능별 파일 안내
+
+### 1. Runtime 진입점과 공통 정의
+
+| 파일 | 역할 |
+|---|---|
+| [peer_node.c](peer_node.c) / [peer_node.h](peer_node.h) | runtime 조립. 장치, DPA owner, transport, connection worker, crypto client와 manager를 생성하고 진행·종료를 연결한다. 원격 endpoint 조회도 제공한다. |
+| [peer_config.h](peer_config.h) | cluster/worker/QP 예산, 큐·arena 크기, 각종 상한과 timeout 등 빌드 시 설정. 공유 layout을 바꾸는 값은 ARM/DPA를 함께 재빌드해야 한다. |
+| [peer_profile.h](peer_profile.h) | ARM 경로의 wall/CPU 시간, 이벤트 trace, 전송 크기 분포 측정 도우미. |
+| [meson.build](meson.build) | ARM `libdmesh_peer.a`의 실제 소스 목록과 별도 `dpumesh_crypto_owner` 실행 파일 정의. |
+
+### 2. 신원·등록·Topology
+
+| 파일 | 역할 |
+|---|---|
+| [peer_identity.c](peer_identity.c) / [peer_identity.h](peer_identity.h) | 등록 incarnation, Pod pair, C/Rust bridge용 `peer_flow_origin`과 검증된 claims 자료형 및 비교 함수. Metadata 해석, 등록 seal 생성·검증, 키 로딩, feed MAC·topology 서명 검증 API와 구현도 모은다. |
+| [local_registration_protocol.h](local_registration_protocol.h) | trusted node agent와 공유하는 challenge·등록 assertion 및 paired-host PING·UNREGISTER·STATUS 요청/응답 형식. Native DMA descriptor와 별도 ABI다. |
+| [peer_topology.c](peer_topology.c) / [peer_topology.h](peer_topology.h) | 검증된 topology 문서 본문의 Node·Pod·Service·Endpoint 파싱과 테이블 표현. 서명 검증·게시 수명 관리는 상위 계층과 분담한다. |
+| [peer_authority.c](peer_authority.c) / [peer_authority.h](peer_authority.h) | topology snapshot 게시·참조 수명, 현재 Host session 등록과 Pod 신원 조회, 등록 철회 및 자원 재사용 차단. |
+| [local_control_session.c](local_control_session.c) / [local_control_session.h](local_control_session.h) | dispatcher 측 등록 제어와 paired-host TLS 서버. 설정 로딩, 인증된 세션의 PING·UNREGISTER·STATUS 처리, topology 갱신, assertion 등록과 철회를 authority에 연결한다. TLS 소켓·callback은 구현 내부에 두며, assertion 자체는 Comch로 들어온다. |
+
+### 3. 노드 간 제어와 암호화
+
+| 파일 | 역할 |
+|---|---|
+| [peer_manager.c](peer_manager.c) / [peer_manager.h](peer_manager.h) | 노드 제어 세션, association registry, worker mailbox와 crypto adapter를 조정하는 owner. OPEN부터 활성화·rekey·철회까지 진행한다. |
+| [peer_control_session.c](peer_control_session.c) / [peer_control_session.h](peer_control_session.h) | 노드 간 제어 연결 한 개의 TLS handshake, topology key pinning, HELLO·제어 session ID 계산과 lease, 보안 제어 메시지 송수신. |
+| [peer_tls.c](peer_tls.c) / [peer_tls.h](peer_tls.h) | byte carrier와 독립적인 TLS 1.3 계층. 상대가 제시한 공개키를 제공하며, topology의 노드 키와 맞는지는 상위 제어 계층이 확인한다. |
+| [peer_control_protocol.c](peer_control_protocol.c) / [peer_control_protocol.h](peer_control_protocol.h) | DPU 간 HELLO·PROPOSE·lane 준비·활성화·rekey 등 제어 메시지 형식과 encode/decode. 버전·길이·필드 검증과 키 파생·grant 검증에 쓰는 binding/lane의 정규 직렬화도 담당한다. |
+| [peer_association.c](peer_association.c) / [peer_association.h](peer_association.h) | association의 키 epoch, lease, 자원 예산, 하드웨어 작업·완료, rekey와 quarantine 상태 머신. Pinned TLS와 binding을 결합한 방향별 IPsec 키 파생도 내부에서 담당한다. |
+| [peer_crypto.h](peer_crypto.h) | manager가 사용하는 암호화 adapter 계약: `submit`, `poll`, `fd`, `healthy`와 완료 자료형. |
+| [peer_crypto_ipc.c](peer_crypto_ipc.c) / [peer_crypto_ipc.h](peer_crypto_ipc.h) | client와 owner가 공유하는 UNIX socket 메시지 형식·codec. |
+| [peer_crypto_client.c](peer_crypto_client.c) / [peer_crypto_client.h](peer_crypto_client.h) | runtime 측 IPC client. 접속·재접속, 요청 추적, 완료 수신, owner 단절 시 결과 불명 보고. |
+| [peer_crypto_owner.c](peer_crypto_owner.c) | 별도 실행 파일의 `main()`, IPC 서버, NIC IPsec SA·Flow 규칙 적용. runtime 라이브러리에 포함하지 않는다. |
+
+### 4. Stream·채널·Pair 연결
+
+| 파일 | 역할 |
+|---|---|
+| [peer_connection_io.c](peer_connection_io.c) / [peer_connection_io.h](peer_connection_io.h) | Rust 쪽 연결 I/O와 channel 계층 사이의 어댑터. 출발 등록 재검증, 원격 목적지 확인, connection token, arena TX와 RX staging, FIN·detach를 관리한다. |
+| [peer_channel.c](peer_channel.c) / [peer_channel.h](peer_channel.h) | connection OPEN/DATA/ACK/FIN, handle 할당, 허가 검사, 데이터 보관·해제와 채널 수명. 실제 NIC 동작은 transport에 위임한다. |
+| [peer_pair_transport.c](peer_pair_transport.c) / [peer_pair_transport.h](peer_pair_transport.h) | channel과 실제 carrier 사이의 worker 측 연결 관리. manager mailbox 명령을 QP 준비·활성화·정지·파괴에 반영하고, grant와 등록 수명을 검증한다. driver/group 어댑터와 active slot 목록도 정의한다. |
+| [peer_pair_protocol.c](peer_pair_protocol.c) / [peer_pair_protocol.h](peer_pair_protocol.h) | pair별 dmesh4 codec과 connection 상태. 내부 channel 메시지와 compact DATA 프레임을 변환하고 READY/RELEASE/RELEASE_ACK에 따른 slot 재사용을 관리한다. |
+| [peer_carrier.h](peer_carrier.h) | carrier의 공통 연산과 TX/RX/frame lease 계약. TCP 소켓과 RDMA 구현의 구체 동작을 상위 계층에서 분리한다. |
+| [peer_carrier_tcp.c](peer_carrier_tcp.c) | TCP carrier 구현. 현재 node 초기화에서는 manager의 TLS 제어 연결에 사용한다. |
+
+`peer_pair_protocol`은 **프레임 표현과 connection slot 상태**, `peer_pair_transport`는 **worker의 연결·허가·자원 수명**을 담당한다. 둘의 `pair`는 Pod pair를 가리키며, transport 파일이 데이터 codec을 직접 대체하지 않는다.
+
+### 5. ARM RDMA 설정과 DPA 요청 게시
+
+| 파일 | 역할 |
+|---|---|
+| [peer_carrier_write_imm.c](peer_carrier_write_imm.c) | WRITE_WITH_IMM carrier. bootstrap, 등록된 byte ring, 송신 arena 원본 참조, 공간·credit, 누적 완료 바이트에 따른 원본 해제를 처리한다. MTU·시간·용량 검사와 wrap buffer 매핑 helper도 이 구현 안에 있다. |
+| [peer_write_imm_dpa.c](peer_write_imm_dpa.c) | ARM 쪽 DPA 어댑터. 공유 영역·장치 상태 초기화, QP 설치·설정·제거, descriptor 게시, 완료 ID→바이트 위치 변환, wait/notification과 fence 통계 조회를 담당한다. |
+| [peer_write_imm_dpa.h](peer_write_imm_dpa.h) | ARM/DPA 공통 요청·상태 layout과 opcode, 정렬 검사, DPA drain 진입점 및 ARM 어댑터 API. SDK 타입은 전방 선언으로 둔다. |
+| [peer_imm_native.c](peer_imm_native.c) / [peer_imm_native.h](peer_imm_native.h) | DOCA native RDMA 연결 생성·export/import·connect와 device/PD 관리. 연결 설정용이며 export 정보는 인증된 제어 경로로 교환한다. |
+| [peer_dpa_owner.c](peer_dpa_owner.c) / [peer_dpa_owner.h](peer_dpa_owner.h) | DPA thread·affinity·MsgQ·알림 자원 수명과 ARM progress/arm 처리. runtime 계약과 worker별 EU 배치 계산도 이 헤더에 있다. |
+| [peer_dpa_abi.h](peer_dpa_abi.h) | peer DPA thread 인자와 RDMA MsgQ 알림 형식. Host DMA ABI와 별개다. |
+| [peer_write_protocol.h](peer_write_protocol.h) | dmesh4/1의 4바이트 데이터 헤더·encode/decode·길이 검사와 WRITE bootstrap 크기·상태, WR 식별자·누적 counter 도우미를 모은 공통 프로토콜 정의. 데이터 wire에는 connection generation·sequence가 없고, RC 순서와 양방향 종료 절차가 재사용을 보호한다. |
+
+현재 `peer_node.c`의 초기화는 worker당 DPA owner/context 하나를 구성한다. 이는 현재 native E2E 검증 구성이고, worker 수와 DPA context 수가 항상 같아야 한다는 계약은 아니다. `peer_dpa_runtime`의 group 선택과 EU 배치 도우미는 다른 비율의 배치도 지원한다.
+
+### 6. DPA 내부 실행과 아카이브
+
+| 파일/경로 | 역할 |
+|---|---|
+| [device/peer_runtime.c](device/peer_runtime.c) | 부착된 peer context들을 예산에 맞춰 순회하는 DPA thread 실행 루프. progress·STOP·idle yield를 처리한다. |
+| [device/peer_write_imm_dpa.c](device/peer_write_imm_dpa.c) | 실제 WRITE/IMM/SEND 게시, DATA 병합, CQ 처리, credit·RQ repost, 완료 상태 writeback과 ARM 알림. CQ dispatch용 QPN→lane hash index의 검색·삽입·제거도 내부 함수로 처리한다. |
+| [device/peer_write_imm_dpa_internal.h](device/peer_write_imm_dpa_internal.h) | `wim_device`, `wim_lane`, batch fence와 WRITE 범위 등 DPA 엔진 내부 상태와 bounded pending-work pool·lane별 ready queue 도우미. ARM 초기화 코드도 할당·초기화를 위해 참조하지만, 공유 요청·상태 ABI와는 분리한다. |
+| [legacy/](legacy/README.md) | 이전 SEND, WRITE+Sync, ARM-only IMM 및 관련 helper·테스트 보존. 현재 ARM Meson 라이브러리, DPA app, `make test`에서 제외되며 실행 selector도 없다. |
+
+DPA 소스와 헤더의 실제 빌드 의존성은 [../device/meson.build](../device/meson.build)에 있다. 이 디렉토리의 `meson.build`는 ARM 코드의 빌드 정의이고, `device/` 안의 코드를 ARM 라이브러리에 넣지 않는다.
+
+## 수정할 때 시작할 곳
+
+| 작업/증상 | 시작점과 확인 대상 |
+|---|---|
+| 등록 거부·Pod 신원·철회 | `local_control_session` → `peer_authority` → `peer_identity` / `local_registration_protocol` |
+| topology 갱신·목적지 소속 | `peer_authority` → `peer_topology`; connection OPEN은 `peer_connection_io`에서도 재검증 |
+| TLS handshake·노드 key 불일치 | `peer_control_session` → `peer_tls` → authority의 node key binding |
+| 연결 허가·rekey·격리 | `peer_manager` → `peer_association` → `peer_pair_transport` / crypto adapter |
+| NIC 암호화 설치 실패·owner 단절 | `peer_crypto_client` → `peer_crypto_ipc` → `peer_crypto_owner` |
+| OPEN·FIN·ACK·connection 재사용 | `peer_connection_io` → `peer_channel` → `peer_pair_protocol` |
+| 송신 버퍼가 너무 일찍 재사용되거나 해제되지 않음 | `peer_carrier_write_imm.c`의 원본 참조 → `peer_write_imm_dpa.c`의 완료 바이트 → DPA batch fence |
+| WRITE coalescing·CQ counter·RQ repost | `device/peer_write_imm_dpa.c`와 내부 상태 헤더 |
+| idle wake·MsgQ·DPA fairness | `peer_dpa_owner`, `peer_write_imm_dpa`, `device/peer_runtime` |
+| 메모리·큐 크기 변경 | `peer_config.h` → 공통 ABI와 DPA 내부 상태 → layout 테스트 |
+
+완료와 ACK는 구분해야 한다. descriptor가 소비됐다는 사실은 NIC 전송 완료가 아니며, 원격 STREAM_ACK도 로컬 NIC가 송신 원본을 더 이상 읽지 않는다는 증거가 아니다. 송신 원본은 완료된 바이트 범위 또는 성공한 QP 파괴 fence에 따라 해제한다. Rust reader/writer detach와 양방향 connection 종료 절차도 slot 재사용 전에 끝나야 한다.
+
+## 외부 연결 지점과 검증
+
+- [../dpu/dispatcher.c](../dpu/dispatcher.c): 등록 제어·authority와 peer node를 runtime에 연결한다. `peer_flow_origin` 조회 함수도 여기서 구현한다.
+- [../../../linkerd2-proxy/linkerd/doca/src/peer.rs](../../../linkerd2-proxy/linkerd/doca/src/peer.rs): Rust와 node/connection I/O 사이의 FFI bridge.
+- [../../../tests/README.md](../../../tests/README.md): 테스트별 범위. completion, connection 수명, dmesh4 slot 재사용, authority, DPA scheduling과 layout 검증을 찾을 수 있다.
+- [../../../bench/peer-e2e/README.md](../../../bench/peer-e2e/README.md): 실제 Host↔Host native RDMA E2E fixture 실행 안내.
+- [../../../design/RDMA_MEMORY_FOOTPRINT.md](../../../design/RDMA_MEMORY_FOOTPRINT.md): 자원·메모리 비용 분석.
+- [../../../design/RDMA_NODE_POOL.md](../../../design/RDMA_NODE_POOL.md): node-pool 공유 설계 제안. 현재 구현과 구분해서 읽는다.
+
+저장소 루트에서 ARM 라이브러리는 `ninja -C src/transport/build peer/libdmesh_peer.a`, DPA app은 `ninja -C src/transport/build device/dpa_kernel.a`로 빌드한다. Meson 구성이 완료된 환경이 필요하다. crypto owner는 필요한 DOCA Flow/DPDK 의존성이 있을 때 별도 target으로 생성된다.
+
+처음 읽는다면 `peer_node.c` → `peer_connection_io.h` → `peer_channel.h` → `peer_pair_transport.h` → `peer_pair_protocol.h` → `peer_carrier_write_imm.c` 순서를 권한다. 실제 하드웨어 작업은 그다음 ARM `peer_write_imm_dpa.c`와 DPA `device/peer_write_imm_dpa.c`를 나란히 보면 연결된다.

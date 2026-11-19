@@ -113,7 +113,7 @@ static void cancellation_limits_and_bad_lengths(void)
     struct peer_write_completion q = {0};
     uint64_t end = 999;
     assert(!peer_write_completion_init(&q, 128));
-    assert(peer_write_completion_post(&q, 3, 3) == -1);
+    assert(peer_write_completion_post(&q, 0, 0) == -1);
     assert(peer_write_completion_post(&q, 65537, 65537) == -1);
     assert(peer_write_completion_post(&q, 64, 65) == -1);
     assert(!peer_write_completion_post(&q, 64, 64));
@@ -122,7 +122,7 @@ static void cancellation_limits_and_bad_lengths(void)
     assert(!peer_write_completion_post(&q, 64, 64));
     assert(!peer_write_completion_post(&q, 64, 128));
     assert(peer_write_completion_post(&q, 64, 192) == -1);
-    q.length[1].bytes_minus_one = 0; /* Reject a corrupt prefix atomically. */
+    q.length[1].bytes_minus_one = 128; /* Reject a corrupt prefix atomically. */
     assert(peer_write_completion_done(&q, 2, &end) == -1);
     assert(q.completed_id == 0 && q.completed_bytes == 0 && end == 999);
     q.length[1].bytes_minus_one = 63;
@@ -148,6 +148,44 @@ static void fence_statistics(void)
     assert(stats.histogram[4] == UINT32_MAX && stats.samples == 33);
 }
 
+static void raw_byte_fragments_and_request_budget(void)
+{
+    struct peer_write_completion q = {0};
+    assert(!peer_write_completion_init(&q, PEER_WRITE_COMPLETION_REQUESTS * 2u));
+    uint64_t total = 0, end;
+    for (uint32_t i = 0; i < PEER_WRITE_COMPLETION_REQUESTS; i++) {
+        uint32_t bytes = 1 + i % 3;
+        total += bytes;
+        assert(!peer_write_completion_post(&q, bytes, total));
+    }
+    assert(q.capacity == PEER_WRITE_COMPLETION_REQUESTS);
+    assert(total < q.window); /* Request cap is independent of the byte window. */
+    assert(peer_write_completion_post(&q, 1, total + 1) == -1);
+    assert(!peer_write_completion_done(&q, q.posted_id, &end) && end == total);
+    assert(!peer_write_completion_post(&q, 1, total + 1));
+    peer_write_completion_free(&q);
+}
+
+static void credit_progress_when_data_budget_is_full(void)
+{
+    struct wim_shared *shared = aligned_alloc(64, sizeof(*shared));
+    assert(shared);
+    memset(shared, 0, sizeof(*shared));
+    struct peer_wim ctx = {.shared=shared};
+    struct peer_wim_qp qp = {.ctx=&ctx};
+    assert(!peer_write_completion_init(&qp.data_completion, 64));
+    qp.data_completion.posted_id = qp.data_completion.limit;
+    assert(peer_wim_admit(&qp, 1) == 1); /* HEAD/credit never needs a DATA ID. */
+    assert(peer_wim_data_admit(&qp, 1) == 0);
+    qp.data_completion.completed_id++;
+    assert(peer_wim_data_admit(&qp, 1) == 1);
+    assert(peer_wim_data_admit(&qp, 2) == 0);
+    ctx.data_tail = WIM_RING;
+    assert(peer_wim_admit(&qp, 1) == 0); /* Descriptor capacity still applies. */
+    peer_write_completion_free(&qp.data_completion);
+    free(shared);
+}
+
 int main(void)
 {
     assert(sizeof(struct wim_fence) == 8);
@@ -163,6 +201,8 @@ int main(void)
     wrap_growth_and_reuse();
     cancellation_limits_and_bad_lengths();
     fence_statistics();
+    raw_byte_fragments_and_request_budget();
+    credit_progress_when_data_budget_is_full();
     puts("peer_write_completion_test: ok");
     return 0;
 }

@@ -33,7 +33,7 @@ HOST_TESTS := peer_imm_bootstrap_test peer_dpa_runtime_test $(PEER_LAYOUT_TESTS)
     dispatch_request_test placement_instr_test rx_consumed_pos_test native_listen_test channel_flow_wake_test
 EXAMPLES := hello_dpumesh hello_dpumesh_server tcp_echo tcp_client
 
-.PHONY: all lib test test-native-headers test-abi test-peer-config examples clean
+.PHONY: all lib test test-native-headers test-abi test-peer-config test-peer-node-pool examples clean
 all: lib
 
 lib: $(LIBDIR)/libdpumesh.so.$(ABI_MAJOR) $(LIBDIR)/libdpumesh_preload.so
@@ -63,6 +63,10 @@ test: test-native-headers $(addprefix $(TESTDIR)/,$(HOST_TESTS)) test-peer-confi
 
 test-native-headers:
 	CC="$(CC)" CXX="$(CXX)" $(PYTHON) tests/native_header_contract_test.py
+
+# Independent node-H2 fixture; no DOCA device or transport archive is needed.
+test-peer-node-pool:
+	cd linkerd2-proxy && cargo test -p dmesh-node-pool --locked
 
 test-abi: lib
 	sh tests/abi_contract_test.sh $(LIBDIR)/libdpumesh.so.$(ABI_MAJOR) $(LIBDIR)/libdpumesh_preload.so $(ABI_MAJOR)
