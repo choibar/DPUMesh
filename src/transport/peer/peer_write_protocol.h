@@ -176,6 +176,12 @@ struct peer_write_hello {
     uint32_t capacity, key, qpn;
     uint64_t base, generation;
 };
+
+enum peer_write_format {
+    PEER_WRITE_PAIR_FRAMES = 0,
+    PEER_WRITE_NODE_H2 = 1,
+};
+#define PEER_NODE_H2_VERSION 1u
 static inline int peer_write_capacity_in_range(uint32_t capacity)
 {
     return capacity >= PEER_DATA_FRAME_BYTES && capacity <= PEER_WRITE_RING_MAX &&
@@ -215,6 +221,33 @@ static inline int peer_write_hello_decode(const uint8_t *p, uint32_t peer_qpn,
            peer_write_get(p + 6, 2) != 3u || !peer_write_capacity_in_range(h->capacity) ||
            !h->base || h->base > UINT64_MAX - 2ull * h->capacity || !h->generation ||
            h->qpn != peer_qpn || peer_write_get(p + 36, 4) != PEER_DATA_FRAME_BYTES ? -1 : 0;
+}
+
+/* Node-H2 has its own bootstrap mode and UID-header wire version. Never infer
+ * framing by inspecting application bytes or downgrade to pair framing. */
+static inline void peer_write_hello_encode_format(uint8_t *p,
+    const struct peer_write_hello *h, enum peer_write_format format)
+{
+    peer_write_hello_encode(p, h);
+    if (format == PEER_WRITE_NODE_H2) {
+        peer_write_put(p + 6, 4u, 2);
+        peer_write_put(p + 40, PEER_NODE_H2_VERSION, 2);
+    }
+}
+
+static inline int peer_write_hello_decode_format(const uint8_t *p, uint32_t qpn,
+    enum peer_write_format format, struct peer_write_hello *h)
+{
+    if (format == PEER_WRITE_PAIR_FRAMES)
+        return peer_write_hello_decode(p, qpn, h);
+    if (format != PEER_WRITE_NODE_H2 || peer_write_get(p + 6, 2) != 4u ||
+        peer_write_get(p + 40, 2) != PEER_NODE_H2_VERSION)
+        return -1;
+    uint8_t pair[PEER_WRITE_IMM_HELLO];
+    for (unsigned i = 0; i < sizeof(pair); i++)
+        pair[i] = p[i];
+    peer_write_put(pair + 6, 3u, 2);
+    return peer_write_hello_decode(pair, qpn, h);
 }
 
 /* Credit is a cumulative capacity watermark, not an application ACK. Bound

@@ -27,13 +27,13 @@ LIB_SRCS := src/core/dmesh_core.c src/core/carrier.c src/core/service_resolve.c 
     src/facade/dmesh_api.c $(TRANSPORT_SRCS)
 PEER_AUTH_SRCS := $(addprefix $(TRANSPORT)/peer/,peer_authority.c peer_topology.c peer_identity.c local_control_session.c)
 PEER_LAYOUT_TESTS := peer_rdma_layout_test peer_rdma_layout_2_1_test peer_rdma_layout_8_8_test peer_rdma_layout_129_16_test
-HOST_TESTS := peer_imm_bootstrap_test peer_dpa_runtime_test $(PEER_LAYOUT_TESTS) peer_write_completion_dpa_test peer_dmesh4_test peer_write_completion_test peer_connection_test peer_channel_retire_test peer_authority_test carrier_logic_test service_resolve_test native_writable_test native_polling_test native_signaled_test native_loss_test native_core_transport_test \
+HOST_TESTS := peer_node_pool_test peer_imm_bootstrap_test peer_dpa_runtime_test $(PEER_LAYOUT_TESTS) peer_write_completion_dpa_test peer_dmesh4_test peer_write_completion_test peer_connection_test peer_channel_retire_test peer_authority_test carrier_logic_test service_resolve_test native_writable_test native_polling_test native_signaled_test native_loss_test native_core_transport_test \
     topology_test native_api_contract_test preload_api_contract_test session_protocol_test session_flow_test \
     channel_session_test comch_client_test session_server_test backend_dispatch_test dma_cleanup_test dpa_cleanup_test dpa_runtime_test \
     dispatch_request_test placement_instr_test rx_consumed_pos_test native_listen_test channel_flow_wake_test
 EXAMPLES := hello_dpumesh hello_dpumesh_server tcp_echo tcp_client
 
-.PHONY: all lib test test-native-headers test-abi test-peer-config test-peer-node-pool examples clean
+.PHONY: all lib test test-native-headers test-abi test-peer-config test-peer-node-pool test-peer-node-backend examples clean
 all: lib
 
 lib: $(LIBDIR)/libdpumesh.so.$(ABI_MAJOR) $(LIBDIR)/libdpumesh_preload.so
@@ -56,9 +56,11 @@ $(LIBDIR)/libdpumesh_preload.so: src/facade/dmesh_preload.c $(LIBDIR)/libdpumesh
 
 test: test-native-headers $(addprefix $(TESTDIR)/,$(HOST_TESTS)) test-peer-config test-abi
 	@set -e; for test in $(HOST_TESTS); do $(TESTDIR)/$$test; done
+	$(TESTDIR)/peer_node_pool_test --quarantine
 	CC="$(CC)" $(PYTHON) tests/dpa_poll_test.py
 	$(PYTHON) tests/peer_fence_stats_test.py
 	PYTHONPATH=. $(PYTHON) tests/native_registration_test.py
+	PYTHONPATH=. $(PYTHON) tests/node_pool_controller_test.py
 	CC="$(CC)" $(PYTHON) tests/ec_rev_poll_test.py
 
 test-native-headers:
@@ -67,6 +69,10 @@ test-native-headers:
 # Independent node-H2 fixture; no DOCA device or transport archive is needed.
 test-peer-node-pool:
 	cd linkerd2-proxy && cargo test -p dmesh-node-pool --locked
+
+# Requires the DOCA SDK and prebuilt src/transport/build archives; opens no device.
+test-peer-node-backend:
+	cd linkerd2-proxy && cargo test -p dmesh-doca --lib --locked
 
 test-abi: lib
 	sh tests/abi_contract_test.sh $(LIBDIR)/libdpumesh.so.$(ABI_MAJOR) $(LIBDIR)/libdpumesh_preload.so $(ABI_MAJOR)
@@ -189,6 +195,9 @@ $(TESTDIR)/peer_connection_test: tests/peer_connection_test.c $(TRANSPORT)/peer/
 
 $(TESTDIR)/peer_dmesh4_test: tests/peer_dmesh4_test.c $(TRANSPORT)/peer/peer_channel.c $(TRANSPORT)/peer/peer_pair_protocol.c $(TRANSPORT)/peer/peer_control_protocol.c $(TRANSPORT_HDRS) | $(TESTDIR)
 	$(CC) $(HOST_CFLAGS) -ffunction-sections -fdata-sections $< $(TRANSPORT)/peer/peer_pair_protocol.c $(TRANSPORT)/peer/peer_control_protocol.c -Wl,--gc-sections -lcrypto -o $@
+
+$(TESTDIR)/peer_node_pool_test: tests/peer_node_pool_test.c $(PEER_AUTH_SRCS) $(addprefix $(TRANSPORT)/peer/,peer_tls.c peer_control_protocol.c peer_control_session.c peer_association.c) $(TRANSPORT_HDRS) $(TRANSPORT)/peer/peer_node_pool.c $(TRANSPORT)/peer/peer_carrier_tcp.c | $(TESTDIR)
+	$(CC) $(HOST_CFLAGS) -Werror $< $(PEER_AUTH_SRCS) $(addprefix $(TRANSPORT)/peer/,peer_tls.c peer_control_protocol.c peer_control_session.c peer_association.c) -pthread -lssl -lcrypto -o $@
 
 $(TESTDIR)/peer_authority_test: tests/peer_authority_test.c $(PEER_AUTH_SRCS) $(wildcard $(TRANSPORT)/peer/*.h) | $(TESTDIR)
 	$(CC) $(HOST_CFLAGS) $(filter %.c,$^) -pthread -lssl -lcrypto -o $@

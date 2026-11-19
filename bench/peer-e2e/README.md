@@ -21,8 +21,44 @@ The current Pod-pair data codec is `dmesh4/1`: a four-byte type/namespace/slot/
 length header with no stream generation. Control protocol v3 and the matched
 ARM/DPA ABI are required on both peers; legacy formats are rejected. A handle
 is reused only after reader/custody/NIC fences and bilateral READY/RELEASE/ACK.
-See [the wire/lifecycle contract](../../design/DMESH4.md). Node-pool sharing
-remains a separate proposal.
+See [the pair wire/lifecycle contract](../../design/DMESH4.md). The optional
+one-worker node-H2 fixture is described below.
+
+## Stage B node-H2 fixture
+
+Build ARM and DPA together. Configure the controller with `--node-pools-file`
+and explicit rows such as `jet2,jet1,1,1` (source, destination, workers, pool
+revision). Every configured unordered node pair must occur exactly once,
+including peers without Pods. These records are included in the signed topology.
+Direction/worker changes require a newer pool revision. This baseline rejects
+worker counts other than one; it does not silently take a minimum/remap workers.
+
+Run both DPUs with `DPUMESH_PEER_POOL=node-h2`, `DMESH_NUM_WORKERS=1`, and
+`DPUMESH_NODE_POOL_FIXTURE=1`. The latter enables **development fixture policy**
+and a probe listener on DPU loopback port 17270. Production per-request Linkerd
+policy and the source Host/VIP connector belong to stage C. With no receiving
+adapter, incoming streams are refused.
+
+Before starting application Pods, verify `/ready` is 503 with a required peer
+absent, then 200 on both nodes after `PINNED_CONTROL_READY`, bilateral IPsec,
+`RDMA_BOOTSTRAP_READY` and H2 SETTINGS/ACK. Only one live control TCP connection
+and one QP/H2 lane per peer are required. Pod creation must not recreate them.
+
+Start the native Host `channel-bench` server with `DPUMESH_NODE_POOL_FIXTURE=1`
+to record `NODE_POOL_HOST_ACCEPT`, `NODE_POOL_HOST_READ`, and
+`NODE_POOL_HOST_RPC_READ`. On the source DPU, run:
+
+```sh
+python3 bench/peer-e2e/node_pool_probe.py --peer jet1 \
+  --source-uid SOURCE_POD_UID --destination-uid SERVER_POD_UID --port 50051
+```
+
+The probe verifies a 64B gRPC echo and its success trailers. Its loopback command
+does not carry D2D data: H2 bytes use inline-IPsec WRITE_WITH_IMM+DPA, and the
+destination dynamically creates its worker-local native Host DMA backend.
+The probe injects the source RPC on the DPU; it does not validate the source
+Host DMA/Linkerd policy path. Stop both runtimes and experiment helpers after
+testing. Hardware evidence is kept separately from memory-carrier unit tests.
 
 ## Build and run
 
@@ -76,8 +112,9 @@ It allows only one Pod-pair lane per peer node per worker, counting inbound,
 outbound, retiring and quarantined slots. A second Pod pair to the same peer
 is rejected until the old slot is fully retired; it is not multiplexed onto
 the existing QP. Multiple streams of an admitted Pod pair still reuse that
-pair's channel. Cross-Pod sharing and node-scoped IPsec remain the separate
-proposal in `design/RDMA_NODE_POOL.md`.
+pair's channel. The opt-in Stage B node-H2 fixture above implements shared
+node lanes and node-scoped IPsec for the one-worker baseline; its production
+request adapter remains stage C in `design/RDMA_NODE_POOL.md`.
 
 The script enables `DMESH_PEER_REGISTRATION=1` and `DMESH_SHARDED=1`. It keeps
 shared tracing and uses `warn,linkerd=info,hickory=error` unless explicitly
@@ -177,7 +214,7 @@ The local test coverage is described in `Makefile`, `tests/peer_authority_test.c
 and `tests/peer_connection_test.c`. Hardware results must come from the native
 fixture; prior jukebox benchmark numbers are not native migration results.
 
-Native peer TX now writes H2 bytes directly into a worker-owned arena and lends
+In the default Pod-pair mode, native peer TX writes H2 bytes directly into a worker-owned arena and lends
 each sealed chunk to the existing borrowed-payload carrier. There is no separate
 2 MiB TX staging allocation per peer connection or staging-to-carrier DATA copy.
 The arena is allocated lazily (1024 x 64 KiB per worker); chunks reserve 64 bytes

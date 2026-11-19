@@ -108,7 +108,7 @@ int peer_sec_nonzero(const void *bytes, size_t len)
 
 static int header_valid(const struct peer_sec_header *h)
 {
-    if (!h || h->type < PEER_SEC_HELLO || h->type > PEER_SEC_PONG ||
+    if (!h || h->type < PEER_SEC_HELLO || h->type > PEER_SEC_NODE_PARAMS ||
         h->body_len > PEER_SEC_BODY_MAX || !h->operation)
         return 0;
 
@@ -178,7 +178,7 @@ int peer_sec_hello_valid(const struct peer_sec_hello *h)
     return h && string_len(h->cluster, sizeof(h->cluster)) &&
            string_len(h->node, sizeof(h->node)) && h->workers && h->workers <= 16 &&
            peer_sec_nonzero(h->public_key, 32) && peer_sec_nonzero(h->boot, 16) &&
-           peer_sec_nonzero(h->nonce, 16);
+           peer_sec_nonzero(h->nonce, 16) && h->node_h2_version <= 1;
 }
 
 int peer_sec_hello_encode(const struct peer_sec_hello *h, void *buf, size_t cap, size_t *len)
@@ -196,6 +196,10 @@ int peer_sec_hello_encode(const struct peer_sec_hello *h, void *buf, size_t cap,
     put(&c, h->nonce, 16);
     number(&c, h->workers, 2);
     number(&c, PEER_SEC_AES128_GCM, 2);
+    if (h->node_h2_version) {
+        put(&c, "NH2\0", 4);
+        number(&c, h->node_h2_version, 2);
+    }
 
     if (c.bad)
         return -1;
@@ -220,6 +224,12 @@ int peer_sec_hello_decode(const void *buf, size_t len, struct peer_sec_hello *ou
     h.workers = (uint16_t)take_number(&c, 2);
 
     unsigned suite = (unsigned)take_number(&c, 2);
+    if (c.left) {
+        char mode[4];
+        get(&c, mode, 4);
+        h.node_h2_version = (uint16_t)take_number(&c, 2);
+        if (memcmp(mode, "NH2\0", 4) || h.node_h2_version != 1) c.bad = 1;
+    }
     memset(out, 0, sizeof(*out));
 
     if (c.bad || c.left || suite != PEER_SEC_AES128_GCM || !peer_sec_hello_valid(&h))
@@ -240,7 +250,29 @@ static int endpoint_valid(const struct peer_sec_endpoint *e)
 
 int peer_sec_binding_valid(const struct peer_sec_binding *b)
 {
-    return b && string_len(b->cluster, sizeof(b->cluster)) && endpoint_valid(&b->endpoint[0]) &&
+    if (b && b->node_h2_version) {
+        if (b->node_h2_version != 1 || !b->workers || b->workers > 16 ||
+            b->request_source > 1 || !b->pool_revision ||
+            !string_len(b->cluster, sizeof(b->cluster)) ||
+            !string_len(b->endpoint[0].node, sizeof(b->endpoint[0].node)) ||
+            !string_len(b->endpoint[1].node, sizeof(b->endpoint[1].node)) ||
+            strcmp(b->endpoint[0].node, b->endpoint[1].node) >= 0 ||
+            !peer_sec_nonzero(b->session, 16) || !peer_sec_nonzero(b->association, 16) ||
+            !b->epoch || b->spi[0] < 256 || b->spi[1] < 256)
+            return 0;
+        for (unsigned i = 0; i < 2; i++) {
+            const struct peer_sec_endpoint *e = &b->endpoint[i];
+            if (!string_len(e->node, sizeof(e->node)) ||
+                !peer_sec_nonzero(e->public_key, 32) || !peer_sec_nonzero(e->boot, 16) ||
+                peer_sec_nonzero(e->pod, sizeof(e->pod)) ||
+                peer_sec_nonzero(e->daemon, 16) || e->channel_slot || e->channel_generation ||
+                peer_sec_nonzero(e->registration_nonce, sizeof(e->registration_nonce)))
+                return 0;
+        }
+        return 1;
+    }
+    return b && !b->workers && !b->pool_revision && !b->request_source &&
+           string_len(b->cluster, sizeof(b->cluster)) && endpoint_valid(&b->endpoint[0]) &&
            endpoint_valid(&b->endpoint[1]) &&
            strcmp(b->endpoint[0].node, b->endpoint[1].node) < 0 &&
            strcmp(b->endpoint[0].pod, b->endpoint[1].pod) != 0 &&
@@ -268,11 +300,23 @@ int peer_sec_binding_encode(const struct peer_sec_binding *b, void *buf, size_t 
         return -1;
 
     struct cursor c = {buf, cap, 0};
-    number(&c, 2, 2);
+    number(&c, b->node_h2_version ? 3 : 2, 2);
     number(&c, PEER_SEC_AES128_GCM, 2);
     string_put(&c, b->cluster, sizeof(b->cluster));
-    endpoint_put(&c, &b->endpoint[0]);
-    endpoint_put(&c, &b->endpoint[1]);
+    if (b->node_h2_version) {
+        put(&c, "node-h2-uid/1", 13);
+        number(&c, b->pool_revision, 8);
+        number(&c, b->workers, 2);
+        number(&c, b->request_source, 2);
+        for (unsigned i = 0; i < 2; i++) {
+            string_put(&c, b->endpoint[i].node, sizeof(b->endpoint[i].node));
+            put(&c, b->endpoint[i].public_key, 32);
+            put(&c, b->endpoint[i].boot, 16);
+        }
+    } else {
+        endpoint_put(&c, &b->endpoint[0]);
+        endpoint_put(&c, &b->endpoint[1]);
+    }
     put(&c, b->session, 16);
     put(&c, b->association, 16);
     number(&c, b->epoch, 8);

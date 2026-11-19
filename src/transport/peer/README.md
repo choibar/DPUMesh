@@ -4,6 +4,12 @@
 
 현재 `peer_node_new()`가 구성하는 데이터 경로는 **WRITE_WITH_IMM + DPA**다. 노드 간 제어 메시지는 **TCP 위의 TLS 1.3**, 데이터 패킷 보호는 **NIC inline IPsec**을 사용한다. `peer_carrier_tcp.c`가 존재한다고 해서 현재 운영 데이터 경로가 TCP로 전환되는 것은 아니다.
 
+기본값은 아래의 Pod-pair 경로다. `DPUMESH_PEER_POOL=node-h2`는 B단계의 **1-worker**
+node pool을 선택한다. [peer_node_pool.c](peer_node_pool.c)는 signed required peer/방향,
+단일 pinned control session, node IPsec association과 raw QP grant를 관리하고 Rust worker가
+요청 없이 H2를 prewarm한다. `DPUMESH_NODE_POOL_FIXTURE=1`은 별도의 시험용 RPC policy와
+Host backend 연결을 활성화한다. 운영 request별 Linkerd policy/discovery 연결은 C단계다.
+
 ## 한눈에 보는 구성
 
 | 기능 단위 | 답하는 질문 | 먼저 볼 파일 |
@@ -134,14 +140,20 @@ H2 stream은 HTTP/2 연결 안의 개별 요청·응답이며 peer connection과
 | 파일 | 역할 |
 |---|---|
 | [peer_carrier_write_imm.c](peer_carrier_write_imm.c) | WRITE_WITH_IMM carrier. bootstrap, 등록된 byte ring, 송신 arena 원본 참조, 공간·credit, 누적 완료 바이트에 따른 원본 해제를 처리한다. MTU·시간·용량 검사와 wrap buffer 매핑 helper도 이 구현 안에 있다. |
+| [peer_node_carrier.h](peer_node_carrier.h) | B단계 1-worker용 raw node-H2 생성자와 header 없는 registered payload API. 별도 HELLO mode/version, TX/RX byte lease와 NIC/reader fence를 사용한다. `peer_node_new()`의 node-h2 mode에서 선택한다. |
+| [peer_node_pool.c](peer_node_pool.c) / [peer_node_pool.h](peer_node_pool.h) | node association과 required-peer prewarm의 제어 owner, worker mailbox·single H2 attach/reader fence, raw I/O·lease gate와 readiness. 물리 QP는 worker만 조작한다. |
 | [peer_write_imm_dpa.c](peer_write_imm_dpa.c) | ARM 쪽 DPA 어댑터. 공유 영역·장치 상태 초기화, QP 설치·설정·제거, descriptor 게시, 완료 ID→바이트 위치 변환, wait/notification과 fence 통계 조회를 담당한다. |
 | [peer_write_imm_dpa.h](peer_write_imm_dpa.h) | ARM/DPA 공통 요청·상태 layout과 opcode, 정렬 검사, DPA drain 진입점 및 ARM 어댑터 API. SDK 타입은 전방 선언으로 둔다. |
 | [peer_imm_native.c](peer_imm_native.c) / [peer_imm_native.h](peer_imm_native.h) | DOCA native RDMA 연결 생성·export/import·connect와 device/PD 관리. 연결 설정용이며 export 정보는 인증된 제어 경로로 교환한다. |
 | [peer_dpa_owner.c](peer_dpa_owner.c) / [peer_dpa_owner.h](peer_dpa_owner.h) | DPA thread·affinity·MsgQ·알림 자원 수명과 ARM progress/arm 처리. runtime 계약과 worker별 EU 배치 계산도 이 헤더에 있다. |
 | [peer_dpa_abi.h](peer_dpa_abi.h) | peer DPA thread 인자와 RDMA MsgQ 알림 형식. Host DMA ABI와 별개다. |
-| [peer_write_protocol.h](peer_write_protocol.h) | dmesh4/1의 4바이트 데이터 헤더·encode/decode·길이 검사와 WRITE bootstrap 크기·상태, WR 식별자·누적 counter 도우미를 모은 공통 프로토콜 정의. 데이터 wire에는 connection generation·sequence가 없고, RC 순서와 양방향 종료 절차가 재사용을 보호한다. |
+| [peer_write_protocol.h](peer_write_protocol.h) | pair용 dmesh4/1의 4바이트 데이터 헤더와 별도 node-H2 bootstrap mode/version, WRITE 상태, WR 식별자·누적 counter 도우미. dmesh4 데이터 wire에는 connection generation·sequence가 없고, RC 순서와 양방향 종료 절차가 재사용을 보호한다. |
 
 현재 `peer_node.c`의 초기화는 worker당 DPA owner/context 하나를 구성한다. 이는 현재 native E2E 검증 구성이고, worker 수와 DPA context 수가 항상 같아야 한다는 계약은 아니다. `peer_dpa_runtime`의 group 선택과 EU 배치 도우미는 다른 비율의 배치도 지원한다.
+
+새 raw node-H2 생성자는 `prepare_pair` 없이 물리 QP driver를 재사용한다. 상위 node control이
+peer 인증과 양방향 IPsec 설치를 확인한 뒤 activate해야 하며, 생성이나 RDMA bootstrap 성공이
+H2/node READY를 뜻하지 않는다. 이 API의 fake-DPA 검증과 운영 pair 경로의 E2E 결과를 구분한다.
 
 ### 6. DPA 내부 실행과 아카이브
 

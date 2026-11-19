@@ -7,6 +7,7 @@
 #include "peer_dpa_owner.h"
 #include "peer_config.h"
 #include "peer_write_protocol.h"
+#include "peer_node_carrier.h"
 
 #include "peer_control_protocol.h"
 #include "peer_profile.h"
@@ -200,11 +201,13 @@ struct wim_carrier_conn {
     struct peer_verbs_endpoint endpoint;
     uint32_t index, epoch, peer_qpn, remote_capacity;
     uint64_t lease_serial;
+    uint64_t rx_lease_serial;
+    uint32_t tx_lease_bytes, rx_lease_bytes;
     uint64_t tx_tail, tx_head, rx_tail, rx_head, credit_sent;
     uint64_t activated_ns, dpa_consumed;
     uint8_t rq_posted[WIM_CARRIER_RQ];
     unsigned state;
-    int used, leased, peer_ready, boot_busy, credit_busy;
+    int used, leased, rx_leased, peer_ready, boot_busy, credit_busy;
 };
 
 struct wim_carrier_ctx {
@@ -218,6 +221,7 @@ struct wim_carrier_ctx {
     uint16_t mtu;
     uint8_t gid[16];
     int dead;
+    enum peer_write_format format;
     struct peer_profile profile;
     uint64_t profile_last_cq_ns, profile_last_dpa_ns;
     struct dmesh_live_slots active;
@@ -294,17 +298,18 @@ static int wim_carrier_hello_encode(struct wim_carrier_conn *c)
 {
     struct peer_write_hello h = {.capacity = c->ctx->capacity, .key = c->ring_mr->rkey,
         .base = (uintptr_t)c->ring, .generation = c->epoch, .qpn = c->endpoint.qpn};
-    peer_write_hello_encode(wim_carrier_boot(c), &h);
+    peer_write_hello_encode_format(wim_carrier_boot(c), &h, c->ctx->format);
     return 0;
 }
 
 static int wim_carrier_hello_decode(struct wim_carrier_conn *c, const uint8_t *p)
 {
     struct peer_write_hello h;
-    if (c->peer_ready || peer_write_hello_decode(p, c->peer_qpn, &h) ||
+    if (c->peer_ready || peer_write_hello_decode_format(p, c->peer_qpn, c->ctx->format, &h) ||
         !peer_write_capacity_valid(h.capacity))
         return -1;
-    for (unsigned i = PEER_WRITE_HELLO_HEADER; i < 64; i++)
+    for (unsigned i = c->ctx->format == PEER_WRITE_NODE_H2 ? 42u : PEER_WRITE_HELLO_HEADER;
+         i < 64; i++)
         if (p[i])
             return -1;
 
@@ -339,7 +344,10 @@ static int wim_carrier_credit(struct wim_carrier_conn *c, int force)
 {
     if (c->state != PEER_WRITE_READY || c->credit_busy || c->credit_sent == c->rx_head)
         return 0;
-    if (!force && c->rx_head - c->credit_sent < peer_write_credit_batch_bytes(c->ctx->capacity))
+    /* Raw H2 must return short prefixes even when the previous credit was
+     * busy during read/release. The next ordinary progress turn retries it. */
+    if (!force && c->ctx->format != PEER_WRITE_NODE_H2 &&
+        c->rx_head - c->credit_sent < peer_write_credit_batch_bytes(c->ctx->capacity))
         return 0;
 
     /* Encoding may hold a frame lease across progress calls. Leave its
@@ -382,16 +390,18 @@ static int wim_carrier_arena(struct wim_carrier_ctx *t, const struct peer_carrie
 
 static int wim_carrier_post_data(struct wim_carrier_conn *c, size_t bytes, const struct peer_carrier_payload *p)
 {
+    int raw = c->ctx->format == PEER_WRITE_NODE_H2;
     if (c->tx_source.tail != c->tx_tail)
         goto fail;
-    if (p && (bytes < PEER_CARRIER_HEADER_BYTES ||
-              !peer_carrier_frame_payload_valid(p, bytes - PEER_CARRIER_HEADER_BYTES)))
+    if (p && (raw ? !peer_carrier_payload_valid(p, bytes) :
+              (bytes < PEER_CARRIER_HEADER_BYTES ||
+               !peer_carrier_frame_payload_valid(p, bytes - PEER_CARRIER_HEADER_BYTES))))
         goto fail;
 
-    const uint8_t *source = p ? p->tx_header : wim_carrier_tx(c);
-    if (bytes < PEER_CARRIER_HEADER_BYTES || bytes > PEER_CARRIER_FRAME_BYTES ||
+    const uint8_t *source = p ? (raw ? p->data : p->tx_header) : wim_carrier_tx(c);
+    if (bytes < (raw ? 1u : PEER_CARRIER_HEADER_BYTES) || bytes > PEER_CARRIER_FRAME_BYTES ||
         bytes > wim_carrier_tx_space(c) || UINT64_MAX - c->tx_tail < bytes ||
-        peer_data_frame_size(source) != bytes || (p && wim_carrier_arena(c->ctx, p)))
+        (!raw && peer_data_frame_size(source) != bytes) || (p && wim_carrier_arena(c->ctx, p)))
         goto fail;
 
     uint64_t tail = c->tx_tail + bytes;
@@ -426,7 +436,8 @@ static int wim_carrier_send(void *opaque, const void *bytes, size_t len)
     int ready = wim_carrier_ready(c);
     if (ready <= 0)
         return ready;
-    if (!bytes || len < PEER_CARRIER_HEADER_BYTES || len > PEER_CARRIER_FRAME_BYTES)
+    if (!bytes || len < (c->ctx->format == PEER_WRITE_NODE_H2 ? 1u : PEER_CARRIER_HEADER_BYTES) ||
+        len > PEER_CARRIER_FRAME_BYTES)
         return -1;
     if (c->leased || len > wim_carrier_tx_space(c)) {
         peer_profile_add(&c->ctx->profile, PEER_PROFILE_tx_no_ring, !c->leased);
@@ -535,6 +546,23 @@ static long wim_carrier_recv(void *opaque, void *out, size_t cap)
     int ready = wim_carrier_ready(c);
     if (ready <= 0)
         return ready;
+    if (c->ctx->format == PEER_WRITE_NODE_H2) {
+        if (!out || !cap)
+            return -1;
+        if (c->rx_leased)
+            return 0;
+        uint64_t available = c->rx_tail - c->rx_head;
+        size_t bytes = available < cap ? (size_t)available : cap;
+        if (bytes > PEER_CARRIER_FRAME_BYTES)
+            bytes = PEER_CARRIER_FRAME_BYTES;
+        if (!bytes)
+            return 0;
+        memcpy(out, c->ring + c->rx_head % c->ctx->capacity, bytes);
+        c->rx_head += bytes;
+        /* Baseline raw mode returns even tiny consumed prefixes. Batching is
+         * a later optimization; it cannot strand SETTINGS or H2 progress. */
+        return wim_carrier_credit(c, 1) < 0 ? -1 : (long)bytes;
+    }
 
     uint64_t available = c->rx_tail - c->rx_head;
     if (!available) {
@@ -798,6 +826,8 @@ static int wim_carrier_retire(void *opaque)
         return -1;
 
     c->state = PEER_WRITE_DEAD;
+    if (c->ctx->format == PEER_WRITE_NODE_H2 && (c->leased || c->rx_leased))
+        return -1;
 
     /* Each new ring has a fresh QP/MR. Destroy fences local DMA and invalidates
      * the remote QP path before rkey/backing reuse. Failed fences quarantine
@@ -903,6 +933,120 @@ static void wim_carrier_ctx_free(void *opaque)
     peer_profile_free(&t->profile);
     free(t);
 }
+int peer_node_write_imm_send_payload(void *opaque, const struct peer_carrier_payload *p)
+{
+    struct wim_carrier_conn *c = opaque;
+    if (!c || c->ctx->format != PEER_WRITE_NODE_H2 ||
+        !p || !peer_carrier_payload_valid(p, p->len) || p->len > PEER_CARRIER_FRAME_BYTES)
+        return -1;
+    int ready = wim_carrier_ready(c);
+    if (ready <= 0)
+        return ready;
+    if (c->leased || p->len > wim_carrier_tx_space(c))
+        return 0;
+    int admit = wim_carrier_tx_admit(c);
+    return admit <= 0 ? admit : wim_carrier_post_data(c, p->len, p);
+}
+
+static int wim_raw_tx_reserve(void *opaque, struct peer_carrier_tx_lease *out)
+{
+    if (!out)
+        return -1;
+    memset(out, 0, sizeof(*out));
+    struct wim_carrier_conn *c = opaque;
+    int ready = wim_carrier_ready(c);
+    if (ready <= 0)
+        return ready;
+    uint64_t space = wim_carrier_tx_space(c);
+    if (c->leased || !space)
+        return 0;
+    int admit = wim_carrier_tx_admit(c);
+    if (admit <= 0)
+        return admit;
+    if (c->lease_serial == UINT64_MAX)
+        return -1;
+    c->leased = 1;
+    c->tx_lease_bytes = space < PEER_CARRIER_FRAME_BYTES ? (uint32_t)space : PEER_CARRIER_FRAME_BYTES;
+    *out = (struct peer_carrier_tx_lease){.data=wim_carrier_tx(c), .cap=c->tx_lease_bytes,
+        .token={.conn_epoch=c->epoch, .lease_generation=++c->lease_serial, .kind=PEER_CARRIER_TX}};
+    return 1;
+}
+
+static int wim_raw_tx_valid(struct wim_carrier_conn *c, const struct peer_carrier_tx_lease *l)
+{
+    return l && c->leased && l->token.conn_epoch == c->epoch && !l->token.slot &&
+        l->token.kind == PEER_CARRIER_TX && l->token.lease_generation == c->lease_serial &&
+        l->data == wim_carrier_tx(c) && l->cap == c->tx_lease_bytes;
+}
+
+static int wim_raw_tx_cancel(void *opaque, struct peer_carrier_tx_lease *l)
+{
+    struct wim_carrier_conn *c = opaque;
+    if (!wim_raw_tx_valid(c, l))
+        return -1;
+    c->leased = 0;
+    c->tx_lease_bytes = 0;
+    memset(l, 0, sizeof(*l));
+    return 0;
+}
+
+static int wim_raw_tx_commit(void *opaque, struct peer_carrier_tx_lease *l, size_t bytes)
+{
+    struct wim_carrier_conn *c = opaque;
+    if (!wim_raw_tx_valid(c, l))
+        return -1;
+    int valid = bytes && bytes <= l->cap;
+    wim_raw_tx_cancel(c, l);
+    if (!valid || wim_carrier_ready(c) != 1) {
+        wim_carrier_fail(c, "raw-tx-commit");
+        return -1;
+    }
+    return wim_carrier_post_data(c, bytes, NULL);
+}
+
+static int wim_raw_rx_acquire(void *opaque, struct peer_carrier_rx_lease *out)
+{
+    if (!out)
+        return -1;
+    memset(out, 0, sizeof(*out));
+    struct wim_carrier_conn *c = opaque;
+    int ready = wim_carrier_ready(c);
+    if (ready <= 0)
+        return ready;
+    uint64_t available = c->rx_tail - c->rx_head;
+    if (c->rx_leased || !available)
+        return 0;
+    if (c->rx_lease_serial == UINT64_MAX)
+        return -1;
+    c->rx_leased = 1;
+    c->rx_lease_bytes = available < PEER_CARRIER_FRAME_BYTES ? (uint32_t)available : PEER_CARRIER_FRAME_BYTES;
+    *out = (struct peer_carrier_rx_lease){.data=c->ring+c->rx_head%c->ctx->capacity,
+        .len=c->rx_lease_bytes, .token={.conn_epoch=c->epoch,
+        .lease_generation=++c->rx_lease_serial, .kind=PEER_CARRIER_RX}};
+    return 1;
+}
+
+static int wim_raw_rx_release(void *opaque, struct peer_carrier_rx_lease *l)
+{
+    struct wim_carrier_conn *c = opaque;
+    if (!l || !c->rx_leased || l->token.conn_epoch != c->epoch || l->token.slot ||
+        l->token.kind != PEER_CARRIER_RX || l->token.lease_generation != c->rx_lease_serial ||
+        l->data != c->ring+c->rx_head%c->ctx->capacity || l->len != c->rx_lease_bytes)
+        return -1;
+    c->rx_head += l->len;
+    c->rx_leased = 0;
+    c->rx_lease_bytes = 0;
+    memset(l, 0, sizeof(*l));
+    return wim_carrier_credit(c, 1) < 0 ? -1 : 0;
+}
+
+static const struct peer_carrier_ops WIM_NODE_CARRIER_OPS = {
+    .progress=wim_carrier_progress, .send_msg=wim_carrier_send, .recv_msg=wim_carrier_recv,
+    .established=wim_carrier_established, .faulted=wim_carrier_faulted,
+    .close=wim_carrier_close, .epfd=wim_carrier_epfd, .ctx_free=wim_carrier_ctx_free,
+    .tx_reserve=wim_raw_tx_reserve, .tx_commit=wim_raw_tx_commit, .tx_cancel=wim_raw_tx_cancel,
+    .rx_acquire=wim_raw_rx_acquire, .rx_release=wim_raw_rx_release};
+
 static const struct peer_carrier_ops WIM_CARRIER_OPS = {.progress = wim_carrier_progress,
                                              .send_msg = wim_carrier_send,
                                              .recv_msg = wim_carrier_recv,
@@ -1145,7 +1289,7 @@ static int wim_carrier_send_drained(void *opaque)
      * The owning worker still progresses the reserved credit submission/completion. */
     if (wim_carrier_credit(c, 1) < 0)
         return -1;
-    if (c->leased || c->boot_busy || c->credit_busy || c->credit_sent != c->rx_head)
+    if (c->leased || c->rx_leased || c->boot_busy || c->credit_busy || c->credit_sent != c->rx_head)
         return 0;
 
     if (c->tx_source.completed != c->tx_tail)
@@ -1172,6 +1316,28 @@ static int wim_carrier_dpa_driver(struct ibv_context *verbs,
                                    .close = wim_carrier_retire};
     return wim_carrier_new(
         verbs, port, gid, mtu, bytes, runtime, eu, &d->carrier, &d->ctx, error, error_len);
+}
+
+int peer_node_write_imm_dpa_driver_new(struct ibv_context *verbs, uint8_t port,
+    uint32_t gid, uint16_t mtu, uint32_t capacity, const struct peer_dpa_runtime *runtime,
+    struct peer_pair_driver *out, char *error, size_t error_len)
+{
+    if (!out)
+        return -1;
+    memset(out, 0, sizeof(*out));
+    /* Stage B baseline: one fixed worker and its single DPA processing owner. */
+    if (!runtime || runtime->workers != 1 || runtime->owner_worker || runtime->select_group) {
+        if (error && error_len)
+            snprintf(error, error_len, "node-H2 baseline requires one fixed worker/DPA owner");
+        return -1;
+    }
+    if (wim_carrier_dpa_driver(verbs, port, gid, mtu, capacity, runtime->owner_worker,
+                             runtime, out, error, error_len))
+        return -1;
+    ((struct wim_carrier_ctx *)out->ctx)->format = PEER_WRITE_NODE_H2;
+    out->carrier = &WIM_NODE_CARRIER_OPS;
+    out->prepare_pair = NULL;
+    return 0;
 }
 
 int peer_pair_write_imm_dpa_new(const struct peer_pair_transport_config *cfg,

@@ -1,6 +1,6 @@
 # Native DPUMesh: lane당 단일 D2D H2 connection을 사용하는 RDMA node pool
 
-작성일: 2026-11-05 · 개정일: 2026-11-20 · 상태: A단계 독립 구현·검증, native 통합 대기
+작성일: 2026-11-05 · 개정일: 2026-11-20 · 상태: A단계 커밋, B단계 1-worker native fixture 실장비 검증 완료
 
 이 문서는 native Host DMA → DPU Linkerd → peer RDMA 경로를 공유 node pool로
 변경하는 계약이다. **각 D2D RDMA lane에는 H2 connection을 정확히 하나만 두고,
@@ -16,8 +16,12 @@ downstream 배치와 같은 worker의 Host backend 생성 로직을 D2D까지 �
 ## 0. 구현 진행: 2026-11-20
 
 기준 `52cccf2`에서 `feature/peer/per-node`를 만들었다. Linkerd submodule도 같은 이름의
-브랜치에서 작업한다. **운영 native runtime은 아직 per-Pod-pair 경로다.** 아래 A단계
-모듈/시험의 성공을 native node-pool 또는 실제 Linkerd policy 통합 완료로 해석하지 않는다.
+브랜치에서 작업한다. A단계 checkpoint는 parent `2416beb`, Linkerd `25cb364f`다.
+기본 runtime은 per-Pod-pair 경로이며, `DPUMESH_PEER_POOL=node-h2`를 선택하면 B단계의
+1-worker node manager/raw carrier/H2 prewarm을 사용한다. **운영 request별 Linkerd policy와
+VIP discovery 연결은 C단계다.** B단계 RPC fixture는 `DPUMESH_NODE_POOL_FIXTURE=1`에서만
+동작하며 시험용 policy를 사용한다. fixture를 켜거나 production request adapter를 등록하지
+않으면 수신 stream은 거절한다.
 
 - [dmesh-node-pool](../linkerd2-proxy/linkerd/dmesh-node-pool/src/lib.rs): worker별 peer registry,
   mode/version·역할·revision·worker 일치 검증, 단일 사용 H2 handshake permit, RPC instance/stream
@@ -43,11 +47,68 @@ downstream 배치와 같은 worker의 Host backend 생성 로직을 D2D까지 �
 `wim_device`는 69,504B다. descriptor stride 축소는 하지 않으며 인접 명령의 cacheline 공유를
 금지한다. 이는 구조체 layout 결과이며 RSS/성능 실측이 아니다.
 
-다음 B단계는 manager/control의 node association·required-peer prewarm, 인증된 raw IMM carrier와
-64B arena headroom 제거, H2 SETTINGS/ACK readiness 및 worker-local Host backend 연결이다.
-C단계에서 signed topology/검증된 source registration과 실제 request별 Linkerd policy를 연결한다.
-현재 `dmesh_remote_pool`의 key를 줄이거나 기존 connection-wide 인가를 공유 연결에 적용하지 않았다.
-기존 dmesh4 wire/64B arena headroom도 native 통합 전까지 유지한다. D~F 및 실장비 검증은 대기 중이다.
+B단계에서 추가한 구성요소는 다음과 같다.
+
+- [node manager](../src/transport/peer/peer_node_pool.c): dispatcher 제어 owner와 worker 사이의
+  bounded command/completion queue로 node association을 준비한다. 서명된 topology의 모든 원격
+  `node=`를 required peer로 유지하고 `node_pool=source,destination,workers,revision`으로 요청
+  방향을 검증한다. 누락·중복·역방향 중복·worker 불일치·revision rollback은 거절한다.
+  TLS dial leader는 작은 node 이름이며 H2 client는 signed source다. 전용 `dmesh-node-h2/1`
+  ALPN과 HELLO version을 확인하고 node/key/boot/control session·pool revision·방향에 IPsec
+  exporter context를 결합한다. receiver가 SPI를 예약하며 기존 association의 양방향 RX/TX
+  설치 barrier 뒤에만 QP를 활성화한다. authority 실효 시 worker의 BLOCK 처리를 기다리지 않고
+  atomic producer gate부터 닫는다. 늦은 GRANT 완료로 그 gate를 다시 열지 않는다.
+- [raw IMM carrier](../src/transport/peer/peer_node_carrier.h): 1-worker baseline용
+  `peer_node_write_imm_dpa_driver_new()`와 header 없는 TX/RX byte lease,
+  `peer_node_write_imm_send_payload()`를 추가했다. source는 region 시작 주소일 수 있고
+  1..65,536B 그대로 WRITE/완료 회계한다. 기존 64B descriptor 격리는 유지한다.
+  bootstrap의 node-H2 mode와 UID-header version이 다르면 QP metadata 적용 전에 거절한다.
+  Pod-pair mode로 downgrade하지 않는다. 원본은 NIC CQ 또는 성공한 QP destroy까지 보관하며,
+  held TX/RX lease와 실패한 fence는 retirement·mapping 재사용을 막는다.
+  생성자는 node 인증/IPsec 권한을 부여하지 않으며, 상위 제어 owner의 검증과 activation이 필요하다.
+- [H2 prewarm](../linkerd2-proxy/linkerd/dmesh-node-pool/src/h2.rs): vendored H2에
+  `poll_initial_settings()`를 추가해 요청 없이 양단 초기 SETTINGS/ACK 처리와 ACK flush를 진행한다.
+  단순 handshake permit 획득으로는 `Lane::ready()`가 성공하지 않는다. setup timeout은 설정 가능하며
+  기본 30초다. timeout/실패한 lane에서는 두 번째 H2를 생성할 수 없다.
+  `Pool::require_peers()`와 `transport_ready()`는 Pod/RPC가 없어도 전체 required set을 확인한다.
+- [native worker I/O](../linkerd2-proxy/linkerd/doca/src/node_pool.rs): 기존 worker progress/arm/MsgQ
+  loop에 raw byte I/O와 자동 H2 prewarm을 연결했다. lane instance당 한 번만 attach하며 setup
+  실패 뒤 같은 QP에서 H2를 다시 만들지 않는다. baseline은 등록된 TX ring으로 H2 bytes를
+  복사하며 64B arena headroom을 사용하지 않는다. NIC 완료 전 TX 공간을 재사용하지 않고,
+  H2 reader가 붙어 있거나 destroy 결과가 불명확하면 QP/MR를 반환하지 않는다.
+  required peer 전체의 보호된 carrier와 SETTINGS/ACK 준비를 `/ready`에도 반영하며
+  준비 소실·authority lease 만료 시 다시 503을 반환한다.
+- [worker-local backend](../linkerd2-proxy/linkerd/doca/src/node_backend.rs): 승인된 RPC의 고정
+  local registration을 받아 기존 bounded `BACKEND_REQUEST` 경로로 Wi용 Host backend를 기다린다.
+  publication에 검증된 origin을 보존하고 worker·UID·IP·session/epoch/generation을 대조한다.
+  같은 UID의 새 등록으로 binding을 바꾸거나 다른 worker의 backend를 빌리지 않는다.
+  timeout/철회/route retirement를 실패로 반환하며 local H2 owner가 I/O를 drop한 뒤 registry lease를 반환한다.
+- [B단계 RPC fixture](../linkerd2-proxy/linkerd/doca/src/node_pool_fixture.rs): 검증된 node의
+  source/destination UID 배치와 목적지 local registration을 대조해 worker-local Host H2 backend를
+  만들고 request/response를 전달한다. 내부 UID header는 Host에 전달하지 않는다. setup/RPC/body와
+  동시 작업에 상한을 두며, 종료된 lane의 늦은 RPC는 native worker를 참조하지 않는다.
+  local registration watch는 pool 객체와 별도의 수명으로 보관한다. loopback probe는 시험 시작
+  명령만 전달하며, D2D 데이터는 실제 IPsec 보호 RDMA를 사용한다.
+
+검증: `make test`, `make test-peer-node-pool`(17 tests),
+`make test-peer-node-backend`(25 tests), node-pool strict Clippy,
+`ninja -C src/transport/build peer/libdmesh_peer.a device/dpa_kernel.a`,
+`cargo check -p linkerd-app --features doca --locked`가 통과했다.
+host-only 검증은 fake NIC/crypto/DmeshIo를 사용한다. 별도로 두 BlueField-3/DOCA 3.5에서
+앱 Pod/RPC 0개 상태의 H2 prewarm과 단일 mTLS session 수렴, 첫 native Host backend의
+`Accept`/`Read` 및 64B gRPC echo를 확인했다. producer gate 보강분을 포함한 최종 빌드에서도
+두 RPC가 같은 H2 instance와 Host backend를 사용했고, Pod 생성·RPC 전후 QP bootstrap/H2
+준비는 각각 한 번으로 유지됐다. required peer 중단 시 `/ready`가 503으로 내려갔으며 source
+DPA receipt는 `error=0`이었다. [실장비 보고서](../bench-results/native-node-pool-b-20261120/report.txt)에
+최종 바이너리·source hash, 로그와 시험 종료 후 정리 상태를 기록했다(local artifacts).
+목적지 종료에서는 live DMA 참조 때문에 worker를 보수적으로 보관하는 기존 동작이 관찰됐다.
+이를 프로세스 내부의 완전한 graceful cleanup 검증으로 간주하지 않는다.
+
+C단계에서 verified source Host origin·VIP discovery와 실제 request별 Linkerd policy를 native H2
+adapter에 연결한다. 기존 `dmesh_remote_pool`을 공유 node H2로 대체하는 운영 HTTP connector도
+C단계 범위다. B fixture의 source는 DPU probe이며 source Host DMA 경로의 검증을 대신하지 않는다.
+W=16, 여러 peer/Pod의 resource slope·공정성, 방향 배치 검증, rekey/장애·장시간 시험은 D~F 범위다.
+기존 pair mode의 dmesh4 wire/arena headroom은 별도로 유지한다.
 
 ## 1. 목표와 기본 계약
 

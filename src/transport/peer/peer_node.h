@@ -6,6 +6,7 @@
 struct doca_dev;
 struct peer_node;
 struct peer_node_worker;
+struct peer_node_pool_worker;
 
 /* Unset/empty DPUMESH_PEER_RDMA_DEVICE leaves peer transport disabled.
  * A configured device always starts WRITE_WITH_IMM+DPA; registration, node
@@ -15,6 +16,8 @@ int peer_node_new(struct local_control_session *, struct doca_dev **, unsigned w
                    int (*listener)(uint32_t, uint16_t), struct peer_node **);
 struct peer_node_worker *peer_node_worker(struct peer_node *, unsigned worker);
 struct peer_connection_worker *peer_node_connections(struct peer_node_worker *);
+struct peer_node_pool_worker *peer_node_pool_io(struct peer_node_worker *);
+int peer_node_transport_ready(void); /* atomic admin snapshot; local-only/pair mode returns 1 */
 int peer_node_worker_progress(struct peer_node_worker *);
 int peer_node_worker_fds(struct peer_node_worker *, int *carrier, int *msgq);
 int peer_node_worker_arm(struct peer_node_worker *);

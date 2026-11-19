@@ -44,7 +44,8 @@ enum peer_sec_type {
     PEER_SEC_REVOKE,
     PEER_SEC_ERROR,
     PEER_SEC_PING,
-    PEER_SEC_PONG
+    PEER_SEC_PONG,
+    PEER_SEC_NODE_PARAMS
 };
 
 #define PEER_NATIVE_SETUP_MAX 768u
@@ -73,6 +74,7 @@ struct peer_sec_hello {
     uint8_t boot[16];
     uint8_t nonce[16];
     uint16_t workers;
+    uint16_t node_h2_version; /* zero: pair mode; one: raw node-H2/UID headers */
 };
 
 struct peer_sec_endpoint {
@@ -93,6 +95,8 @@ struct peer_sec_binding {
     uint8_t association[16];
     uint64_t epoch;
     uint32_t spi[2]; /* direction 0->1, then 1->0; reserved by receivers */
+    uint16_t node_h2_version, workers, request_source;
+    uint64_t pool_revision;
 };
 
 struct peer_sec_lane {

@@ -29,6 +29,9 @@ import (
 )
 
 const method = "/dmesh.ChannelBench/Echo"
+
+var nodePoolFixture = os.Getenv("DPUMESH_NODE_POOL_FIXTURE") == "1"
+
 const payloadBytes = 64
 
 type rawCodec struct{}
@@ -64,6 +67,9 @@ var service = grpc.ServiceDesc{
 			var in []byte
 			if err := decode(&in); err != nil {
 				return nil, err
+			}
+			if nodePoolFixture {
+				log.Printf("NODE_POOL_HOST_RPC_READ bytes=%d", len(in))
 			}
 			handler := func(_ context.Context, request any) (any, error) { return request, nil }
 			if interceptor != nil {
@@ -110,9 +116,18 @@ func (t *closeTracker) wait(ctx context.Context) error {
 
 type observedConn struct {
 	net.Conn
-	tracker *closeTracker
-	once    sync.Once
-	err     error
+	tracker   *closeTracker
+	once      sync.Once
+	err       error
+	firstRead sync.Once
+}
+
+func (c *observedConn) Read(buf []byte) (int, error) {
+	n, err := c.Conn.Read(buf)
+	if n > 0 && nodePoolFixture {
+		c.firstRead.Do(func() { log.Printf("NODE_POOL_HOST_READ conn=%p bytes=%d", c, n) })
+	}
+	return n, err
 }
 
 func (c *observedConn) Close() error {
@@ -138,7 +153,11 @@ func (l observedListener) Accept() (net.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	return l.tracker.observe(c), nil
+	observed := l.tracker.observe(c)
+	if nodePoolFixture {
+		log.Printf("NODE_POOL_HOST_ACCEPT conn=%p", observed)
+	}
+	return observed, nil
 }
 
 type peer struct {

@@ -2,20 +2,27 @@
 
 `make test` runs the host-only checks and the ABI contract; no device is opened.
 `make test-peer-node-pool` separately runs the Rust node-H2 codec, admission,
-lifetime and real-H2 fake-byte-carrier tests in the Linkerd submodule. It needs
+lifetime, SETTINGS/ACK prewarm and real-H2 fake-byte-carrier tests in the Linkerd submodule. It needs
 Cargo but no DOCA device or transport archives. The fixture uses a test policy;
 it does not establish native prewarm or production Linkerd request authorization.
+`make test-peer-node-backend` also runs the DOCA crate's unit tests, including
+worker-local backend creation requests and pinned-registration admission. It
+requires the DOCA SDK and prebuilt transport archives (`ninja -C src/transport/build`);
+the tests use DmeshIo fixtures and open no device or real Host channel.
 
 | Test | Covers |
 |---|---|
-| `peer_imm_bootstrap_test` | Production IMM+DPA ARM adapter: exact 64B native HELLO, rejection of legacy/corrupt metadata, IPsec-before-connect, delayed local SEND readiness barrier, 128B scratch, mirrored-ring wrap and source retention across failed descriptor publication/QP destruction |
+| `peer_node_pool_test` and `--quarantine` | Signed no-Pod deployment; mandatory node-H2 ALPN, one pinned mTLS control independent of H2 direction, exact worker/revision contract and rollback rejection; matching directional exporter material, RX/TX barriers before QP activation, delayed bootstrap/H2 attach, single owner, raw bytes; immediate producer gate before BLOCK reaches worker, reader retirement and failed destroy retaining quarantine/NotReady. Uses real TLS/control/association with fake NIC/crypto. |
+| `node_pool_controller_test.py` | Explicit signed directions for every configured node pair, including idle peers; missing/self/duplicate/reverse/unknown pairs and noncanonical or out-of-range worker/revision rejection. |
+| `peer_imm_bootstrap_test` | Production IMM+DPA ARM adapter: exact 64B native HELLO, pair/raw mode and UID-version rejection, IPsec-before-connect, delayed local SEND readiness barrier, 128B scratch, headerless 1/2/3/65536B sources with guard canaries, byte leases/stale tokens, tiny RX prefix credit across ring wrap, retained-reader retirement barrier and source retention across failed descriptor publication/QP destruction |
 | `peer_dpa_runtime_test` | Production peer scheduler: per-context work budgets, round-robin fairness, detached context skipping, last STOP and idle yield |
 | `peer_dmesh4_test` | Control HELLO/PROPOSE headers accept the current protocol version and reject legacy/future versions; actual four-byte header and one-byte/max DATA, namespace isolation, delayed reader/NIC/RELEASE_ACK barriers, production handle-return gate, 65,537 complete slot reuses without stream generations |
 | `peer_rdma_layout_test` and its 2/8/129-node builds; `test-peer-config` | Unified 64B command size/alignment/stride, type-specific union offsets, every I/O/lifecycle/pending entry's cacheline isolation, pending/FIFO bytes, shared D2D lane capacities, derived CQ/hash bounds, counter notification bounds, invalid settings and production per-peer admission including retained slots |
 | `peer_write_completion_test` | Compact 8B DPA fences and 2B ARM WRITE lengths, cumulative completion and arena reference release, 1..3B fragments and 64KiB writes, independent byte/request caps with credit progress at DATA exhaustion, ID wrap, FIFO growth/reuse, failed-publication rollback and invalid completion rejection |
 | `peer_connection_test` | Direct arena TX source addresses and exclusive header headroom, pressure retry, ACK-before-NIC completion, connection/token reuse with outstanding NIC holds, failed-post destroy fence, connection/worker arena caps, RX wrap and partial ACK |
 | `peer_write_completion_dpa_test` | Production IMM+DPA: unified type/union commands, 64B FIFO wrap/publication, stale binding rejection, REMOVE control-union fence, 1..3B sources and DPA-derived WRITE positions across ring wrap, 64B bootstrap, zero-byte RQ reposts, DATA/credit counter wrap, WRITE coalescing, delayed CQEs, logical/physical/fence-ring wrap, SQ/fence backpressure, epoch wake retry/suppression and STOP writeback |
-| `test-peer-node-pool` | Canonical UUID/Base64url/port codec and header stripping; negotiated mode/version, fixed owners and one H2 permit per lane; stream-specific policy, cancellation, pinned registration, stale async completion, drain/quarantine caps; one real H2 over a fragmented memory carrier with multiple callers/backends, small HPACK tables, RST, policy denial and forged metadata |
+| `test-peer-node-pool` | Canonical UUID/Base64url/port codec and header stripping; negotiated mode/version, fixed owners and one H2 permit per lane; required peers without Pods/RPCs, SETTINGS/ACK readiness with withheld ACK, setup timeout and carrier loss; stream-specific policy, cancellation, pinned registration, stale async completion, drain/quarantine caps; one real H2 over a fragmented memory carrier with multiple callers/backends, small HPACK tables, RST, policy denial and forged metadata |
+| `test-peer-node-backend` | DOCA crate regressions plus bounded worker-specific BACKEND_REQUEST/publication waiting, exact UID/session/epoch/generation pinning, same-UID replacement rejection, registration revocation and setup timeout; queued RPC after lane close rejecting a retired native worker before FFI. DmeshIo fixtures rather than actual Host DMA. |
 | `peer_fence_stats_test.py` | Batch-weighted fence summaries, duplicate log suppression, whole-window trimming and histogram percentile ranges |
 | `native_header_contract_test.py` | Public headers compile as C and C++ |
 | `abi_contract_test.sh` | Exported symbols of `libdpumesh.so.6` and the preload shim match `fixtures/native_abi_lp64.txt` |

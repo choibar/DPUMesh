@@ -167,6 +167,10 @@ static int spi_busy(struct peer_associations *m, unsigned local, uint32_t spi)
 
 static int endpoints_same(const struct peer_sec_binding *a, const struct peer_sec_binding *b)
 {
+    if (a->node_h2_version || b->node_h2_version)
+        return a->node_h2_version == b->node_h2_version && !strcmp(a->cluster, b->cluster) &&
+            !strcmp(a->endpoint[0].node, b->endpoint[0].node) &&
+            !strcmp(a->endpoint[1].node, b->endpoint[1].node);
     /* Only one association for an ordered Pod UID pair per node manager. A
      * re-registration waits for old QP/DMA teardown rather than overlapping. */
     return !strcmp(a->cluster, b->cluster) && !strcmp(a->endpoint[0].pod, b->endpoint[0].pod) &&
@@ -193,6 +197,8 @@ int peer_association_open(struct peer_associations *m,
         return -1;
 
     uint8_t material[20], lane_bytes[PEER_SEC_LANE_LEN];
+    if (b->node_h2_version && count != b->workers)
+        return -1;
     if (association_derive(tls, b, local, local, material))
         return -1;
 
@@ -201,6 +207,8 @@ int peer_association_open(struct peer_associations *m,
     unsigned slot = m->limits.pairs;
     for (unsigned i = 0; i < count; i++) {
         if (peer_sec_lane_encode(&lanes[i], lane_bytes))
+            return -1;
+        if (b->node_h2_version && (lanes[i].worker[0] != i || lanes[i].worker[1] != i))
             return -1;
         if (i && lanes[i - 1].id >= lanes[i].id)
             return -1;

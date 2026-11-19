@@ -40,6 +40,14 @@ struct dmesh_gen_endpoint {
     uint32_t pod;                 /* index into tables->pods */
 };
 
+/* Signed deployment contract, independent of Pod/Service membership. Exactly
+ * one direction is permitted for an unordered node pair. */
+struct dmesh_gen_node_pool {
+    char source[DMESH_K8S_NAME_MAX], destination[DMESH_K8S_NAME_MAX];
+    uint64_t revision;
+    uint16_t workers;
+};
+
 /* One adopted generation, heap-allocated whole and swapped on success, exactly
  * during adoption. pods are sorted by uid and services by
  * key, so lookups are bsearch. */
@@ -53,6 +61,8 @@ struct dmesh_topology_tables {
     size_t pod_count;
     struct dmesh_gen_endpoint *endpoints;
     size_t endpoint_count;
+    struct dmesh_gen_node_pool *node_pools;
+    size_t node_pool_count;
 };
 
 struct dmesh_topology_intern {

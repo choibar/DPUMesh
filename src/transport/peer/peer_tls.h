@@ -37,6 +37,9 @@ int peer_tls_ctx_new(const uint8_t seed[32],
                      char *error,
                      size_t error_len);
 void peer_tls_ctx_free(struct peer_tls_ctx *ctx);
+/* Configure before creating connections. Node-H2 uses a mandatory dedicated
+ * ALPN; a missing/different selection fails the TLS handshake. */
+int peer_tls_ctx_node_h2(struct peer_tls_ctx *);
 
 /* The public half this context presents, for the caller to compare against the
  * one the node published. */

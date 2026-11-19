@@ -253,6 +253,8 @@ static int receive_frame(struct peer_control_session *c,
         if (h->type != PEER_SEC_HELLO || h->operation != 1 ||
             peer_sec_hello_decode(body, h->body_len, &c->remote) ||
             strcmp(c->remote.cluster, c->config.local.cluster) ||
+            c->remote.node_h2_version != c->config.local.node_h2_version ||
+            (c->remote.node_h2_version && c->remote.workers != c->config.local.workers) ||
             strcmp(c->remote.node, c->config.remote_node) ||
             CRYPTO_memcmp(c->remote.public_key, c->config.remote_key, 32) ||
             control_session_id(&c->config.local, &c->remote, c->session))

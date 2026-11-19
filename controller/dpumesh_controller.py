@@ -263,6 +263,38 @@ class KubernetesAPI:
     def endpoint_slices(self) -> list[dict[str, Any]]:
         return self.items("/apis/discovery.k8s.io/v1/endpointslices")
 
+def node_pool_records(path: Path | None, node_lines: list[str]) -> list[str]:
+    """Operator-declared directions; never infer H2 roles from node order/Pods.
+
+    File rows: request-source,request-destination,workers,revision. Every
+    unordered configured node pair must occur exactly once, including idle ones.
+    """
+    if path is None:
+        return []
+    names = {line[5:].split(",", 1)[0] for line in node_lines}
+    seen: set[frozenset[str]] = set()
+    result: list[str] = []
+    for line in path.read_text(encoding="ascii").splitlines():
+        if not line or line.startswith("#"):
+            continue
+        fields = line.split(",")
+        if len(fields) != 4:
+            raise ControllerError("node-pools file requires source,destination,workers,revision")
+        source, destination, workers, revision = fields
+        pair = frozenset((source, destination))
+        if source not in names or destination not in names or len(pair) != 2 or pair in seen:
+            raise ControllerError("node-pools file contains unknown, self, duplicate or reverse pair")
+        if not workers.isascii() or not workers.isdecimal() or str(int(workers)) != workers or not 1 <= int(workers) <= 16:
+            raise ControllerError("invalid node-pool worker count")
+        if not revision.isascii() or not revision.isdecimal() or str(int(revision)) != revision or not 1 <= int(revision) < 2**64:
+            raise ControllerError("invalid node-pool revision")
+        seen.add(pair)
+        result.append("node_pool=" + line)
+    if len(seen) != len(names) * (len(names) - 1) // 2:
+        raise ControllerError("node-pools file omits a required node pair")
+    return sorted(result)
+
+
 def build_body(
     version: int,
     node_lines: list[str],
@@ -489,6 +521,10 @@ class Controller:
             self.args.protected,
             log=lambda message: print(f"dpumesh-controller: {message}", file=sys.stderr, flush=True),
         )
+        pool_lines = node_pool_records(getattr(self.args, "node_pools_file", None), node_lines)
+        if pool_lines:
+            # Included inside the existing Ed25519-signed topology prefix.
+            body += "\n".join(pool_lines) + "\n"
         key_id, key = load_active_key(self.args.key_dir)
         with self.state_lock:
             held = self.document
@@ -733,6 +769,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--feed-key-dir", type=Path, required=True,
                         help="controller-only HMAC keys for node-scoped feeds")
     parser.add_argument("--nodes-file", type=Path, required=True)
+    parser.add_argument("--node-pools-file", type=Path,
+                        help="signed node-H2 directions: source,destination,workers,revision per row")
     parser.add_argument("--output", type=Path, default=Path("/run/dpumesh/topology.v1"))
     parser.add_argument("--interval", type=float, default=GENERATION_INTERVAL)
     parser.add_argument(
