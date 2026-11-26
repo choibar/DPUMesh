@@ -75,7 +75,7 @@ static void pump(struct peer_node_pool *p[2],unsigned steps)
         now+=100000;
         for(unsigned s=0;s<2;s++) {
             peer_node_pool_progress(p[s],now+20*NS);
-            peer_node_pool_worker_progress(peer_node_pool_worker(p[s]));
+            peer_node_pool_worker_progress(peer_node_pool_worker(p[s],0));
         }
     }
 }
@@ -131,7 +131,7 @@ static void rpc_contract(struct peer_node_pool *p[2],struct peer_authority *auth
     struct peer_node_lane_info info[2],char *base,size_t n,EVP_PKEY *signer,const char *keys)
 {
     struct peer_node_rpc tx,rx,backend,local,local_backend;
-    struct peer_node_pool_worker *src=&p[1]->worker,*dst=&p[0]->worker;
+    struct peer_node_pool_worker *src=&p[1]->worker[0],*dst=&p[0]->worker[0];
     uint32_t endpoint=htonl(0x0a010001),vip=htonl(0x0a600001);
     assert(peer_node_pool_rpc_destination(dst,info[0].slot,info[0].instance,rpc_src,rpc_dst,8080,&rx)==EACCES);
     struct peer_flow_origin origin=register_rpc(authority[1],1,rpc_src,"10.1.0.2",101,5);
@@ -151,6 +151,13 @@ static void rpc_contract(struct peer_node_pool *p[2],struct peer_authority *auth
     assert(peer_node_pool_rpc_source(src,info[1].slot,info[1].instance,&forged,vip,8080,endpoint,8080,&rejected)==EACCES);
     assert(peer_node_pool_rpc_destination(dst,info[0].slot,info[0].instance,rpc_dst,rpc_dst,8080,&rejected)==EACCES);
     struct peer_flow_origin local_origin=register_rpc(authority[0],0,rpc_local,"10.1.0.3",102,7);
+    /* Intra-node routing has no RDMA lane to supply an owner. It must still
+     * preserve the caller Wi, including when Wi is not zero. */
+    struct peer_node_pool_worker local_worker={.authority=authority[0],.id=7};
+    struct peer_node_rpc same_worker;
+    assert(!peer_node_pool_rpc_local(&local_worker,&local_origin,vip,8080,endpoint,8080,&same_worker));
+    assert(same_worker.worker==7);
+    peer_node_pool_rpc_release(&same_worker);
     assert(!peer_node_pool_rpc_local(dst,&local_origin,vip,8080,endpoint,8080,&local));
     assert(!peer_node_pool_rpc_backend(&local,&local_backend) && !local_backend.source_active);
     peer_authority_retire_session(authority[0],102,1);
@@ -207,7 +214,7 @@ int main(int argc,char **argv)
             &cfg[s].control,&cfg[s].control_ctx,error,sizeof(error)));
         ports[s]=((struct tcp_ctx *)cfg[s].control_ctx)->port;
         cfg[s].crypto=(struct peer_crypto_adapter){.ctx=&fake[s],.submit=crypto_submit,.poll=crypto_poll,.fd=no_fd};
-        cfg[s].driver=(struct peer_pair_driver){.ctx=&fake[s],.carrier=&raw_ops,.prepare=prepare,.activate=activate,.close=destroy};
+        cfg[s].drivers[0]=(struct peer_pair_driver){.ctx=&fake[s],.carrier=&raw_ops,.prepare=prepare,.activate=activate,.close=destroy};
         assert(!peer_node_pool_new(&cfg[s],&p[s]));
     }
     char base[4096];size_t n=(size_t)sprintf(base,"version=1\n");
@@ -226,19 +233,19 @@ int main(int argc,char **argv)
     assert(memcmp(fake[0].tx_key,fake[0].rx_key,20));
     assert(!peer_node_pool_transport_ready(p[0]) && !peer_node_pool_transport_ready(p[1]));
     unsigned cursor=0;struct peer_node_lane_info info[2];
-    assert(!peer_node_pool_lane_next(&p[0]->worker,&cursor,&info[0]));
+    assert(!peer_node_pool_lane_next(&p[0]->worker[0],&cursor,&info[0]));
     fake[0].bootstrap=fake[1].bootstrap=1;pump(p,200);
     for(unsigned s=0;s<2;s++) {
-        cursor=0;assert(peer_node_pool_lane_next(&p[s]->worker,&cursor,&info[s])==1);
+        cursor=0;assert(peer_node_pool_lane_next(&p[s]->worker[0],&cursor,&info[s])==1);
         assert(info[s].client==s && info[s].revision==7);
-        assert(!peer_node_pool_lane_attach(&p[s]->worker,info[s].slot,info[s].instance));
-        assert(peer_node_pool_lane_attach(&p[s]->worker,info[s].slot,info[s].instance)==-ESTALE);
+        assert(!peer_node_pool_lane_attach(&p[s]->worker[0],info[s].slot,info[s].instance));
+        assert(peer_node_pool_lane_attach(&p[s]->worker[0],info[s].slot,info[s].instance)==-ESTALE);
         assert(!peer_node_pool_transport_ready(p[s]));
-        assert(!peer_node_pool_lane_ready(&p[s]->worker,info[s].slot,info[s].instance));
+        assert(!peer_node_pool_lane_ready(&p[s]->worker[0],info[s].slot,info[s].instance));
         assert(peer_node_pool_transport_ready(p[s]));
     }
-    assert(peer_node_pool_lane_write(&p[1]->worker,info[1].slot,info[1].instance,"PRI",3)==3);
-    char bytes[3];assert(peer_node_pool_lane_read(&p[0]->worker,info[0].slot,info[0].instance,bytes,3)==3);
+    assert(peer_node_pool_lane_write(&p[1]->worker[0],info[1].slot,info[1].instance,"PRI",3)==3);
+    char bytes[3];assert(peer_node_pool_lane_read(&p[0]->worker[0],info[0].slot,info[0].instance,bytes,3)==3);
     assert(!memcmp(bytes,"PRI",3));
     n+=(size_t)sprintf(base+n,"pod=%s,node-b,bench,default,10.1.0.2,caller\n"
         "pod=%s,node-a,bench,default,10.1.0.1,backend\n"
@@ -261,15 +268,18 @@ int main(int argc,char **argv)
     memcpy(direction,"node_pool=node-a,node-b",strlen("node_pool=node-a,node-b"));
     signed_len=n;sign_doc(reverse,&signed_len,signer);
     for(unsigned s=0;s<2;s++) assert(peer_authority_adopt(authority[s],reverse,signed_len,keys)==DMESH_TOPOLOGY_ROLLBACK);
+    /* A late GRANT acknowledgement must not be mistaken for the BLOCK batch
+     * required by a newer revoke operation. */
+    assert(submit(p[0],&p[0]->peers[0],GRANT));
     retire(p[0],&p[0]->peers[0]);
-    assert(p[0]->worker.lanes[info[0].slot].granted); /* BLOCK has not reached Wi yet */
-    assert(peer_node_pool_lane_write(&p[0]->worker,info[0].slot,info[0].instance,"x",1)==-ESTALE);
-    assert(peer_node_pool_worker_stop(&p[0]->worker)==EBUSY);
-    assert(peer_node_pool_worker_stop(&p[1]->worker)==EBUSY);pump(p,100);
+    assert(p[0]->worker[0].lanes[info[0].slot].granted); /* BLOCK has not reached Wi yet */
+    assert(peer_node_pool_lane_write(&p[0]->worker[0],info[0].slot,info[0].instance,"x",1)==-ESTALE);
+    assert(peer_node_pool_worker_stop(&p[0]->worker[0])==EBUSY);
+    assert(peer_node_pool_worker_stop(&p[1]->worker[0])==EBUSY);pump(p,100);
     assert(!fake[0].destroyed && !fake[1].destroyed);
     for(unsigned s=0;s<2;s++) {
-        assert(peer_node_pool_lane_write(&p[s]->worker,info[s].slot,info[s].instance,"x",1)==-ESTALE);
-        assert(!peer_node_pool_lane_detach(&p[s]->worker,info[s].slot,info[s].instance));
+        assert(peer_node_pool_lane_write(&p[s]->worker[0],info[s].slot,info[s].instance,"x",1)==-ESTALE);
+        assert(!peer_node_pool_lane_detach(&p[s]->worker[0],info[s].slot,info[s].instance));
     }
     if(quarantine) fake[0].close_fail=1;
     pump(p,200);
@@ -278,12 +288,12 @@ int main(int argc,char **argv)
             assert(!fake[s].destroyed && fake[s].blocked==1);
             assert(peer_association_phase(p[s]->registry,p[s]->peers[0].token)==PEER_ASSOC_QUARANTINED);
             assert(!peer_node_pool_transport_ready(p[s]));
-            assert(peer_node_pool_worker_stop(&p[s]->worker)==EBUSY);
+            assert(peer_node_pool_worker_stop(&p[s]->worker[0])==EBUSY);
             assert(peer_node_pool_free(&p[s])==EBUSY);
             continue; /* this mock's unresolved fence intentionally stays charged */
         }
         assert(fake[s].destroyed==1 && fake[s].blocked==1);
-        assert(!peer_node_pool_worker_stop(&p[s]->worker));
+        assert(!peer_node_pool_worker_stop(&p[s]->worker[0]));
         assert(!peer_node_pool_free(&p[s]));assert(!peer_authority_free(authority[s]));
     }
     EVP_PKEY_free(signer);unlink(path);rmdir(keys);

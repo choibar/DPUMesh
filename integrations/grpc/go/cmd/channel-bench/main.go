@@ -536,7 +536,7 @@ func runClient(ctx context.Context, dial dialer, c config) (r result, runErr err
 	return r, runErr
 }
 
-func runServer(ctx context.Context, tcp string) error {
+func runServer(ctx context.Context, tcp string, options ...grpc.ServerOption) error {
 	var listener net.Listener
 	var err error
 	if tcp != "" {
@@ -548,7 +548,8 @@ func runServer(ctx context.Context, tcp string) error {
 		return err
 	}
 	tracker := newCloseTracker()
-	s := grpc.NewServer(grpc.ForceServerCodec(rawCodec{}), grpc.ConnectionTimeout(24*time.Hour))
+	options = append(options, grpc.ForceServerCodec(rawCodec{}), grpc.ConnectionTimeout(24*time.Hour))
+	s := grpc.NewServer(options...)
 	s.RegisterService(&service, echoServer{})
 	done := make(chan error, 1)
 	go func() { done <- s.Serve(observedListener{Listener: listener, tracker: tracker}) }()
@@ -584,8 +585,12 @@ func runServer(ctx context.Context, tcp string) error {
 }
 
 func main() {
-	mode := flag.String("mode", "client", "client or server")
+	mode := flag.String("mode", "client", "client, server, mux-client or mux-server")
 	c := config{}
+	m := muxConfig{}
+	flag.StringVar(&m.tag, "mux-tag", "", "unique 1..64 byte payload tag for mux-client")
+	flag.StringVar(&m.server, "mux-server", "", "destination identity required by both MUX roles")
+	flag.StringVar(&m.releaseFile, "mux-release-file", "", "mux-server holds replies until this file exists")
 	flag.IntVar(&c.connections, "connections", 1, "number of gRPC/native connections (1..16)")
 	flag.IntVar(&c.concurrency, "concurrency", 64, "total concurrent RPC loops, divided across connections")
 	flag.DurationVar(&c.warmup, "warmup", 3*time.Second, "warmup before measurement")
@@ -598,13 +603,29 @@ func main() {
 	ip := os.Getenv("DPUMESH_SERVICE_IP")
 	port, err := strconv.Atoi(os.Getenv("DPUMESH_SERVICE_PORT"))
 	// Only the native client dials an address; the server serves DPUMESH_SERVICE.
-	if *mode == "client" && c.tcp == "" && (err != nil || ip == "" || port < 1 || port > 65535) || c.connections < 1 || c.connections > 16 ||
+	if (*mode == "client" || *mode == "mux-client") && c.tcp == "" && (err != nil || ip == "" || port < 1 || port > 65535) || c.connections < 1 || c.connections > 16 ||
 		c.concurrency < c.connections || c.warmup < 0 || c.duration <= 0 || c.rpcTimeout <= 0 || *timeout <= 0 {
 		log.Fatal("set DPUMESH_SERVICE_IP/PORT for the client, connections 1..16, concurrency >= connections, and valid durations")
+	}
+	if (*mode == "mux-client" || *mode == "mux-server") && (m.server == "" || (*mode == "mux-client" && (len(m.tag) == 0 || len(m.tag) > payloadBytes))) {
+		log.Fatal("MUX modes require -mux-server; mux-client requires a unique 1..64 byte -mux-tag")
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	switch *mode {
+	case "mux-server":
+		err = runServer(ctx, c.tcp, grpc.UnaryInterceptor(m.intercept))
+	case "mux-client":
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, *timeout)
+		defer cancel()
+		dial := nativeDialer(ip, port)
+		if c.tcp != "" {
+			dial = tcpDialer(c.tcp)
+		}
+		var r result
+		r, err = runMuxClient(ctx, dial, c, m)
+		err = errors.Join(err, emit(r))
 	case "server":
 		err = runServer(ctx, c.tcp)
 		if err == nil {

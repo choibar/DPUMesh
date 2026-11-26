@@ -3,7 +3,7 @@ import unittest
 from pathlib import Path
 from copy import deepcopy
 from controller.dpumesh_controller import (ControllerError, node_pool_records, build_body,
-                                          pod_placements, service_targets_body)
+                                          pod_placements, service_targets_body, validate_call_graph)
 
 
 class NodePoolContract(unittest.TestCase):
@@ -63,6 +63,48 @@ class NodePoolContract(unittest.TestCase):
         with self.assertRaises(ControllerError):
             self.records("a,b,1,1\n", ("a", "b", "c"))
         self.assertEqual(len(self.records("a,b,1,1\na,c,1,1\nb,c,1,1\n", ("a", "b", "c"))), 3)
+
+    def test_workers_must_match_every_required_pair(self):
+        with self.assertRaises(ControllerError):
+            self.records("a,b,16,1\na,c,8,1\nb,c,16,1\n", ("a", "b", "c"))
+
+    def graph(self, rows, placements, directions=("node_pool=a,b,16,1",)):
+        services = [{"metadata":{"namespace":"ns","name":name},
+                     "spec":{"selector":{"app":name}}} for name in ("x","y","z")]
+        pods = [{"metadata":{"namespace":"ns","labels":{"app":app}},
+                 "spec":{"nodeName":node},"status":{"conditions":[]}}
+                for app,node in placements]
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root)/"graph";path.write_text(rows)
+            validate_call_graph(path,list(directions),pods,services)
+
+    def test_dag_alone_does_not_imply_node_pair_direction(self):
+        self.graph("ns/x,ns/y\nns/y,ns/z\n", [("x","a"),("y","b"),("z","b")])
+        with self.assertRaisesRegex(ControllerError,"direction violation"):
+            self.graph("ns/x,ns/y\nns/y,ns/z\n", [("x","a"),("y","b"),("z","a")])
+
+    def test_unready_failover_and_rolling_replicas_are_checked(self):
+        # The reverse-node caller/server replicas have no Ready status. They
+        # still belong to the declared edge's placement cross product.
+        with self.assertRaisesRegex(ControllerError,"direction violation"):
+            self.graph("ns/x,ns/y\n", [("x","a"),("x","b"),("y","a"),("y","b")])
+        self.graph("ns/x,ns/y\n", [("x","a"),("y","b"),("y","c")],
+                   ("node_pool=a,b,16,1","node_pool=a,c,16,1","node_pool=b,c,16,1"))
+
+    def test_graph_input_is_required_for_multi_worker_and_checked(self):
+        validate_call_graph(None,["node_pool=a,b,1,1"],[],[])
+        with self.assertRaises(ControllerError):
+            validate_call_graph(None,["node_pool=a,b,16,1"],[],[])
+        for rows in ("ns/x,ns/y\nns/x,ns/y\n", "ns/x\n"):
+            with self.subTest(rows=rows), self.assertRaises(ControllerError):
+                self.graph(rows,[])
+        self.graph("ns/x,ns/y\n", [])  # No Pods: transport can still prewarm.
+        with tempfile.TemporaryDirectory() as root:
+            path=Path(root)/"graph";path.write_text("ns/x,ns/y\n")
+            validate_call_graph(path,["node_pool=a,b,16,1"],[],[])  # No Services yet.
+            selectorless={"metadata":{"namespace":"ns","name":"x"},"spec":{}}
+            with self.assertRaisesRegex(ControllerError,"requires a Service selector"):
+                validate_call_graph(path,["node_pool=a,b,16,1"],[],[selectorless])
 
 
 if __name__ == "__main__":

@@ -1,6 +1,6 @@
 # Native DPUMesh: lane당 단일 D2D H2 connection을 사용하는 RDMA node pool
 
-작성일: 2026-11-05 · 개정일: 2026-11-20 · 상태: A·B단계 checkpoint, C단계 1-worker Host/VIP 실장비 검증 완료
+작성일: 2026-11-05 · 개정일: 2026-11-20 · 상태: A·B·C단계 checkpoint, D단계 구현 및 2-DPU/16-worker Host/VIP 검증 완료
 
 이 문서는 native Host DMA → DPU Linkerd → peer RDMA 경로를 공유 node pool로
 변경하는 계약이다. **각 D2D RDMA lane에는 H2 connection을 정확히 하나만 두고,
@@ -18,8 +18,10 @@ downstream 배치와 같은 worker의 Host backend 생성 로직을 D2D까지 �
 기준 `52cccf2`에서 `feature/peer/per-node`를 만들었다. Linkerd submodule도 같은 이름의
 브랜치에서 작업한다. A단계 checkpoint는 parent `2416beb`, Linkerd `25cb364f`다.
 B단계 checkpoint는 parent `3e803a4`, Linkerd `4cc56f0b`이며 worker CPU 배정은 오름차순이다.
-기본 runtime은 per-Pod-pair 경로이며, `DPUMESH_PEER_POOL=node-h2`를 선택하면 B단계의
-1-worker node manager/raw carrier/H2 prewarm을 사용한다. C단계 adapter는 검증된 source Host
+C단계 checkpoint는 parent `be1e245`, Linkerd `14e687ec`다.
+기본 runtime은 per-Pod-pair 경로이며, `DPUMESH_PEER_POOL=node-h2`를 선택하면
+node manager/raw carrier/H2 prewarm을 사용한다. B단계 1-worker baseline을 D단계에서
+1..16-worker로 확장했다. C단계 adapter는 검증된 source Host
 origin과 outbound discovery가 선택한 replica를 공유 node H2에 연결하고, 수신 RPC마다 실제
 Linkerd inbound policy와 목적지 Host backend를 적용한다. B단계 RPC fixture는
 `DPUMESH_NODE_POOL_FIXTURE=1`에서만 동작하며 시험용 policy를 사용한다.
@@ -137,7 +139,70 @@ Pod와 정책이 바뀌어도 양단 QP bootstrap/H2 준비는 각각 한 번으
 재전송하지 않는다. 기존 worker 보관 동작을 완전한 graceful SDK cleanup으로 해석하지 않는다.
 [C단계 보고서](../bench-results/native-node-pool-c-20261120/report.txt)에 최종 source/binary hash,
 개발 controller fixture와 실제 전송 경로의 구분, 검증 로그와 정리 상태를 기록했다(local artifacts).
-W=16, 여러 peer/Pod의 resource slope·공정성, 방향 배치 검증, rekey/장애·장시간 시험은 D~F 범위다.
+아래 D단계 구현은 W=16과 여러 peer의 제어/자원 검증을 확장한다.
+rekey/장애·장시간 시험은 E단계, port schema 확장과 copy 최적화는 F단계다.
+
+D단계에서 추가한 구성요소는 다음과 같다.
+
+- node association과 pinned mTLS session은 node pair당 하나를 유지한다. 그 안에서 signed
+  worker 수와 일치하는 QP bundle을 교환하고 lane `i+1`을 양단 `Wi↔Wi`에 고정한다.
+  manager는 worker별 독립 SPSC mailbox에 명령을 보내며 모든 worker의 완료를 받은 후
+  association의 다음 단계로 진행한다. IPsec 양방향 barrier 이전에는 어떤 QP도 활성화하지 않는다.
+- worker마다 독립 raw carrier와 DPA processing owner를 만든다. worker 수가 다른 HELLO/계약,
+  driver context 공유와 잘못된 owner는 거절한다. `min(worker)` 축소나 다른 worker로의 remap은 없다.
+  required peer의 모든 Wi가 H2 SETTINGS/ACK까지 마쳐야 `/ready`가 성공한다.
+  철회는 각 Wi의 producer gate를 먼저 닫고, 모든 reader detach와 QP fence 완료를 기다린다.
+- pinned current-thread runtime은 worker 번호를 OS thread에 등록한다. `tokio::spawn`으로
+  생성한 요청·body·backend task도 같은 Wi를 식별한다. Tokio task-local 번호만 사용하면
+  자식 task가 기본값 0을 읽어 Wi>0의 RPC를 거절하므로, 전용 shard에서는 thread 등록을 우선한다.
+  두 worker의 중첩 spawn과 다른 task-local 번호 주입을 회귀 테스트로 검증한다.
+- worker의 pending peer 명령은 순환 순서로 처리한다. RPC는 worker당 128, peer당 64,
+  source Pod당 16, destination Pod당 16을 동시에 허용한다. 여러 peer가 worker 상한을 공유하고,
+  한 peer/Pod의 포화는 다른 peer/Pod의 남은 용량을 빼앗지 않는다. permit은 body/IO 참조가
+  끝날 때 반환하며, 마지막 RPC 종료 시 peer/Pod 회계 항목도 제거한다. Host backend 상한은
+  worker당 32, body 상한은 2MiB다. 이는 admission 격리이며 대역폭 공정성 실측은 아니다.
+- controller의 `--call-graph-file`은 `source-namespace/service,destination-namespace/service`
+  행으로 완전한 호출 graph를 명시한다. Service selector가 일치하는 **모든 배치된 Pod**를
+  사용하므로 Ready endpoint 외의 failover/rolling replica도 방향 검사에 포함된다.
+  edge의 모든 source/destination node 조합을 signed node-pool 방향과 대조하고, 위반 시
+  새 generation 전체를 게시하지 않는다. graph의 완전성은 운영자 입력 계약이며 traffic이나
+  Linkerd 정책에서 자동 추론하지 않는다. selectorless workload group은 지원하지 않는다.
+  Service/Pod가 아직 없으면 배치 집합은 비어 있어 idle peer prewarm을 막지 않는다.
+  multi-worker node mode는 graph 입력을 필수로 요구하고 모든 node pair의 W가 같아야 한다.
+  runtime은 graph의 endpoint membership 대신 실제 source 등록과 선택 destination의 node 방향을 검증한다.
+- `peer_node_pool_multi_test`는 3-node에서 W=1/4/16, 실제 서명·pinned TLS·association과 가짜
+  NIC/crypto를 사용한다. 지연된 peer bootstrap과 다른 peer의 진행, Wi별 독립 QP/byte 전달,
+  모든 worker의 readiness/fence barrier, node pair당 TLS 하나, 32개 Pod 추가 전후 동일 QP 수,
+  worker 불일치 거절을 검증한다. 이 시험은 실장비 RSS/처리량 측정이 아니다.
+
+실장비 D 검증은 2-DPU/16-worker에서 source Host Pod 2개와 destination Host Pod 2개를
+사용했다. 네 조합의 35,753개 RPC가 오류·재연결 없이 완료됐다. 교차 조합의 client 프로세스는
+함께 시작했지만 연결 준비 시간 차이로 실제 1초 측정 구간은 겹치지 않았다. 같은 Wi/H2의
+다중 Pod 공유는 확인했으나, 이 16-worker 실행만으로는 서로 다른 Pod RPC의 동시 in-flight MUX를
+입증하지 못한다. 아래 별도 1-worker 시험에서 대기/완료 순서를 강제해 확인했다.
+모든 caller와 destination이 Wi=0..15를 사용했으며, destination마다 Host `Accept/Read`가
+16회 발생했다. Pod가 없을 때와 네 조합 처리 후 모두 양단의 QP/H2는 각각 16개,
+pinned control session은 1개였다. Host backend는 destination마다 worker당 하나씩 총 32개다.
+`/proc`의 affinity mask로 worker i의 CPU i 고정을 확인했으며 proxy OS thread는 22개로 유지됐다.
+proxy RSS는 노드별 약 5.47GiB에서 5.56GiB로 증가했다. 이는 두 시점의 process 관측이며
+최대 메모리나 peer/worker 증가율, 처리량·p99·대역폭 공정성 측정은 아니다.
+[D단계 보고서](../bench-results/native-node-pool-d-20261120/report.txt)에 최종 binary/source hash와
+Host 기록, 로컬 테스트 및 정리 상태를 기록했다(local artifacts). 여러 물리 peer의 자원·공정성
+측정은 남아 있으며, 3-node 결과는 가짜 NIC/crypto 시험으로 구분한다.
+
+추가 실장비 MUX 검증은 양쪽 DPU를 `DMESH_NUM_WORKERS=1`, `PROXY_CPUS=4`로 제한했다.
+source Pod 2개에서 각각 다른 destination Pod로 호출하고, 먼저 도착한 RPC A를 실제 Host의
+gRPC handler에서 대기시킨 동안 RPC B가 완료되는지 확인했다. 이후 A를 해제하고, 대기 역할을
+바꿔 반복했다. 두 round 모두 동일한 worker 0 / lane slot 0 / instance 2에서
+`open 1 → open 3 → response 3 → response 1`,
+`open 5 → open 7 → response 7 → response 5` 순서를 기록했다.
+총 4개 RPC의 서로 다른 64B payload와 destination 응답 식별자가 모두 일치했고 오류·재연결은
+0이었다. 양단 QP/H2/control은 각각 1개로 유지됐으며, destination Host마다 `Accept/Read` 1회와
+RPC 수신 2회를 확인했다. 따라서 서로 다른 Pod RPC가 같은 H2에서 겹쳐 진행되고, 먼저 완료된
+응답도 올바른 caller로 DEMUX됨을 확인했다. 대용량 DATA 교차 전송·대역폭 공정성·장시간 부하
+검증은 포함하지 않는다. 재현 방법은 [MUX probe](../integrations/grpc/go/cmd/channel-bench/README.md#deterministic-mux-overlap-probe),
+증거는 [1-worker MUX 보고서](../bench-results/native-node-pool-mux-20261120/report.txt)에 기록했다(local artifacts).
+
 기존 pair mode의 dmesh4 wire/arena headroom은 별도로 유지한다.
 
 ## 1. 목표와 기본 계약

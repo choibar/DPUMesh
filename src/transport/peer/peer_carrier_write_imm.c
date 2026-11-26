@@ -1325,10 +1325,11 @@ int peer_node_write_imm_dpa_driver_new(struct ibv_context *verbs, uint8_t port,
     if (!out)
         return -1;
     memset(out, 0, sizeof(*out));
-    /* Stage B baseline: one fixed worker and its single DPA processing owner. */
-    if (!runtime || runtime->workers != 1 || runtime->owner_worker || runtime->select_group) {
+    /* One fixed processing owner per Wi, never a group or cross-worker lane. */
+    if (!runtime || !runtime->workers || runtime->workers > PEER_RDMA_MAX_WORKERS ||
+        runtime->owner_worker >= runtime->workers || runtime->select_group) {
         if (error && error_len)
-            snprintf(error, error_len, "node-H2 baseline requires one fixed worker/DPA owner");
+            snprintf(error, error_len, "node-H2 requires a fixed per-worker DPA owner");
         return -1;
     }
     if (wim_carrier_dpa_driver(verbs, port, gid, mtu, capacity, runtime->owner_worker,

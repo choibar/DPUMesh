@@ -35,7 +35,7 @@ struct peer_node {
     struct peer_authority *authority;
     struct peer_manager *manager;
     struct peer_node_pool *pool;
-    struct peer_pair_driver raw_driver;
+    struct peer_pair_driver raw_driver[MAX_WORKERS];
     struct peer_crypto_client *crypto;
     struct ibv_context *verbs;
     struct dmesh_dpa_runtime *runtime;
@@ -155,7 +155,7 @@ int peer_node_new(struct local_control_session *local_control, struct doca_dev *
     int node_pool = pool_mode && !strcmp(pool_mode, "node-h2");
     unsigned gid, mtu, first_eu;
     if (!local_control || !count || count > MAX_WORKERS || !devices || !listener ||
-        (pool_mode && *pool_mode && !node_pool) || (node_pool && count != 1) ||
+        (pool_mode && *pool_mode && !node_pool) ||
         !node || !cluster || !key_path || !device || !crypto || strncmp(crypto, "unix:", 5) || !crypto[5] ||
         number("DPUMESH_PEER_GID_INDEX", 0, 0, 255, &gid) ||
         number("DPUMESH_PEER_MTU", 1024, 256, 4096, &mtu) ||
@@ -205,7 +205,7 @@ int peer_node_new(struct local_control_session *local_control, struct doca_dev *
         const struct peer_dpa_runtime *dpa = peer_dpa_owner_runtime(w->dpa);
         if (node_pool) {
             if (peer_node_write_imm_dpa_driver_new(n->verbs, 1, gid, mtu,
-                PEER_WRITE_RING_DEFAULT, dpa, &n->raw_driver, error, sizeof(error))) goto done;
+                PEER_WRITE_RING_DEFAULT, dpa, &n->raw_driver[i], error, sizeof(error))) goto done;
             continue;
         }
         int failed = peer_pair_write_imm_dpa_new(&cfg, n->verbs, 1, gid, mtu,
@@ -223,14 +223,15 @@ int peer_node_new(struct local_control_session *local_control, struct doca_dev *
     if (node_pool) {
         struct peer_node_pool_config pool_cfg = {.authority=n->authority,.seed=seed,.workers=count,
             .mtu=mtu,.control=cfg.carrier,.control_ctx=cfg.carrier_ctx,
-            .crypto=cfg.crypto,.driver=n->raw_driver};
+            .crypto=cfg.crypto};
+        memcpy(pool_cfg.drivers,n->raw_driver,sizeof(pool_cfg.drivers));
         strcpy(pool_cfg.node,node); strcpy(pool_cfg.cluster,cluster); memcpy(pool_cfg.boot,cfg.boot,16);
         if (peer_node_pool_new(&pool_cfg,&n->pool)) {
             cfg.carrier->ctx_free(cfg.carrier_ctx);
             goto done;
         }
-        memset(&n->raw_driver,0,sizeof(n->raw_driver));
-        n->workers[0].pool=peer_node_pool_worker(n->pool);
+        memset(n->raw_driver,0,sizeof(n->raw_driver));
+        for(unsigned i=0;i<count;i++) n->workers[i].pool=peer_node_pool_worker(n->pool,i);
     } else if (peer_manager_new(&cfg, &n->manager, error, sizeof(error))) {
         cfg.carrier->ctx_free(cfg.carrier_ctx);
         goto done;
@@ -246,7 +247,7 @@ int peer_node_new(struct local_control_session *local_control, struct doca_dev *
     route_node = n;
     pthread_mutex_unlock(&route_lock);
     if (node_pool)
-        fprintf(stderr,"[peer node] backend=rdma-write-imm+dpa admission=node-pool codec=node-h2/1 workers=1 prewarm=required-peers\n");
+        fprintf(stderr,"[peer node] backend=rdma-write-imm+dpa admission=node-pool codec=node-h2/1 workers=%u rdma_engines=%u qps_per_peer_worker=1 h2_per_lane=1 prewarm=required-peers\n",count,count);
     else fprintf(stderr, "[peer node] backend=rdma-write-imm+dpa workers=%u rdma_engines=%u "
             "peer_budget=%u qps_per_peer=%u qps_per_worker=%u qp_budget=%u "
             "admission=pod-pair codec=dmesh4/1 header_bytes=4 "
@@ -350,7 +351,7 @@ int peer_node_free(struct peer_node **ptr)
     struct peer_node *n = *ptr;
     for (unsigned i = 0; i < n->count; ++i)
         if (!atomic_load(&n->workers[i].stopped)) return EBUSY;
-    if (n->raw_driver.ctx) return EBUSY; /* failed setup retains SDK ownership */
+    for(unsigned i=0;i<n->count;i++) if (n->raw_driver[i].ctx) return EBUSY; /* failed setup retains SDK ownership */
     if (peer_node_pool_free(&n->pool)) return EBUSY;
     if (n->manager) {
         peer_manager_stop(n->manager);

@@ -4,7 +4,7 @@
 #include "peer_crypto.h"
 #include "peer_pair_transport.h"
 
-/* Stage B: one worker, one raw QP/H2 per required node. Control functions run
+/* One raw QP/H2 per (worker, required node). Control functions run
  * on the dispatcher; worker functions run on Wi only. Only bounded copied
  * commands/completions cross those owners. No Pod registration creates a QP. */
 struct peer_node_pool;
@@ -19,7 +19,7 @@ struct peer_node_pool_config {
     const struct peer_carrier_ops *control;
     void *control_ctx;
     struct peer_crypto_adapter crypto;
-    struct peer_pair_driver driver;
+    struct peer_pair_driver drivers[PEER_RDMA_MAX_WORKERS];
     uint64_t (*now_ns)(void *);
     void *now_ctx;
 };
@@ -34,7 +34,7 @@ struct peer_node_lane_info {
 int peer_node_pool_new(const struct peer_node_pool_config *, struct peer_node_pool **);
 int peer_node_pool_progress(struct peer_node_pool *, uint64_t authority_deadline_ns);
 int peer_node_pool_free(struct peer_node_pool **); /* EBUSY while any fence is unresolved */
-struct peer_node_pool_worker *peer_node_pool_worker(struct peer_node_pool *);
+struct peer_node_pool_worker *peer_node_pool_worker(struct peer_node_pool *, unsigned worker);
 int peer_node_pool_worker_progress(struct peer_node_pool_worker *);
 int peer_node_pool_worker_stop(struct peer_node_pool_worker *);
 int peer_node_pool_worker_fd(struct peer_node_pool_worker *);

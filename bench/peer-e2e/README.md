@@ -22,7 +22,7 @@ length header with no stream generation. Control protocol v3 and the matched
 ARM/DPA ABI are required on both peers; legacy formats are rejected. A handle
 is reused only after reader/custody/NIC fences and bilateral READY/RELEASE/ACK.
 See [the pair wire/lifecycle contract](../../design/DMESH4.md). The optional
-one-worker node-H2 fixture is described below.
+node-H2 mode is described below.
 
 ## Stage B node-H2 fixture
 
@@ -30,8 +30,8 @@ Build ARM and DPA together. Configure the controller with `--node-pools-file`
 and explicit rows such as `jet2,jet1,1,1` (source, destination, workers, pool
 revision). Every configured unordered node pair must occur exactly once,
 including peers without Pods. These records are included in the signed topology.
-Direction/worker changes require a newer pool revision. This baseline rejects
-worker counts other than one; it does not silently take a minimum/remap workers.
+Direction/worker changes require a newer pool revision. Worker counts must
+match on both nodes; there is no minimum/remap of workers.
 
 Run both DPUs with `DPUMESH_PEER_POOL=node-h2`, `DMESH_NUM_WORKERS=1`, and
 `DPUMESH_NODE_POOL_FIXTURE=1`. The latter enables **development fixture policy**
@@ -93,6 +93,70 @@ Initial coverage is one worker and HTTP/2; no large-layout performance claim
 follows from this test. Stop all experiment helpers and restore controller
 selection after testing.
 
+## Stage D worker and peer expansion
+
+Node-H2 accepts 1..16 workers. For 16, use `DMESH_NUM_WORKERS=16`, 16 distinct
+CPUs in `PROXY_CPUS`, `DPUMESH_PEER_POOL=node-h2`, and
+`DPUMESH_NODE_POOL_FIXTURE=0`. Each `(Wi, peer node)` has exactly one QP/H2;
+all lanes share one pinned control session and one bilateral IPsec association
+per node pair. Readiness requires every required peer's every worker lane.
+
+Use controller `--node-pools-file` rows such as `jet2,jet1,16,1` and
+`--call-graph-file` rows such as
+`dpumesh-native-peer/native-peer-client,dpumesh-native-peer/native-peer-server`.
+The graph is an operator-declared complete graph of Service selector groups.
+All placed matching Pods, including unready and rolling replicas, participate
+in the node-direction check. Unsupported selectorless groups, mixed worker
+counts, and opposite-direction candidates reject publication of the whole
+new generation. No Services/Pods yet means empty placement sets and still
+allows request-independent prewarm. A Service DAG does not by itself ensure
+valid node-pair directions. Multi-worker node mode requires the graph input.
+
+Admission is bounded at 128 live RPCs per worker, 64 per peer, and 16 per
+source/destination Pod. Permits survive body/IO retirement. The 32-backend
+worker cache and 2MiB body limit remain in force. These quotas isolate
+admission; they do not claim measured bandwidth fairness.
+
+`make test` runs 3-node signed-authority/pinned-TLS fixtures at W=1/4/16,
+including delayed peer bootstrap, worker mismatch, affinity and Pod-independent
+QP resource counts. Their NIC and crypto completions are fake; distinguish
+them from hardware evidence. On hardware, count one `PINNED_CONTROL_READY`
+per peer and one `RDMA_BOOTSTRAP_READY`/`native node-H2 READY` per worker/peer,
+then verify those counts remain unchanged across Pod-pair growth.
+
+The 2026-11-20 hardware run used two DPUs, W=16 and two caller x two destination
+Pods. Four native Host/VIP probes completed
+35,753 RPCs without errors or reconnects. Every Pod exercised all 16 workers;
+each destination Host recorded 16 Accepts/first Reads, while each DPU retained
+16 QPs/H2 connections and one control session. See the local artifact
+[`report.txt`](../../bench-results/native-node-pool-d-20261120/report.txt).
+The cross-pair client processes started together, but connection setup skew
+made their one-second measurement windows disjoint. These receipts establish
+shared worker/H2 reuse, not simultaneous in-flight multiplexing of distinct
+Pod RPCs. That requires a synchronized test with stream lifetime evidence.
+
+A separate W=1 hardware probe on 2026-11-20 supplies that evidence. Both DPUs
+used `DMESH_NUM_WORKERS=1` and `PROXY_CPUS=4`, with two caller Pods and two
+destination Pods. A destination Host held RPC A after receiving its request;
+RPC B completed before A was released. Reversing the waiting/responding roles
+also passed. The same worker 0 / lane slot 0 / instance 2 recorded
+`open 1, open 3, response 3, response 1`, then
+`open 5, open 7, response 7, response 5`. All four unique 64-byte echoes and
+destination response identities matched, with zero errors/reconnects.
+QP/H2/control counts remained one per DPU; each destination recorded one
+Host Accept/first Read and two RPC reads. See the
+[probe instructions](../../integrations/grpc/go/cmd/channel-bench/README.md#deterministic-mux-overlap-probe)
+and local [MUX report](../../bench-results/native-node-pool-mux-20261120/report.txt).
+This proves concurrent in-flight RPC multiplexing and response demultiplexing;
+it does not measure bulk DATA interleaving, bandwidth fairness or sustained load.
+After starting the DPUs, wait for both Hosts' device-plugin channel health to
+recover before creating application Pods: feed retry backoff can outlast DPU
+prewarm, otherwise kubelet may reject admission with `no healthy devices`.
+
+Host observation requires the current `channel-bench` binary and Host-only
+`DPUMESH_NODE_POOL_FIXTURE=1`; keep the DPU fixture disabled. Multi-peer physical
+RSS/fairness and sustained fault/rekey measurements remain separate work.
+
 ## Build and run
 
 Build on a DOCA 3.5 ARM DPU with `bash bench/peer-e2e/build-dpu.sh`. The script
@@ -145,12 +209,12 @@ It allows only one Pod-pair lane per peer node per worker, counting inbound,
 outbound, retiring and quarantined slots. A second Pod pair to the same peer
 is rejected until the old slot is fully retired; it is not multiplexed onto
 the existing QP. Multiple streams of an admitted Pod pair still reuse that
-pair's channel. The opt-in Stage B node-H2 fixture above implements shared
-node lanes and node-scoped IPsec for the one-worker baseline; its production
-request adapter remains stage C in `design/RDMA_NODE_POOL.md`.
+pair's channel. The opt-in node-H2 mode above shares node lanes across Pod
+pairs and uses node-scoped IPsec; its Host/VIP/request adapter is described
+in `design/RDMA_NODE_POOL.md`.
 
 The script enables `DMESH_PEER_REGISTRATION=1` and `DMESH_SHARDED=1`. It keeps
-shared tracing and uses `warn,linkerd=info,hickory=error` unless explicitly
+worker-private tracing by default and uses `warn,linkerd=info,hickory=error` unless explicitly
 overridden. Host partial-tail batching is the native 500us default.
 Do not start a second crypto owner on a NIC already owned by one.
 

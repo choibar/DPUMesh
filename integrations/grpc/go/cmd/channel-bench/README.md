@@ -60,3 +60,38 @@ server, observes native connection close errors, and releases its channel.
 
 Measured single-ARM-core results for both reverse modes and 1–4 connections:
 [2026-09-25 benchmark report](../../../../../bench-results/2026-09-25_grpc-go-64b-1core.md).
+
+## Deterministic MUX overlap probe
+
+`mux-server` and `mux-client` exercise one verified unary RPC per client, without
+preflight or a measurement window. A server checks the requested destination
+identity (`x-mux-server`) and echoes the client's unique 64-byte padded tag;
+the client verifies both the full payload and the server's response identity.
+With native service/dial environment configured, use two caller Pods and two
+server Pods, and one ARM worker on each DPU:
+
+```sh
+# Destination A: hold the response after receiving the request.
+channel-bench -mode mux-server -mux-server dst-a -mux-release-file /tmp/release
+# Destination B: respond immediately.
+channel-bench -mode mux-server -mux-server dst-b
+
+# Caller A, dialing destination A's VIP; leave /tmp/release absent at server A.
+channel-bench -mode mux-client -mux-server dst-a -mux-tag caller-a-round-1 -rpc-timeout 25s
+# After server A logs MUX_GATE_WAIT, caller B dials destination B's VIP.
+channel-bench -mode mux-client -mux-server dst-b -mux-tag caller-b-round-1 -rpc-timeout 25s
+# After B succeeds and A remains pending, run at server A:
+touch /tmp/release
+```
+
+Require B's successful reply before releasing A, then A's successful reply.
+Repeat with the waiting/responding roles reversed. The release file is local
+to the destination application; neither DPU nor its transport is paused.
+Enable `dmesh_doca::node_pool_http=debug` to record `node RPC stream opened`
+and `node RPC response headers`. Use the **source DPU** log for the D2D stream
+IDs: destination DPU exchange events use Host-backend stream IDs while retaining
+the incoming lane context, so those IDs must not be mixed with D2D IDs.
+Check the same worker/lane instance,
+distinct stream IDs and order `open A, open B, response B, response A`, along
+with each source/destination UID. Check that QP/H2/control counts stay at one.
+This is an overlap/correctness test, not a throughput or bandwidth fairness test.

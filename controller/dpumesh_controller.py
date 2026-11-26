@@ -273,6 +273,7 @@ def node_pool_records(path: Path | None, node_lines: list[str]) -> list[str]:
         return []
     names = {line[5:].split(",", 1)[0] for line in node_lines}
     seen: set[frozenset[str]] = set()
+    worker_counts: set[int] = set()
     result: list[str] = []
     for line in path.read_text(encoding="ascii").splitlines():
         if not line or line.startswith("#"):
@@ -289,10 +290,77 @@ def node_pool_records(path: Path | None, node_lines: list[str]) -> list[str]:
         if not revision.isascii() or not revision.isdecimal() or str(int(revision)) != revision or not 1 <= int(revision) < 2**64:
             raise ControllerError("invalid node-pool revision")
         seen.add(pair)
+        worker_counts.add(int(workers))
         result.append("node_pool=" + line)
     if len(seen) != len(names) * (len(names) - 1) // 2:
         raise ControllerError("node-pools file omits a required node pair")
+    if len(worker_counts) > 1:
+        raise ControllerError("node-pools file has inconsistent worker counts")
     return sorted(result)
+
+
+def validate_call_graph(path: Path | None, pool_lines: list[str],
+                        pods: list[dict[str, Any]], services: list[dict[str, Any]]) -> None:
+    """Check every possible replica placement, including unready/rolling Pods.
+
+    Each row names source-Service,destination-Service. Service selectors define
+    workload groups; runtime source registration need not be a Service endpoint.
+    This is an operator-declared complete call graph, not inferred from traffic.
+    """
+    if not pool_lines:
+        if path is not None:
+            raise ControllerError("call graph requires node-pools file")
+        return
+    if path is None:
+        if any(int(line.split(",")[2]) > 1 for line in pool_lines):
+            raise ControllerError("multi-worker node pools require --call-graph-file")
+        return  # Existing single-worker baseline configuration.
+    data = path.read_text(encoding="ascii")
+    if len(data) > SERVICE_TARGETS_MAX_BYTES:
+        raise ControllerError("call graph exceeds 1MiB")
+    edges: set[tuple[str, str]] = set()
+    for row in data.splitlines():
+        if not row or row.startswith("#"):
+            continue
+        edge = tuple(row.split(","))
+        if (len(edge) != 2 or edge in edges
+                or any(len(key.split("/")) != 2
+                       or not all(SERVICE_NAME_RE.fullmatch(part) for part in key.split("/"))
+                       for key in edge)):
+            raise ControllerError("call graph requires unique source-Service,destination-Service groups")
+        edges.add(edge)
+        if len(edges) > GEN_SERVICE_MAX:
+            raise ControllerError("call graph exceeds edge cap")
+    directions = {tuple(line.removeprefix("node_pool=").split(",")[:2]) for line in pool_lines}
+    nodes = {node for pair in directions for node in pair}
+    # An absent Service/Pod contributes no placements, so idle nodes still
+    # prewarm. When it appears the next complete snapshot is checked again.
+    groups: dict[str, set[str]] = {key: set() for edge in edges for key in edge}
+    for service in services:
+        meta, spec = service.get("metadata", {}), service.get("spec", {})
+        key = f'{meta.get("namespace", "")}/{meta.get("name", "")}'
+        if key not in groups:
+            continue
+        selector = spec.get("selector")
+        if not isinstance(selector, dict) or not selector:
+            raise ControllerError(f"call graph group {key} requires a Service selector")
+        for pod in pods:
+            pm, ps = pod.get("metadata", {}), pod.get("spec", {})
+            if pm.get("namespace") != meta.get("namespace"):
+                continue
+            labels = pm.get("labels") or {}
+            if not all(labels.get(k) == v for k, v in selector.items()):
+                continue
+            node = ps.get("nodeName")
+            if node:
+                if node not in nodes:
+                    raise ControllerError(f"call graph workload {key} is on unknown node {node}")
+                groups[key].add(node)
+    for source, destination in edges:
+        for a in groups[source]:
+            for b in groups[destination]:
+                if a != b and (a, b) not in directions:
+                    raise ControllerError(f"call graph direction violation: {source}->{destination}, {a}->{b}")
 
 
 def build_body(
@@ -554,6 +622,7 @@ class Controller:
             node_pool=bool(getattr(self.args, "node_pools_file", None)),
         )
         pool_lines = node_pool_records(getattr(self.args, "node_pools_file", None), node_lines)
+        validate_call_graph(getattr(self.args, "call_graph_file", None), pool_lines, pods, services)
         if pool_lines:
             # Included inside the existing Ed25519-signed topology prefix.
             body += "\n".join(pool_lines) + "\n"
@@ -803,6 +872,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--nodes-file", type=Path, required=True)
     parser.add_argument("--node-pools-file", type=Path,
                         help="signed node-H2 directions: source,destination,workers,revision per row")
+    parser.add_argument("--call-graph-file", type=Path,
+                        help="complete source-Service,destination-Service graph; required for multi-worker node pools")
     parser.add_argument("--output", type=Path, default=Path("/run/dpumesh/topology.v1"))
     parser.add_argument("--interval", type=float, default=GENERATION_INTERVAL)
     parser.add_argument(

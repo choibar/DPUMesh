@@ -4,7 +4,7 @@
 
 현재 `peer_node_new()`가 구성하는 데이터 경로는 **WRITE_WITH_IMM + DPA**다. 노드 간 제어 메시지는 **TCP 위의 TLS 1.3**, 데이터 패킷 보호는 **NIC inline IPsec**을 사용한다. `peer_carrier_tcp.c`가 존재한다고 해서 현재 운영 데이터 경로가 TCP로 전환되는 것은 아니다.
 
-기본값은 아래의 Pod-pair 경로다. `DPUMESH_PEER_POOL=node-h2`는 B단계의 **1-worker**
+기본값은 아래의 Pod-pair 경로다. `DPUMESH_PEER_POOL=node-h2`는 D단계의 **1..16-worker**
 node pool을 선택한다. [peer_node_pool.c](peer_node_pool.c)는 signed required peer/방향,
 단일 pinned control session, node IPsec association과 raw QP grant를 관리하고 Rust worker가
 요청 없이 H2를 prewarm한다. `DPUMESH_NODE_POOL_FIXTURE=1`은 별도의 시험용 RPC policy와

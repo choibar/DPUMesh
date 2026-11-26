@@ -27,7 +27,7 @@ LIB_SRCS := src/core/dmesh_core.c src/core/carrier.c src/core/service_resolve.c 
     src/facade/dmesh_api.c $(TRANSPORT_SRCS)
 PEER_AUTH_SRCS := $(addprefix $(TRANSPORT)/peer/,peer_authority.c peer_topology.c peer_identity.c local_control_session.c)
 PEER_LAYOUT_TESTS := peer_rdma_layout_test peer_rdma_layout_2_1_test peer_rdma_layout_8_8_test peer_rdma_layout_129_16_test
-HOST_TESTS := peer_node_pool_test peer_imm_bootstrap_test peer_dpa_runtime_test $(PEER_LAYOUT_TESTS) peer_write_completion_dpa_test peer_dmesh4_test peer_write_completion_test peer_connection_test peer_channel_retire_test peer_authority_test carrier_logic_test service_resolve_test native_writable_test native_polling_test native_signaled_test native_loss_test native_core_transport_test \
+HOST_TESTS := peer_node_pool_multi_test peer_node_pool_test peer_imm_bootstrap_test peer_dpa_runtime_test $(PEER_LAYOUT_TESTS) peer_write_completion_dpa_test peer_dmesh4_test peer_write_completion_test peer_connection_test peer_channel_retire_test peer_authority_test carrier_logic_test service_resolve_test native_writable_test native_polling_test native_signaled_test native_loss_test native_core_transport_test \
     topology_test native_api_contract_test preload_api_contract_test session_protocol_test session_flow_test \
     channel_session_test comch_client_test session_server_test backend_dispatch_test dma_cleanup_test dpa_cleanup_test dpa_runtime_test \
     dispatch_request_test placement_instr_test rx_consumed_pos_test native_listen_test channel_flow_wake_test
@@ -57,6 +57,9 @@ $(LIBDIR)/libdpumesh_preload.so: src/facade/dmesh_preload.c $(LIBDIR)/libdpumesh
 test: test-native-headers $(addprefix $(TESTDIR)/,$(HOST_TESTS)) test-peer-config test-abi
 	@set -e; for test in $(HOST_TESTS); do $(TESTDIR)/$$test; done
 	$(TESTDIR)/peer_node_pool_test --quarantine
+	$(TESTDIR)/peer_node_pool_multi_test 1
+	$(TESTDIR)/peer_node_pool_multi_test 4
+	$(TESTDIR)/peer_node_pool_multi_test 16 --mismatch
 	CC="$(CC)" $(PYTHON) tests/dpa_poll_test.py
 	$(PYTHON) tests/peer_fence_stats_test.py
 	PYTHONPATH=. $(PYTHON) tests/native_registration_test.py
@@ -204,3 +207,6 @@ $(TESTDIR)/peer_authority_test: tests/peer_authority_test.c $(PEER_AUTH_SRCS) $(
 
 $(TESTDIR)/peer_channel_retire_test: tests/peer_channel_retire_test.c $(TRANSPORT)/peer/peer_channel.c $(TRANSPORT_HDRS) | $(TESTDIR)
 	$(CC) $(HOST_CFLAGS) -ffunction-sections -fdata-sections $(filter %.c,$^) -Wl,--gc-sections -o $@
+
+$(TESTDIR)/peer_node_pool_multi_test: tests/peer_node_pool_multi_test.c $(PEER_AUTH_SRCS) $(addprefix $(TRANSPORT)/peer/,peer_tls.c peer_control_protocol.c peer_control_session.c peer_association.c) $(TRANSPORT_HDRS) $(TRANSPORT)/peer/peer_node_pool.c $(TRANSPORT)/peer/peer_carrier_tcp.c | $(TESTDIR)
+	$(CC) $(HOST_CFLAGS) -Werror $< $(PEER_AUTH_SRCS) $(addprefix $(TRANSPORT)/peer/,peer_tls.c peer_control_protocol.c peer_control_session.c peer_association.c) -pthread -lssl -lcrypto -o $@
