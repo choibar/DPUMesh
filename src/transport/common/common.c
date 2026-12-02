@@ -382,6 +382,29 @@ doca_error_t open_doca_device_rep_with_pci(struct doca_dev *local,
 	return DOCA_ERROR_NOT_FOUND;
 }
 
+doca_error_t open_doca_device_rep_with_vhca(struct doca_dev *local,
+					    enum doca_devinfo_rep_filter filter,
+					    uint16_t vhca_id,
+					    struct doca_dev_rep **retval)
+{
+	struct doca_devinfo_rep **reps = NULL;
+	uint32_t count = 0;
+
+	*retval = NULL;
+	if (doca_devinfo_rep_create_list(local, filter, &reps, &count) != DOCA_SUCCESS)
+		return DOCA_ERROR_INVALID_VALUE;
+	for (uint32_t i = 0; i < count; i++) {
+		uint16_t vhca;
+		if (doca_devinfo_rep_get_vhca_id(reps[i], &vhca) == DOCA_SUCCESS && vhca == vhca_id) {
+			doca_error_t result = doca_dev_rep_open(reps[i], retval);
+			doca_devinfo_rep_destroy_list(reps);
+			return result;
+		}
+	}
+	doca_devinfo_rep_destroy_list(reps);
+	return DOCA_ERROR_NOT_FOUND;
+}
+
 doca_error_t create_core_objects(struct program_core_objects *state, uint32_t max_bufs)
 {
 	doca_error_t res;
