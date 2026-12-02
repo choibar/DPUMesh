@@ -136,8 +136,11 @@ func run(cfg config) error {
 	}
 	klog.Infof("%d host SFs, %d claims held from before", len(d.functions), len(d.claims))
 
-	if err := os.MkdirAll(cfg.cdiDir, 0o755); err != nil {
-		return err
+	// The helper listens in the kubelet's plugin directory but does not make it.
+	for _, dir := range []string{cfg.cdiDir, filepath.Join(kubeletplugin.KubeletPluginsDir, driverName)} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return err
+		}
 	}
 	helper, err := kubeletplugin.Start(ctx, d,
 		kubeletplugin.KubeClient(client), kubeletplugin.NodeName(cfg.nodeName),
