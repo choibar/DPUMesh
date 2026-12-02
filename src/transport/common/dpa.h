@@ -12,8 +12,9 @@
 
 #define CC_DPA_MAX_MSG_NUM  512
 
-/* Number of DPA threads pre-created per DPU worker thread and handed out per
- * connection (each worker owns private slots in a process-wide shared DPA context) */
+/* Per-worker per-flow thread limit. Pre-created only with mux disabled;
+ * mux mode uses session threads and allocates legacy flow threads on demand.
+ * Each worker owns private slots in a process-wide shared DPA context. */
 #define DPA_THREAD_POOL_SIZE 64
 
 /* Measurement only (docs/2026-10-13_dpa-mux-probe.md): DMESH_DPA_PIN_EU_BASE=b
@@ -52,9 +53,9 @@ struct dmesh_doca_dpa_thread {
     struct dmesh_dma_engine *kept_dma;
 };
 
-/* Pool of pre-created DPA threads, all sharing one doca_dpa instance. Threads
- * are created before any host connection exists; each remote connection is
- * assigned one thread (owner[i] tracks which connection holds slot i). */
+/* Per-flow threads sharing one doca_dpa instance. Non-mux mode pre-creates
+ * them; mux mode starts empty and only legacy flows allocate slots here.
+ * owner[i] tracks which connection holds slot i. */
 struct dmesh_dpa_thread_pool {
     struct doca_dpa *dpa;                          /* borrowed shared context */
     struct dmesh_dpa_runtime *runtime;             /* worker lease */
@@ -152,8 +153,9 @@ init_dpa_objects(struct objects *objs);
 doca_error_t
 dmesh_dpa_thread_pool_init(struct objects *objs);
 
-/* Assign a free pool thread to a connection; returns NULL if the pool is
- * exhausted or not yet initialized. Recycled slots recreate SDK resources. */
+/* Assign a free pool thread to a connection, creating a slot on demand when
+ * only the shared DPA context was initialized. Returns NULL on exhaustion or
+ * failure. Recycled slots recreate SDK resources. */
 struct dmesh_doca_dpa_thread *
 dmesh_dpa_thread_pool_alloc(struct objects *objs, struct dmesh_conn *conn);
 
