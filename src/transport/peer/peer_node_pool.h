@@ -73,7 +73,8 @@ int peer_node_pool_rpc_source(struct peer_node_pool_worker *, unsigned, uint64_t
     const struct peer_flow_origin *, uint32_t original_ip, uint16_t original_port,
     uint32_t endpoint_ip, uint16_t endpoint_port, struct peer_node_rpc *);
 int peer_node_pool_rpc_destination(struct peer_node_pool_worker *, unsigned, uint64_t,
-    const char *source_uid, const char *destination_uid, uint16_t port, struct peer_node_rpc *);
+    const char *source_uid, const char *destination_uid, uint16_t port,
+    const char *service_uid, uint32_t vip, uint16_t vip_port, struct peer_node_rpc *);
 int peer_node_pool_rpc_active(const struct peer_node_rpc *);
 /* Zero means revoked/no authority. Check on every cached validation hit;
  * registration revocation does not require a topology generation change. */

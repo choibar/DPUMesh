@@ -74,7 +74,7 @@ struct peer_sec_hello {
     uint8_t boot[16];
     uint8_t nonce[16];
     uint16_t workers;
-    uint16_t node_h2_version; /* zero: pair mode; one: raw node-H2/UID headers */
+    uint16_t node_h2_version; /* zero: pair mode; PEER_NODE_H2_VERSION: node-H2/Service headers */
 };
 
 struct peer_sec_endpoint {

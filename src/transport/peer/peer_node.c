@@ -247,7 +247,7 @@ int peer_node_new(struct local_control_session *local_control, struct doca_dev *
     route_node = n;
     pthread_mutex_unlock(&route_lock);
     if (node_pool)
-        fprintf(stderr,"[peer node] backend=rdma-write-imm+dpa admission=node-pool codec=node-h2/1 workers=%u rdma_engines=%u qps_per_peer_worker=1 h2_per_lane=1 prewarm=required-peers\n",count,count);
+        fprintf(stderr,"[peer node] backend=rdma-write-imm+dpa admission=node-pool codec=node-h2/2 workers=%u rdma_engines=%u qps_per_peer_worker=1 h2_per_lane=1 prewarm=required-peers\n",count,count);
     else fprintf(stderr, "[peer node] backend=rdma-write-imm+dpa workers=%u rdma_engines=%u "
             "peer_budget=%u qps_per_peer=%u qps_per_worker=%u qp_budget=%u "
             "admission=pod-pair codec=dmesh4/1 header_bytes=4 "

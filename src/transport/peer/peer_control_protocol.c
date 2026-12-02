@@ -178,7 +178,7 @@ int peer_sec_hello_valid(const struct peer_sec_hello *h)
     return h && string_len(h->cluster, sizeof(h->cluster)) &&
            string_len(h->node, sizeof(h->node)) && h->workers && h->workers <= 16 &&
            peer_sec_nonzero(h->public_key, 32) && peer_sec_nonzero(h->boot, 16) &&
-           peer_sec_nonzero(h->nonce, 16) && h->node_h2_version <= 1;
+           peer_sec_nonzero(h->nonce, 16) && (h->node_h2_version == 0 || h->node_h2_version == PEER_NODE_H2_VERSION);
 }
 
 int peer_sec_hello_encode(const struct peer_sec_hello *h, void *buf, size_t cap, size_t *len)
@@ -228,7 +228,7 @@ int peer_sec_hello_decode(const void *buf, size_t len, struct peer_sec_hello *ou
         char mode[4];
         get(&c, mode, 4);
         h.node_h2_version = (uint16_t)take_number(&c, 2);
-        if (memcmp(mode, "NH2\0", 4) || h.node_h2_version != 1) c.bad = 1;
+        if (memcmp(mode, "NH2\0", 4) || h.node_h2_version != PEER_NODE_H2_VERSION) c.bad = 1;
     }
     memset(out, 0, sizeof(*out));
 
@@ -251,7 +251,7 @@ static int endpoint_valid(const struct peer_sec_endpoint *e)
 int peer_sec_binding_valid(const struct peer_sec_binding *b)
 {
     if (b && b->node_h2_version) {
-        if (b->node_h2_version != 1 || !b->workers || b->workers > 16 ||
+        if (b->node_h2_version != PEER_NODE_H2_VERSION || !b->workers || b->workers > 16 ||
             b->request_source > 1 || !b->pool_revision ||
             !string_len(b->cluster, sizeof(b->cluster)) ||
             !string_len(b->endpoint[0].node, sizeof(b->endpoint[0].node)) ||

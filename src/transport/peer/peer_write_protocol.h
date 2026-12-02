@@ -181,7 +181,7 @@ enum peer_write_format {
     PEER_WRITE_PAIR_FRAMES = 0,
     PEER_WRITE_NODE_H2 = 1,
 };
-#define PEER_NODE_H2_VERSION 1u
+#define PEER_NODE_H2_VERSION 2u
 static inline int peer_write_capacity_in_range(uint32_t capacity)
 {
     return capacity >= PEER_DATA_FRAME_BYTES && capacity <= PEER_WRITE_RING_MAX &&

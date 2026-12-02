@@ -38,7 +38,7 @@ struct peer_tls_conn {
     int node_h2;
 };
 
-static const unsigned char node_alpn[] = "\017dmesh-node-h2/1";
+static const unsigned char node_alpn[] = "\017dmesh-node-h2/2";
 static int select_node_alpn(SSL *ssl, const unsigned char **out, unsigned char *len,
                           const unsigned char *in, unsigned int in_len, void *arg)
 {

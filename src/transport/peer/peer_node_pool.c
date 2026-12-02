@@ -320,12 +320,18 @@ static const struct dmesh_gen_service *rpc_service(const struct peer_authority_v
     const char *uid,uint16_t port,uint32_t vip,uint16_t vip_port)
 {
     const struct dmesh_topology_tables *t=peer_authority_tables(v);
+    const struct dmesh_gen_service *found=NULL;
     for(size_t i=0;t && i<t->service_count;i++) {
         const struct dmesh_gen_service *s=&t->services[i];
         if(s->port==port && s->uid[0] && (!vip || (htonl(s->cluster_ip_be)==vip && s->port==vip_port)) &&
-            peer_authority_pod_in_service(v,uid,s->key)) return s;
+            peer_authority_pod_in_service(v,uid,s->key)) {
+            /* A direct endpoint with multiple Service memberships is ambiguous.
+             * Never infer the caller's Service by table order. */
+            if(found) return NULL;
+            found=s;
+        }
     }
-    return NULL;
+    return found;
 }
 static int rpc_pin(struct peer_node_pool_worker *w,const struct worker_lane *lane,
     const struct peer_authority_view *v,const struct dmesh_gen_pod *src,const struct dmesh_gen_pod *dst,
@@ -346,6 +352,7 @@ static int rpc_pin(struct peer_node_pool_worker *w,const struct worker_lane *lan
     out->outgoing=(uint8_t)outgoing;
     rpc_workload(&out->source,src); rpc_workload(&out->destination,dst);
     strcpy(out->service_key,service->key); strcpy(out->service_uid,service->uid);
+    out->vip=htonl(service->cluster_ip_be); out->vip_port=service->port;
     return 0;
 }
 int peer_node_pool_rpc_source(struct peer_node_pool_worker *w,unsigned slot,uint64_t instance,
@@ -373,22 +380,23 @@ int peer_node_pool_rpc_source(struct peer_node_pool_worker *w,unsigned slot,uint
         const struct dmesh_gen_service *s=rpc_service(v,dst->uid,endpoint_port,vip,original_port);
         if(original_ip && original_port && s) {
             rc=rpc_pin(w,lane,v,src,dst,s,endpoint_port,1,out);
-            if(!rc) { out->vip=vip; out->vip_port=original_port; }
         }
     }
     peer_authority_release(v); return rc;
 }
 int peer_node_pool_rpc_destination(struct peer_node_pool_worker *w,unsigned slot,uint64_t instance,
-    const char *source_uid,const char *destination_uid,uint16_t port,struct peer_node_rpc *out)
+    const char *source_uid,const char *destination_uid,uint16_t port,
+    const char *service_uid,uint32_t vip,uint16_t vip_port,struct peer_node_rpc *out)
 {
     if(!out) return EINVAL;
     memset(out,0,sizeof(*out));
     struct worker_lane *lane=io_lane(w,slot,instance);
-    if(!lane || !lane->attached || lane->info.client || !source_uid || !destination_uid || !port) return EACCES;
+    if(!lane || !lane->attached || lane->info.client || !source_uid || !destination_uid || !port ||
+        !service_uid || !*service_uid || !vip || !vip_port) return EACCES;
     struct peer_authority_view *v=peer_authority_acquire(w->authority);
     const struct dmesh_gen_pod *src=peer_authority_pod(v,source_uid),*dst=peer_authority_pod(v,destination_uid);
-    const struct dmesh_gen_service *s=rpc_service(v,destination_uid,port,0,0);
-    int rc=rpc_pin(w,lane,v,src,dst,s,port,0,out);
+    const struct dmesh_gen_service *s=rpc_service(v,destination_uid,port,vip,vip_port);
+    int rc=s && !strcmp(s->uid,service_uid) ? rpc_pin(w,lane,v,src,dst,s,port,0,out):EACCES;
     peer_authority_release(v); return rc;
 }
 uint64_t peer_node_pool_rpc_authority_generation(const struct peer_node_rpc *r)
@@ -410,7 +418,7 @@ uint64_t peer_node_pool_rpc_validate(const struct peer_node_rpc *r)
         active=rpc_workload_matches(&r->source,peer_authority_pod(v,r->source.uid)) &&
             rpc_workload_matches(&r->destination,peer_authority_pod(v,r->destination.uid)) &&
             s && !strcmp(s->uid,r->service_uid) && s->port==r->port &&
-            (!r->vip || (htonl(s->cluster_ip_be)==r->vip && s->port==r->vip_port)) &&
+            r->vip && htonl(s->cluster_ip_be)==r->vip && s->port==r->vip_port &&
             peer_authority_pod_in_service(v,r->destination.uid,r->service_key);
     }
     uint64_t generation=active && tables && peer_node_pool_rpc_authority_generation(r) ? tables->version:0;
@@ -466,7 +474,7 @@ int peer_node_pool_rpc_local(struct peer_node_pool_worker *w,const struct peer_f
             out->source_session=r.session_id;out->source_epoch=r.session_epoch;
             if(peer_authority_watch(w->authority,r.session_id,r.session_epoch,&out->source_active)) {
                 peer_node_pool_rpc_release(out);rc=EACCES;
-            } else {out->outgoing=3;out->vip=vip;out->vip_port=original_port;}
+            } else {out->outgoing=3;}
         }
     }
     peer_authority_release(v);return rc;
@@ -568,7 +576,7 @@ static struct control *open_control(struct peer_node_pool *p,void *connection,in
         .resolve=resolve,.resolve_ctx=c};
     strcpy(cfg.local.cluster,p->cfg.cluster); strcpy(cfg.local.node,p->cfg.node);
     memcpy(cfg.local.public_key,p->key,32); memcpy(cfg.local.boot,p->cfg.boot,16);
-    cfg.local.workers=p->cfg.workers; cfg.local.node_h2_version=1;
+    cfg.local.workers=p->cfg.workers; cfg.local.node_h2_version=PEER_NODE_H2_VERSION;
     if(peer) { strcpy(cfg.remote_node,peer->node); strcpy(c->remote,peer->node); memcpy(cfg.remote_key,peer->key,32); }
     if(peer_control_session_new(&cfg,p->tls,initiator,p->cfg.control,connection,p->now,&c->session)) return NULL;
     return c;
@@ -697,7 +705,7 @@ static int params(struct peer_node_pool *p,struct node_peer *peer)
 }
 static int open_association(struct peer_node_pool *p,struct node_peer *peer)
 {
-    struct peer_sec_binding b={.node_h2_version=1,.workers=p->cfg.workers,.pool_revision=peer->revision,
+    struct peer_sec_binding b={.node_h2_version=PEER_NODE_H2_VERSION,.workers=p->cfg.workers,.pool_revision=peer->revision,
         .request_source=peer->client?peer->local:1-peer->local,.epoch=1};
     strcpy(b.cluster,p->cfg.cluster);
     memcpy(b.session,peer_control_session_id(peer->control->session),16);
