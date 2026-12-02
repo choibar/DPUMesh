@@ -391,23 +391,33 @@ int peer_node_pool_rpc_destination(struct peer_node_pool_worker *w,unsigned slot
     int rc=rpc_pin(w,lane,v,src,dst,s,port,0,out);
     peer_authority_release(v); return rc;
 }
-int peer_node_pool_rpc_active(const struct peer_node_rpc *r)
+uint64_t peer_node_pool_rpc_authority_generation(const struct peer_node_rpc *r)
 {
     if(!r || !r->active || !atomic_load_explicit(r->active,memory_order_acquire)) return 0;
     if(r->source_active && !atomic_load_explicit(r->source_active,memory_order_acquire)) return 0;
-    struct peer_authority_view *v=peer_authority_acquire(r->authority);
-    if(r->outgoing==2) {
-        int active=rpc_workload_matches(&r->destination,peer_authority_pod(v,r->destination.uid));
-        peer_authority_release(v); return active;
-    }
-    const struct dmesh_gen_service *s=peer_authority_service(v,r->service_key);
-    int active=rpc_workload_matches(&r->source,peer_authority_pod(v,r->source.uid)) &&
-        rpc_workload_matches(&r->destination,peer_authority_pod(v,r->destination.uid)) &&
-        s && !strcmp(s->uid,r->service_uid) && s->port==r->port &&
-        (!r->vip || (htonl(s->cluster_ip_be)==r->vip && s->port==r->vip_port)) &&
-        peer_authority_pod_in_service(v,r->destination.uid,r->service_key);
-    peer_authority_release(v); return active;
+    return peer_authority_generation(r->authority);
 }
+uint64_t peer_node_pool_rpc_validate(const struct peer_node_rpc *r)
+{
+    if(!peer_node_pool_rpc_authority_generation(r)) return 0;
+    struct peer_authority_view *v=peer_authority_acquire(r->authority);
+    const struct dmesh_topology_tables *tables=peer_authority_tables(v);
+    int active;
+    if(r->outgoing==2) {
+        active=rpc_workload_matches(&r->destination,peer_authority_pod(v,r->destination.uid));
+    } else {
+        const struct dmesh_gen_service *s=peer_authority_service(v,r->service_key);
+        active=rpc_workload_matches(&r->source,peer_authority_pod(v,r->source.uid)) &&
+            rpc_workload_matches(&r->destination,peer_authority_pod(v,r->destination.uid)) &&
+            s && !strcmp(s->uid,r->service_uid) && s->port==r->port &&
+            (!r->vip || (htonl(s->cluster_ip_be)==r->vip && s->port==r->vip_port)) &&
+            peer_authority_pod_in_service(v,r->destination.uid,r->service_key);
+    }
+    uint64_t generation=active && tables && peer_node_pool_rpc_authority_generation(r) ? tables->version:0;
+    peer_authority_release(v); return generation;
+}
+int peer_node_pool_rpc_active(const struct peer_node_rpc *r)
+{ return peer_node_pool_rpc_validate(r)!=0; }
 int peer_node_pool_rpc_backend(const struct peer_node_rpc *r,struct peer_node_rpc *out)
 {
     if(!out) return EINVAL;

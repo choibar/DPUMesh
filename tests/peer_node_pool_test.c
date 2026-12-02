@@ -141,6 +141,7 @@ static void rpc_contract(struct peer_node_pool *p[2],struct peer_authority *auth
     assert(!peer_node_pool_rpc_destination(dst,info[0].slot,info[0].instance,rpc_src,rpc_dst,8080,&rx));
     assert(!peer_node_pool_rpc_backend(&rx,&backend) && !backend.source.uid[0]);
     assert(peer_node_pool_rpc_active(&tx) && peer_node_pool_rpc_active(&rx) && peer_node_pool_rpc_active(&backend));
+    assert(peer_node_pool_rpc_authority_generation(&tx)==2 && peer_node_pool_rpc_validate(&tx)==2);
     assert(!strcmp(rx.destination.name,"backend"));
     struct peer_node_rpc rejected;
     assert(peer_node_pool_rpc_source(src,info[1].slot,info[1].instance,&origin,vip,80,endpoint,8080,&rejected)==EACCES);
@@ -160,15 +161,39 @@ static void rpc_contract(struct peer_node_pool *p[2],struct peer_authority *auth
     peer_node_pool_rpc_release(&same_worker);
     assert(!peer_node_pool_rpc_local(dst,&local_origin,vip,8080,endpoint,8080,&local));
     assert(!peer_node_pool_rpc_backend(&local,&local_backend) && !local_backend.source_active);
+    uint64_t local_generation=peer_node_pool_rpc_validate(&local);
+    assert(local_generation && peer_node_pool_rpc_validate(&local_backend)==local_generation);
     peer_authority_retire_session(authority[0],102,1);
     assert(!peer_node_pool_rpc_active(&local) && peer_node_pool_rpc_active(&local_backend));
+    /* A cache hit must still observe registration revocation without any
+     * signed topology publication. The independent backend pin stays valid. */
+    assert(peer_authority_generation(authority[0])==local_generation);
+    assert(!peer_node_pool_rpc_authority_generation(&local));
+    assert(peer_node_pool_rpc_authority_generation(&local_backend)==local_generation);
     peer_node_pool_rpc_release(&local);peer_node_pool_rpc_release(&local_backend);
+    char doc[4096];memcpy(doc,base,n);doc[n]=0;doc[8]='3';
+    size_t bytes=n;sign_doc(doc,&bytes,signer);
+    for(unsigned s=0;s<2;s++) assert(peer_authority_adopt(authority[s],doc,bytes,keys)==DMESH_TOPOLOGY_ADOPTED);
+    assert(peer_node_pool_rpc_authority_generation(&tx)==3 && peer_node_pool_rpc_validate(&tx)==3);
+    assert(peer_node_pool_rpc_validate(&rx)==3 && peer_node_pool_rpc_validate(&backend)==3);
+    /* Endpoint removal changes authorization while both registrations remain
+     * active: an old successful generation must not authorize new body polls. */
+    memcpy(doc,base,n);doc[n]=0;doc[8]='4';
+    char endpoint_line[128];snprintf(endpoint_line,sizeof(endpoint_line),"endpoint=bench/server,%s\n",rpc_dst);
+    char *endpoint_start=strstr(doc,endpoint_line);assert(endpoint_start);
+    size_t endpoint_len=strlen(endpoint_line);
+    memmove(endpoint_start,endpoint_start+endpoint_len,strlen(endpoint_start+endpoint_len)+1);
+    bytes=n-endpoint_len;sign_doc(doc,&bytes,signer);
+    for(unsigned s=0;s<2;s++) assert(peer_authority_adopt(authority[s],doc,bytes,keys)==DMESH_TOPOLOGY_ADOPTED);
+    assert(peer_node_pool_rpc_authority_generation(&tx)==4 && peer_node_pool_rpc_authority_generation(&rx)==4);
+    assert(!peer_node_pool_rpc_validate(&tx) && !peer_node_pool_rpc_validate(&rx));
+    assert(peer_node_pool_rpc_validate(&backend)==4); /* backend IO is not per-caller policy */
     /* A new Pod reuses the IP. Old RPCs and delayed headers keep the old UID;
      * no old binding may adopt the new registration or endpoint. */
-    char doc[4096];memcpy(doc,base,n);doc[n]=0;doc[8]='3';
+    memcpy(doc,base,n);doc[n]=0;doc[8]='5';
     char *change=doc;
     while((change=strstr(change,rpc_dst))) {memcpy(change,rpc_new,36);change+=36;}
-    size_t bytes=n;sign_doc(doc,&bytes,signer);
+    bytes=n;sign_doc(doc,&bytes,signer);
     for(unsigned s=0;s<2;s++) assert(peer_authority_adopt(authority[s],doc,bytes,keys)==DMESH_TOPOLOGY_ADOPTED);
     (void)register_rpc(authority[0],0,rpc_new,"10.1.0.1",200,8);
     assert(!peer_node_pool_rpc_active(&tx) && !peer_node_pool_rpc_active(&rx) && !peer_node_pool_rpc_active(&backend));
@@ -185,7 +210,7 @@ static void rpc_contract(struct peer_node_pool *p[2],struct peer_authority *auth
         peer_authority_retire_all(authority[s]);unsigned cursor=0;struct peer_local_registration r;
         while(peer_authority_retiring(authority[s],&cursor,&r)) assert(!peer_authority_retired_done(authority[s],r.session_id,r.session_epoch));
     }
-    base[8]='4';memcpy(doc,base,n);bytes=n;sign_doc(doc,&bytes,signer);
+    base[8]='6';memcpy(doc,base,n);bytes=n;sign_doc(doc,&bytes,signer);
     for(unsigned s=0;s<2;s++) assert(peer_authority_adopt(authority[s],doc,bytes,keys)==DMESH_TOPOLOGY_ADOPTED);
     assert(fake[0].prepared==1 && fake[1].prepared==1);
 }
@@ -263,7 +288,7 @@ int main(int argc,char **argv)
     }
     /* Direction changes without a newer pool revision are rejected even when
      * the topology document's version increased and its signature is valid. */
-    char reverse[4096];memcpy(reverse,base,n);reverse[n]=0;reverse[8]='5';
+    char reverse[4096];memcpy(reverse,base,n);reverse[n]=0;reverse[8]='7';
     char *direction=strstr(reverse,"node_pool=node-b,node-a");assert(direction);
     memcpy(direction,"node_pool=node-a,node-b",strlen("node_pool=node-a,node-b"));
     signed_len=n;sign_doc(reverse,&signed_len,signer);

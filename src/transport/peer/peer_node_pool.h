@@ -75,6 +75,12 @@ int peer_node_pool_rpc_source(struct peer_node_pool_worker *, unsigned, uint64_t
 int peer_node_pool_rpc_destination(struct peer_node_pool_worker *, unsigned, uint64_t,
     const char *source_uid, const char *destination_uid, uint16_t port, struct peer_node_rpc *);
 int peer_node_pool_rpc_active(const struct peer_node_rpc *);
+/* Zero means revoked/no authority. Check on every cached validation hit;
+ * registration revocation does not require a topology generation change. */
+uint64_t peer_node_pool_rpc_authority_generation(const struct peer_node_rpc *);
+/* Full validation returns the generation of the snapshot actually checked,
+ * not a later publication. Zero means invalid. */
+uint64_t peer_node_pool_rpc_validate(const struct peer_node_rpc *);
 int peer_node_pool_rpc_local(struct peer_node_pool_worker *, const struct peer_flow_origin *,
     uint32_t original_ip, uint16_t original_port, uint32_t endpoint_ip, uint16_t endpoint_port,
     struct peer_node_rpc *);
