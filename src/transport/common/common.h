@@ -181,6 +181,16 @@ doca_error_t open_doca_device_rep_with_pci(struct doca_dev *local,
 					   struct doca_dev_rep **retval);
 
 /*
+ * Open the representor of one host function by its vhca id. A host VF's and
+ * SF's representor report their parent's PCI address, so only the vhca id,
+ * which the host side reads the same, names one function.
+ */
+doca_error_t open_doca_device_rep_with_vhca(struct doca_dev *local,
+					    enum doca_devinfo_rep_filter filter,
+					    uint16_t vhca_id,
+					    struct doca_dev_rep **retval);
+
+/*
  * Initialize a series of DOCA Core objects needed for the program's execution
  *
  * @state [in]: struct containing the set of initialized DOCA Core objects
