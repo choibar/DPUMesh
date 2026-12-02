@@ -4,6 +4,7 @@
 #include <errno.h>
 #include <limits.h>
 #include <openssl/crypto.h>
+#include <openssl/rand.h>
 #include <openssl/sha.h>
 #include <pthread.h>
 #include <stdatomic.h>
@@ -17,6 +18,14 @@ struct peer_authority_view {
     uint8_t digest[SHA256_DIGEST_LENGTH];
 };
 
+/* The last Pod that released one dedicated function. Kept until the topology
+ * binds the function to another Pod; one record per function. */
+struct function_release {
+    bool used;
+    uint16_t vhca;
+    char pod_uid[DMESH_POD_UID_MAX];
+};
+
 struct peer_authority {
     pthread_mutex_t lock;
     char cluster[DMESH_CLUSTER_ID_MAX], node[DMESH_K8S_NAME_MAX];
@@ -25,6 +34,11 @@ struct peer_authority {
     unsigned capacity;
     _Atomic unsigned *active;
     _Atomic uint64_t generation;
+    struct function_release *releases;
+    /* A function registration's peer incarnation: the DPU, not a host daemon,
+     * issues it, with a generation that is never reused. */
+    uint8_t function_daemon[DMESH_DAEMON_INCARNATION_SIZE];
+    uint64_t function_generation;
 };
 
 int peer_authority_new(const char *cluster, const char *node, unsigned capacity,
@@ -40,9 +54,12 @@ int peer_authority_new(const char *cluster, const char *node, unsigned capacity,
 
     a->registrations = calloc(capacity, sizeof(*a->registrations));
     a->active = calloc(capacity, sizeof(*a->active));
-    if (!a->registrations || !a->active) {
+    a->releases = calloc(DMESH_FUNCTION_RELEASE_MAX, sizeof(*a->releases));
+    if (!a->registrations || !a->active || !a->releases ||
+        RAND_bytes(a->function_daemon, sizeof(a->function_daemon)) != 1) {
         free(a->registrations);
         free(a->active);
+        free(a->releases);
         free(a);
         return ENOMEM;
     }
@@ -54,6 +71,7 @@ int peer_authority_new(const char *cluster, const char *node, unsigned capacity,
     if (error) {
         free(a->registrations);
         free(a->active);
+        free(a->releases);
         free(a);
         return error;
     }
@@ -190,6 +208,21 @@ int peer_authority_node_by_key(const struct peer_authority_view *v, const uint8_
     return 1;
 }
 
+static const struct dmesh_gen_function *function_binding(const struct peer_authority *a,
+                                                         const struct peer_authority_view *view,
+                                                         uint16_t vhca)
+{
+    return view ? dmesh_topology_function(view->tables, a->node, vhca) : NULL;
+}
+
+static struct function_release *function_released(struct peer_authority *a, uint16_t vhca)
+{
+    for (unsigned i = 0; i < DMESH_FUNCTION_RELEASE_MAX; ++i)
+        if (a->releases[i].used && a->releases[i].vhca == vhca)
+            return &a->releases[i];
+    return NULL;
+}
+
 static int registration_authorized(const struct peer_authority *a,
                                    const struct peer_authority_view *view,
                                    const struct peer_local_registration *r)
@@ -199,6 +232,14 @@ static int registration_authorized(const struct peer_authority *a,
         strcmp(pod->namespace_name, r->identity.namespace_name) ||
         strcmp(pod->service_account, r->identity.service_account) || pod->ip_be != r->pod_ip)
         return 0;
+
+    /* A function moved to another Pod, or no longer allocated, ends the
+     * identity of every session that arrived on it. */
+    if (r->dedicated_function) {
+        const struct dmesh_gen_function *fn = function_binding(a, view, r->function_vhca);
+        if (!fn || strcmp(fn->pod_uid, r->identity.pod_uid))
+            return 0;
+    }
 
     /* Readiness removes a Service endpoint; it does not invalidate the Pod's
      * identity. Service membership is checked separately when opening a pair. */
@@ -250,6 +291,15 @@ enum dmesh_topology_result peer_authority_adopt(struct peer_authority *a,
             r->state = PEER_REGISTRATION_RETIRING;
             atomic_store_explicit(&a->active[i], 0, memory_order_release);
         }
+    }
+    /* A release record has done its work once the function is bound to
+     * another Pod: the released Pod can no longer be named through it. */
+    for (unsigned i = 0; i < DMESH_FUNCTION_RELEASE_MAX; ++i) {
+        struct function_release *release = &a->releases[i];
+        const struct dmesh_gen_function *fn =
+            release->used ? function_binding(a, next, release->vhca) : NULL;
+        if (fn && strcmp(fn->pod_uid, release->pod_uid))
+            memset(release, 0, sizeof(*release));
     }
     atomic_store_explicit(&a->generation, next->tables->version, memory_order_release);
     pthread_mutex_unlock(&a->lock);
@@ -328,6 +378,143 @@ int peer_authority_register(struct peer_authority *a, uint64_t id, uint64_t epoc
 done:
     pthread_mutex_unlock(&a->lock);
     return result;
+}
+
+int peer_authority_register_function(struct peer_authority *a, uint64_t id, uint64_t epoch,
+                                     uint16_t vhca, const uint8_t nonce[32])
+{
+    static const uint8_t zero[32];
+    if (!a || !id || !epoch || !nonce || !memcmp(nonce, zero, 32))
+        return EINVAL;
+
+    pthread_mutex_lock(&a->lock);
+    int result = EAGAIN;
+    const struct dmesh_gen_function *fn = function_binding(a, a->current, vhca);
+    const struct function_release *release = function_released(a, vhca);
+    /* No binding yet, or still the Pod that released the function: the
+     * function's next Pod waits for the topology that binds it. */
+    if (!fn || (release && !strcmp(release->pod_uid, fn->pod_uid)))
+        goto done;
+    /* The Pod's placement (namespace, account, address) arrives once the
+     * Pod has an address, shortly after its function is bound. */
+    const struct dmesh_gen_pod *pod = peer_authority_pod(a->current, fn->pod_uid);
+    if (!pod)
+        goto done;
+    result = EACCES;
+    if (strcmp(pod->node_name, a->node))
+        goto done;
+
+    struct peer_local_registration candidate = {
+        .session_id = id, .session_epoch = epoch, .state = PEER_REGISTRATION_ACTIVE,
+        .dedicated_function = true, .function_vhca = vhca, .pod_ip = pod->ip_be,
+    };
+    struct dmesh_identity_claims *claims = &candidate.identity;
+    int written = snprintf(claims->workload, sizeof(claims->workload),
+                           "{\"ns\":\"%s\",\"pod\":\"%s\"}", pod->namespace_name, fn->pod_name);
+    struct in_addr ip = {.s_addr = htonl(pod->ip_be)};   /* tables hold host order */
+    if (written < 0 || written >= (int)sizeof(claims->workload) ||
+        !inet_ntop(AF_INET, &ip, claims->pod_ip, sizeof(claims->pod_ip)))
+        goto done;
+    snprintf(claims->pod_uid, sizeof(claims->pod_uid), "%s", fn->pod_uid);
+    snprintf(claims->namespace_name, sizeof(claims->namespace_name), "%s", pod->namespace_name);
+    snprintf(claims->service_account, sizeof(claims->service_account), "%s", pod->service_account);
+    snprintf(claims->service_name, sizeof(claims->service_name), "%s", fn->service_name);
+    memcpy(claims->daemon_incarnation, a->function_daemon, sizeof(claims->daemon_incarnation));
+    claims->channel_slot = vhca;
+    memcpy(candidate.peer.daemon, a->function_daemon, sizeof(candidate.peer.daemon));
+    memcpy(candidate.peer.nonce, nonce, sizeof(candidate.peer.nonce));
+    candidate.peer.slot = vhca;
+    if (!registration_authorized(a, a->current, &candidate))
+        goto done;
+
+    struct peer_local_registration *empty = NULL;
+    result = ENOSPC;
+    for (unsigned i = 0; i < a->capacity; ++i) {
+        struct peer_local_registration *r = &a->registrations[i];
+        if (r->state == PEER_REGISTRATION_EMPTY) {
+            if (!empty)
+                empty = r;
+            continue;
+        }
+        if (r->session_id == id && r->session_epoch == epoch) {
+            result = r->state == PEER_REGISTRATION_ACTIVE && r->dedicated_function &&
+                r->function_vhca == vhca && !strcmp(r->identity.pod_uid, claims->pod_uid) ? 0 : ESTALE;
+            goto done;
+        }
+        if (!strcmp(r->identity.pod_uid, claims->pod_uid) ||
+            (r->dedicated_function && r->function_vhca == vhca) || !memcmp(r->peer.nonce, nonce, 32)) {
+            /* A restarted container reconnects while its earlier session
+             * still retires: it waits for that, a second live one is refused. */
+            result = r->state == PEER_REGISTRATION_RETIRING ? EAGAIN : EBUSY;
+            goto done;
+        }
+    }
+    if (empty) {
+        candidate.peer.generation = claims->channel_generation = ++a->function_generation;
+        *empty = candidate;
+        atomic_store_explicit(&a->active[empty - a->registrations], 1, memory_order_release);
+        result = 0;
+    }
+done:
+    pthread_mutex_unlock(&a->lock);
+    return result;
+}
+
+int peer_authority_release_function(struct peer_authority *a, uint16_t vhca, const char *pod_uid)
+{
+    if (!a)
+        return 0;
+
+    pthread_mutex_lock(&a->lock);
+    const struct dmesh_gen_function *fn = function_binding(a, a->current, vhca);
+    const char *uid = pod_uid && *pod_uid ? pod_uid : fn ? fn->pod_uid : NULL;
+    int recorded = 1;
+    if (uid) {
+        struct function_release *release = function_released(a, vhca);
+        for (unsigned i = 0; !release && i < DMESH_FUNCTION_RELEASE_MAX; ++i)
+            if (!a->releases[i].used)
+                release = &a->releases[i];
+        if (release) {
+            release->used = true;
+            release->vhca = vhca;
+            snprintf(release->pod_uid, sizeof(release->pod_uid), "%s", uid);
+        } else {
+            recorded = 0;   /* full: the function is never reported released */
+        }
+    }
+    int remaining = 0;
+    for (unsigned i = 0; i < a->capacity; ++i) {
+        struct peer_local_registration *r = &a->registrations[i];
+        if (r->state == PEER_REGISTRATION_EMPTY || !r->dedicated_function || r->function_vhca != vhca)
+            continue;
+        if (r->state == PEER_REGISTRATION_ACTIVE) {
+            r->state = PEER_REGISTRATION_RETIRING;
+            atomic_store_explicit(&a->active[i], 0, memory_order_release);
+        }
+        remaining = 1;
+    }
+    pthread_mutex_unlock(&a->lock);
+    return recorded && !remaining;
+}
+
+int peer_authority_function_ready(struct peer_authority *a, uint16_t vhca, const char *pod_uid)
+{
+    if (!a || !pod_uid || !*pod_uid)
+        return 0;
+
+    pthread_mutex_lock(&a->lock);
+    const struct dmesh_gen_function *fn = function_binding(a, a->current, vhca);
+    const struct function_release *release = function_released(a, vhca);
+    int ready = fn && !strcmp(fn->pod_uid, pod_uid) &&
+        !(release && !strcmp(release->pod_uid, pod_uid));
+    for (unsigned i = 0; ready && i < a->capacity; ++i) {
+        const struct peer_local_registration *r = &a->registrations[i];
+        if (r->state != PEER_REGISTRATION_EMPTY && r->dedicated_function &&
+            r->function_vhca == vhca && strcmp(r->identity.pod_uid, pod_uid))
+            ready = 0;
+    }
+    pthread_mutex_unlock(&a->lock);
+    return ready;
 }
 
 int peer_authority_session(struct peer_authority *a, uint64_t id, uint64_t epoch,
@@ -456,6 +643,36 @@ void peer_authority_retire_all(struct peer_authority *a)
     pthread_mutex_unlock(&a->lock);
 }
 
+void peer_authority_retire_sealed(struct peer_authority *a)
+{
+    if (!a)
+        return;
+
+    pthread_mutex_lock(&a->lock);
+    for (unsigned i = 0; i < a->capacity; ++i)
+        if (a->registrations[i].state == PEER_REGISTRATION_ACTIVE &&
+            !a->registrations[i].dedicated_function)
+        {
+            a->registrations[i].state = PEER_REGISTRATION_RETIRING;
+            atomic_store_explicit(&a->active[i], 0, memory_order_release);
+        }
+    pthread_mutex_unlock(&a->lock);
+}
+
+int peer_authority_sealed_retiring(struct peer_authority *a)
+{
+    if (!a)
+        return 0;
+
+    int retiring = 0;
+    pthread_mutex_lock(&a->lock);
+    for (unsigned i = 0; i < a->capacity && !retiring; ++i)
+        retiring = a->registrations[i].state == PEER_REGISTRATION_RETIRING &&
+            !a->registrations[i].dedicated_function;
+    pthread_mutex_unlock(&a->lock);
+    return retiring;
+}
+
 int peer_authority_nonce_present(struct peer_authority *a, const uint8_t nonce[32])
 {
     if (!a || !nonce)
@@ -535,6 +752,7 @@ int peer_authority_free(struct peer_authority *a)
     pthread_mutex_destroy(&a->lock);
     free(a->registrations);
     free(a->active);
+    free(a->releases);
     free(a);
     return 0;
 }

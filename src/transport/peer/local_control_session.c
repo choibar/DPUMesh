@@ -199,11 +199,37 @@ static uint64_t now_ms(void)
     return (uint64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
 }
 
+/* connection_id of a FUNCTION_* request: vhca (LE u16), Pod UID bytes, zeros. */
+static int function_request(const struct dmesh_local_request *request, uint16_t *vhca,
+                            char uid[DMESH_POD_UID_MAX])
+{
+    const uint8_t *id = request->connection_id;
+    if (!zeros(id + 18, sizeof(request->connection_id) - 18) || zeros(id + 2, 16))
+        return 0;
+    *vhca = (uint16_t)decode(id, 2);
+    snprintf(uid, DMESH_POD_UID_MAX,
+             "%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x",
+             id[2], id[3], id[4], id[5], id[6], id[7], id[8], id[9], id[10], id[11],
+             id[12], id[13], id[14], id[15], id[16], id[17]);
+    return 1;
+}
+
 static unsigned local_request(void *ctx, const struct dmesh_local_request *request)
 {
     struct local_control_session *c = ctx;
     if (request->operation == DMESH_LOCAL_PING)
         return DMESH_LOCAL_OK;
+    if (request->operation == DMESH_LOCAL_FUNCTION_RELEASE ||
+        request->operation == DMESH_LOCAL_FUNCTION_READY) {
+        uint16_t vhca;
+        char uid[DMESH_POD_UID_MAX];
+        if (!function_request(request, &vhca, uid))
+            return DMESH_LOCAL_INVALID;
+        int done = request->operation == DMESH_LOCAL_FUNCTION_RELEASE ?
+            peer_authority_release_function(c->authority, vhca, uid) :
+            peer_authority_function_ready(c->authority, vhca, uid);
+        return done ? DMESH_LOCAL_OK : DMESH_LOCAL_PENDING;
+    }
     if (request->operation != DMESH_LOCAL_UNREGISTER && request->operation != DMESH_LOCAL_STATUS)
         return DMESH_LOCAL_INVALID;
 
@@ -218,7 +244,9 @@ static unsigned local_request(void *ctx, const struct dmesh_local_request *reque
 static void local_retired(void *ctx)
 {
     struct local_control_session *c = ctx;
-    peer_authority_retire_all(c->authority);
+    /* Seals verify only under the lost session; a function's binding does not
+     * depend on it, and the DRA driver may reconnect at any time. */
+    peer_authority_retire_sealed(c->authority);
 }
 
 static int available(void *ctx)
@@ -227,9 +255,7 @@ static int available(void *ctx)
     struct peer_authority_view *view = peer_authority_acquire(c->authority);
     int ready = view != NULL;
     peer_authority_release(view);
-    unsigned cursor = 0;
-    struct peer_local_registration r;
-    if (peer_authority_retiring(c->authority, &cursor, &r))
+    if (peer_authority_sealed_retiring(c->authority))
         ready = 0;
     return ready;
 }

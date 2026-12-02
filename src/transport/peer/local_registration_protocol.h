@@ -29,10 +29,19 @@
 
 /* Fixed, bounded control frames for the paired host: liveness and
  * registration teardown. Identities do not travel here; they arrive on Comch
- * as assertions sealed under the authenticated paired-host session id. */
+ * as assertions sealed under the authenticated paired-host session id, or
+ * from the signed topology for a dedicated host function.
+ *
+ * FUNCTION_RELEASE and FUNCTION_READY are the node DRA driver's: connection_id
+ * carries the function's vhca id (little-endian u16) at [0..1] and the Pod
+ * UID's 16 bytes at [2..17]; the rest is zero. RELEASE ends the Pod's use of
+ * the function and answers OK once no session of it remains; READY answers OK
+ * once a session on the function registers as that Pod. Both answer PENDING
+ * until then and are repeated. */
 #define DMESH_LOCAL_MAGIC "DMESHLC2"
 /* Operation 2 is retired and never reassigned. */
-enum { DMESH_LOCAL_PING = 1, DMESH_LOCAL_UNREGISTER = 3, DMESH_LOCAL_STATUS = 4 };
+enum { DMESH_LOCAL_PING = 1, DMESH_LOCAL_UNREGISTER = 3, DMESH_LOCAL_STATUS = 4,
+       DMESH_LOCAL_FUNCTION_RELEASE = 5, DMESH_LOCAL_FUNCTION_READY = 6 };
 enum { DMESH_LOCAL_OK = 0, DMESH_LOCAL_INVALID, DMESH_LOCAL_STALE,
        DMESH_LOCAL_PENDING };
 struct dmesh_local_request {
