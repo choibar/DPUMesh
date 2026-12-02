@@ -16,7 +16,14 @@ The document grammar is design/CONTROL.md's, one record per line:
     service=<namespace>/<name>,<cluster-ipv4>:<port>[,<service-uid>]
     endpoint=<namespace>/<name>,<pod-uid>
     protected=<namespace>/<name>
+    function=<node>,<vhca>,<pod-uid>,<pod-name>,<service-name|->
     signature=<key-id>,<hex128>
+
+A function= record binds one host SF of a node to the one Pod whose DRA
+ResourceClaim the scheduler allocated it to. The node's DRA driver
+(function.dpumesh.io) publishes each SF as device sf-<vhca>; the DPU names the
+Pod of every session arriving on that SF's representor from this record, so
+no host-local daemon vouches for Pods.
 
 A record the consumer would refuse is dropped here with a log line rather
 than poisoning the whole generation. The generation bounds are enforced here
@@ -66,6 +73,12 @@ GEN_NODE_MAX = 1024
 GEN_POD_MAX = 65536
 GEN_SERVICE_MAX = 4096
 GEN_ENDPOINT_MAX = 65536
+GEN_FUNCTION_MAX = 65536
+# The DRA driver that hands out host SFs, and the device name it gives one.
+FUNCTION_DRIVER = "function.dpumesh.io"
+FUNCTION_DEVICE_RE = re.compile(r"sf-(0|[1-9][0-9]{0,4})")
+# A Pod naming which of its Services its sessions speak for.
+SERVICE_ANNOTATION = "dpumesh.io/service"
 TOPOLOGY_MAX_BYTES = 16 * 1024 * 1024
 # A node report is three short JSON fields.
 NODE_REPORT_MAX = 4096
@@ -263,6 +276,83 @@ class KubernetesAPI:
     def endpoint_slices(self) -> list[dict[str, Any]]:
         return self.items("/apis/discovery.k8s.io/v1/endpointslices")
 
+    def resource_claims(self) -> list[dict[str, Any]]:
+        return self.items("/apis/resource.k8s.io/v1/resourceclaims")
+
+
+def pod_service(pod: dict[str, Any], services: list[dict[str, Any]]) -> str:
+    """The Service a Pod's sessions speak for: the one its annotation names,
+    or else the only one selecting it; "-" when neither is certain. Selectors
+    rather than endpoints decide, so the name is known before the Pod is ready
+    and does not change when it becomes ready."""
+    metadata = pod.get("metadata", {})
+    namespace = metadata.get("namespace", "")
+    labels = metadata.get("labels") or {}
+    selecting = []
+    for service in services:
+        smeta = service.get("metadata", {})
+        selector = (service.get("spec", {}) or {}).get("selector") or {}
+        if smeta.get("namespace") != namespace or not selector:
+            continue
+        if all(labels.get(k) == v for k, v in selector.items()):
+            selecting.append(str(smeta.get("name", "")))
+    wanted = (metadata.get("annotations") or {}).get(SERVICE_ANNOTATION)
+    if wanted:
+        return wanted if wanted in selecting else "-"
+    return selecting[0] if len(selecting) == 1 else "-"
+
+
+def function_lines(pods: list[dict[str, Any]], services: list[dict[str, Any]],
+                   claims: list[dict[str, Any]], log=lambda message: None) -> list[str]:
+    """function= records from the scheduler's DRA allocations of host SFs."""
+    by_uid = {str(p.get("metadata", {}).get("uid", "")): p for p in pods}
+    bindings: dict[tuple[str, int], list[str]] = {}
+    for claim in claims:
+        status = claim.get("status") or {}
+        results = ((status.get("allocation") or {}).get("devices") or {}).get("results") or []
+        devices = [r for r in results if r.get("driver") == FUNCTION_DRIVER]
+        if not devices:
+            continue
+        name = f'{claim.get("metadata", {}).get("namespace")}/{claim.get("metadata", {}).get("name")}'
+        consumers = [c for c in status.get("reservedFor") or []
+                     if c.get("resource") == "pods" and not c.get("apiGroup")]
+        # One function is one Pod's identity: a claim shared by several Pods
+        # (or reserved by none yet) binds nothing.
+        if len(consumers) != 1:
+            if consumers:
+                log(f"claim {name} is shared by {len(consumers)} Pods; no function binding")
+            continue
+        pod = by_uid.get(str(consumers[0].get("uid", "")))
+        if pod is None:
+            continue
+        metadata, spec = pod.get("metadata", {}), pod.get("spec", {})
+        if (pod.get("status") or {}).get("phase") in ("Succeeded", "Failed"):
+            continue
+        uid, node, pod_name = str(metadata.get("uid", "")), str(spec.get("nodeName") or ""), \
+            str(metadata.get("name", ""))
+        if POD_UID_RE.fullmatch(uid) is None or DNS_RE.fullmatch(node) is None \
+                or DNS_RE.fullmatch(pod_name) is None:
+            continue
+        service = pod_service(pod, services)
+        for device in devices:
+            match = FUNCTION_DEVICE_RE.fullmatch(str(device.get("device", "")))
+            if match is None or int(match.group(1)) > 65535:
+                log(f"claim {name} holds unnamed function device {device.get('device')!r}")
+                continue
+            line = f"function={node},{int(match.group(1))},{uid},{pod_name},{service}"
+            bindings.setdefault((node, int(match.group(1))), []).append(line)
+    lines = []
+    for key, records in sorted(bindings.items()):
+        if len(records) != 1:
+            log(f"function {key[0]}/{key[1]} is allocated to {len(records)} Pods; none bound")
+            continue
+        lines.append(records[0])
+    if len(lines) > GEN_FUNCTION_MAX:
+        raise ControllerError(
+            f"{len(lines)} functions exceed GEN_FUNCTION_MAX={GEN_FUNCTION_MAX}; refused, not truncated"
+        )
+    return lines
+
 def node_pool_records(path: Path | None, node_lines: list[str]) -> list[str]:
     """Operator-declared directions; never infer H2 roles from node order/Pods.
 
@@ -372,6 +462,7 @@ def build_body(
     protected: list[str],
     log=lambda message: None,
     node_pool: bool = False,
+    claims: list[dict[str, Any]] | None = None,
 ) -> str:
     lines = [f"version={version}"]
     if len(node_lines) > GEN_NODE_MAX:
@@ -483,6 +574,8 @@ def build_body(
             log(f"protected Service {key} is not in this generation; dropped")
             continue
         lines.append(f"protected={key}")
+
+    lines.extend(function_lines(pods, services, claims or [], log))
 
     return "".join(line + "\n" for line in lines)
 
@@ -611,6 +704,7 @@ class Controller:
         pods = self.kubernetes.pods()
         services = self.kubernetes.services()
         slices = self.kubernetes.endpoint_slices()
+        claims = self.kubernetes.resource_claims() if self.args.functions else []
         body = build_body(
             version,
             node_lines,
@@ -620,6 +714,7 @@ class Controller:
             self.args.protected,
             log=lambda message: print(f"dpumesh-controller: {message}", file=sys.stderr, flush=True),
             node_pool=bool(getattr(self.args, "node_pools_file", None)),
+            claims=claims,
         )
         pool_lines = node_pool_records(getattr(self.args, "node_pools_file", None), node_lines)
         validate_call_graph(getattr(self.args, "call_graph_file", None), pool_lines, pods, services)
@@ -881,6 +976,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         metavar="NAMESPACE/NAME",
         help="Service carrying the strict interaction rules (repeatable)",
     )
+    parser.add_argument("--functions", action="store_true",
+                        help="bind DRA-allocated host SFs to their Pods (function= records)")
     parser.add_argument("--listen", default="0.0.0.0",
                         help="address node runtimes reach over mTLS")
     parser.add_argument("--listen-port", type=int, default=8080)

@@ -66,6 +66,7 @@ test: test-native-headers $(addprefix $(TESTDIR)/,$(HOST_TESTS)) test-peer-confi
 	$(TESTDIR)/peer_node_pool_multi_test 16 --mismatch
 	CC="$(CC)" $(PYTHON) tests/dpa_poll_test.py
 	$(PYTHON) tests/peer_fence_stats_test.py
+	$(PYTHON) tests/controller_function_test.py
 	PYTHONPATH=. $(PYTHON) tests/native_registration_test.py
 	PYTHONPATH=. $(PYTHON) tests/node_pool_controller_test.py
 	CC="$(CC)" $(PYTHON) tests/ec_rev_poll_test.py
