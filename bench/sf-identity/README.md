@@ -1,0 +1,56 @@
+# Pod identity by dedicated host SF
+
+Each Pod that uses DPUMesh gets one host SF of the DPU's PF through a
+Kubernetes DRA ResourceClaim. The DPU serves every host SF on its own Comch
+control endpoint (`DMESH_FUNCTIONS`) and names the Pod of a session by the SF
+the session arrives on: the cluster controller turns the scheduler's
+allocation into a signed `function=<node>,<vhca>,<pod-uid>,<pod-name>,<service>`
+record, and nothing the Pod sends names it. No host-side daemon vouches for a
+Pod.
+
+| Component | Where | Role |
+|---|---|---|
+| `controller/dpumesh_controller.py --functions` | cluster | `function=` records from ResourceClaims of `function.dpumesh.io`, signed with the topology |
+| `dpu/feed_fetcher.py` | DPU | fetches the signed feeds from the controller over node mTLS |
+| proxy, `DMESH_FUNCTIONS=host-sf` | DPU | one control endpoint per host SF; registers its sessions from the binding |
+| `node/dra` (`dpumesh-dra`) | node | publishes the SFs (`sf-<vhca>`); prepare waits for the DPU (`FUNCTION_READY`); unprepare releases (`FUNCTION_RELEASE`) and offers the SF again only after the DPU confirms; CDI gives the container the SF's uverbs node, `DPUMESH_DEV` and read-only runtime mounts |
+| `scripts/create_sf.sh -R` | DPU | the SF pool, without RoCE |
+
+An SF the DPU releases is never bound to its previous Pod again, so a reused SF
+never carries that Pod's identity, however late the topology that rebinds it
+arrives.
+
+## Run (jet2 + its DPU)
+
+1. DPU: `sudo scripts/create_sf.sh -p 1 -s <n> -o 100 -R` (host PF1 needs
+   `PF_TOTAL_SF`/`PF_SF_BAR_SIZE` in firmware). The pool is fixed before the
+   proxy and the driver start: both read it once.
+2. Host: `make lib examples`, build `channel-bench`
+   (`integrations/grpc/go`, output `build/bin/channel-bench`) and the driver
+   (`cd node/dra && go build -o ~/sf-identity-kit/dpumesh-dra .`),
+   `bench/sf-identity/setup-pki.sh`, `bench/sf-identity/build-image.sh`,
+   `kubectl apply -f bench/sf-identity/cluster.yaml`, then
+   `bench/sf-identity/run-host.sh` (controller + driver).
+3. Copy `~/sf-identity-kit` (without `controller-keys`, `feed-keys`, `pki/ca.key`,
+   `pki/controller.key`) to the DPU; build the transport, proxy and mocks; then
+   `sudo KIT=... bench/sf-identity/run-dpu.sh`.
+4. `pods.py server | kubectl apply -f -`, then
+   `pods.py client <server-ip>:50051 | kubectl apply -f -`.
+
+## Results, 2026-12-02 (jet2, DOCA 3.5, k8s 1.34.11)
+
+| Check | Result |
+|---|---|
+| Comch + DMA echo over a host SF (dma_bench, 8 KiB, 5 s) | 27,743 msg/s, 1.82 Gbps, 0 failed (PF: 27,564) |
+| Same over an SF with RoCE off | 27,778 msg/s, 0 failed |
+| Server and client Pods, no privilege, no host path, `CAP_IPC_LOCK` only | each got one SF (305, 306) by DRA; the DPU registered each session as its Pod (namespace, Pod, ServiceAccount, Pod IP, Service from the binding) |
+| gRPC (channel-bench, 8 concurrent, 5 s) | 16,575 RPCs, 0 errors (functional run; the proxy logged at debug) |
+| Pod deleted | the driver released the SF; it returned to the ResourceSlice only after the DPU confirmed; the next Pods got the SFs again |
+| Client container opens the server's SF | refused: only its own uverbs node exists (`DOCA_ERROR_NOT_FOUND`) |
+| Pod serves at another Pod's address | refused by the DPU (`permission denied`) |
+| Pod claims another Pod's IP (`DPUMESH_POD_IP`) | the DPU stamped its registered IP (10.244.0.24); the proxy saw that address |
+| Container as non-root (uid 1002) with `IPC_LOCK` added | fails: the process has no effective capability (CapEff 0) and the Comch client does not start (`DOCA_ERROR_INITIALIZATION`) |
+
+The native `hello_dpumesh` example (L4, no HTTP) was refused by the proxy
+(`dmesh DMA backend gone`): no backend flow to the server was open when it
+connected. The gRPC client (channel-bench) works.
