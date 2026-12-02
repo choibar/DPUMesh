@@ -9,6 +9,10 @@ registration. Nothing the Pod sets says who it is: the DPU names it by its SF.
 --restricted instead runs the Pod at the Pod Security "restricted" level
 (non-root, no capability at all): the node's container runtime then has to
 grant an unlimited memlock (containerd LimitMEMLOCK=infinity).
+--channel requests the host agent's channel (dpumesh.io/channel, the
+sealed-registration path of dpumeshd --native-channels) instead of an SF: the
+device plugin then hands the PF's uverbs node, the runtime mounts and the
+registration socket.
 
     pods.py server            # gRPC server (channel-bench) + Service
     pods.py client <ip:port>  # gRPC client: verified RPCs for a while, repeated
@@ -21,7 +25,7 @@ NAMESPACE = "sf-bench"
 LIBRARY_PATH = "/opt/dpumesh/lib:/opt/mellanox/doca/lib/x86_64-linux-gnu"
 
 
-def pod(name, node, image, command, env, user, labels, restricted=False):
+def pod(name, node, image, command, env, user, labels, restricted=False, channel=False):
     security = {"allowPrivilegeEscalation": False, "privileged": False,
                 "capabilities": {"drop": ["ALL"], "add": ["IPC_LOCK"]}}
     if restricted:
@@ -38,14 +42,16 @@ def pod(name, node, image, command, env, user, labels, restricted=False):
             "nodeSelector": {"kubernetes.io/hostname": node},
             "restartPolicy": "Never", "automountServiceAccountToken": False,
             "terminationGracePeriodSeconds": 5,
-            "resourceClaims": [{"name": "sf", "resourceClaimTemplateName": "sf"}],
+            **({} if channel else
+               {"resourceClaims": [{"name": "sf", "resourceClaimTemplateName": "sf"}]}),
             "containers": [{
                 "name": "app", "image": image, "imagePullPolicy": "Never",
                 "command": ["/bin/sh", "-c", command],
                 "env": [{"name": "DPUMESH_POD_IP", "valueFrom": {"fieldRef": {"fieldPath": "status.podIP"}}},
                         {"name": "LD_LIBRARY_PATH", "value": LIBRARY_PATH}] +
                        [{"name": k, "value": v} for k, v in env.items()],
-                "resources": {"claims": [{"name": "sf"}]},
+                "resources": ({"requests": {"dpumesh.io/channel": 1}, "limits": {"dpumesh.io/channel": 1}}
+                              if channel else {"claims": [{"name": "sf"}]}),
                 "securityContext": security,
             }],
         },
@@ -61,6 +67,8 @@ def main():
     p.add_argument("--image", default="dpumesh-sf-app:1")
     p.add_argument("--user", type=int, default=None, help="runAsUser (default: the image's)")
     p.add_argument("--app", choices=["grpc", "hello"], default="grpc")
+    p.add_argument("--channel", action="store_true",
+                   help="the host agent's channel resource instead of a DRA-allocated SF")
     p.add_argument("--restricted", action="store_true",
                    help="Pod Security restricted: non-root, no capability (needs the node's unlimited memlock)")
     a = p.parse_args()
@@ -79,7 +87,8 @@ def main():
                  else "exec /opt/dpumesh/bin/hello_dpumesh_server")
         items.append(pod(name, a.node, a.image,
                          f'export DPUMESH_SERVICE="$DPUMESH_POD_IP:{port}"; {serve}',
-                         {}, a.user, {"app": "sf-server"}, a.restricted))
+                         {"DPUMESH_SERVICE_NAME": "sf-server"} if a.channel else {},
+                         a.user, {"app": "sf-server"}, a.restricted, a.channel))
         items.append({"apiVersion": "v1", "kind": "Service",
                       "metadata": {"name": "sf-server", "namespace": NAMESPACE},
                       "spec": {"selector": {"app": "sf-server"},
@@ -96,7 +105,8 @@ def main():
         else:
             run = f'while true; do /opt/dpumesh/bin/hello_dpumesh {a.target} "hello from $HOSTNAME"; sleep 2; done'
             env = {}
-        items.append(pod(name, a.node, a.image, run, env, a.user, {"app": "sf-client"}, a.restricted))
+        items.append(pod(name, a.node, a.image, run, env, a.user, {"app": "sf-client"}, a.restricted,
+                         a.channel))
     print(json.dumps({"apiVersion": "v1", "kind": "List", "items": items}, indent=1))
 
 
