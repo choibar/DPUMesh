@@ -8,7 +8,7 @@ import argparse
 import json
 
 
-def objects(namespace, client_node, server_node, image, host_path, host_pci, cpus):
+def objects(namespace, client_node, server_node, image, host_path, host_pci, cpus, unprivileged=False):
     result = [{'apiVersion': 'v1', 'kind': 'Namespace', 'metadata': {'name': namespace}}]
     for role, node in [('client', client_node), ('server', server_node)]:
         name = 'native-peer-' + role
@@ -29,11 +29,15 @@ def objects(namespace, client_node, server_node, image, host_path, host_pci, cpu
                     {'name': 'DPUMESH_POD_IP', 'valueFrom': {'fieldRef': {'fieldPath': 'status.podIP'}}}],
                 'resources': {'requests': {'dpumesh.io/channel': 1},
                               'limits': {'dpumesh.io/channel': 1, 'memory': '4Gi'}},
-                'securityContext': {'privileged': True, 'runAsUser': 0},
-                'volumeMounts': [{'name': n, 'mountPath': p, 'readOnly': n != 'verbs'}
-                                for n, p in [('native','/opt/native'),('sdk','/opt/mellanox'),('verbs','/dev/infiniband')]]}],
-            'volumes': [{'name': n, 'hostPath': {'path': p, 'type': 'Directory'}}
-                        for n,p in [('native',host_path),('sdk','/opt/mellanox'),('verbs','/dev/infiniband')]]}})
+                **({'securityContext': {'privileged': False, 'allowPrivilegeEscalation': False,
+                                        'capabilities': {'drop': ['ALL'], 'add': ['IPC_LOCK']}}}
+                   if unprivileged else {
+                    'securityContext': {'privileged': True, 'runAsUser': 0},
+                    'volumeMounts': [{'name': n, 'mountPath': p, 'readOnly': n != 'verbs'}
+                                    for n, p in [('native','/opt/native'),('sdk','/opt/mellanox'),('verbs','/dev/infiniband')]]})}],
+            **({} if unprivileged else {
+                'volumes': [{'name': n, 'hostPath': {'path': p, 'type': 'Directory'}}
+                            for n,p in [('native',host_path),('sdk','/opt/mellanox'),('verbs','/dev/infiniband')]]})}})
         # Ready membership binds the calling Pod to its Service; this is also
         # required for the client even though it exposes no TCP application port.
         result.append({'apiVersion': 'v1', 'kind': 'Service',
@@ -51,8 +55,13 @@ def main():
     p.add_argument('--host-path', default='/opt/dpumesh-native-migration')
     p.add_argument('--host-pci', required=True)
     p.add_argument('--host-cpus', default='4-11')
+    # The channel allocation (dpumeshd --native-channels --pci-addr ...
+    # --library-mount <native dir>:/opt/native --library-mount /opt/mellanox)
+    # then supplies the uverbs node and runtime: no privilege, no host path.
+    p.add_argument('--unprivileged', action='store_true')
     a = p.parse_args()
-    print(json.dumps(objects(a.namespace,a.client_node,a.server_node,a.image,a.host_path,a.host_pci,a.host_cpus),indent=2))
+    print(json.dumps(objects(a.namespace,a.client_node,a.server_node,a.image,a.host_path,a.host_pci,a.host_cpus,
+                             a.unprivileged),indent=2))
 
 
 if __name__ == '__main__':

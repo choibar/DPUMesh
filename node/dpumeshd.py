@@ -149,6 +149,18 @@ def parse_cgroup_identity(document: str) -> tuple[str, str]:
     return pod_uid, container_id
 
 
+def comch_device_nodes(pci_addr: str) -> list[str]:
+    """The uverbs node of the Comch function a native channel opens, the one
+    device the device plugin hands each container."""
+    if not pci_addr:
+        return []
+    pci = pci_addr if pci_addr.count(":") == 2 else f"0000:{pci_addr}"
+    nodes = sorted(Path(f"/sys/bus/pci/devices/{pci}/infiniband_verbs").glob("uverbs*"))
+    if len(nodes) != 1:
+        raise RuntimeError_(f"no single uverbs device for {pci_addr}")
+    return [f"/dev/infiniband/{nodes[0].name}"]
+
+
 def kernel_evidence(connection: socket.socket,
                     proc_root: Path = Path("/proc")) -> ProcessEvidence:
     pid, _uid, _gid = PEERCRED.unpack(
@@ -541,12 +553,21 @@ class DevicePlugin(api_pb2_grpc.DevicePluginServicer):
                 slot = self.registry.by_id(ids[0])
                 if slot.health(self.registry.runtime_ready) != "Healthy":
                     raise RuntimeError_(f"channel {ids[0]} is unhealthy")
-                responses.append(api_pb2.ContainerAllocateResponse(envs={
-                    'DPUMESH_REGISTRATION_SOCKET': CONTAINER_SOCKET
-                } if getattr(self.registry, 'native_channels', False) else {}, mounts=[
-                    api_pb2.Mount(container_path=CONTAINER_SOCKET,
-                                  host_path=str(slot.path), read_only=True)
-                ]))
+                # The allocation itself gives the container what the native
+                # library needs: the Comch function's uverbs node and the
+                # runtime read-only, so the Pod needs no privilege or host path.
+                native = getattr(self.registry, 'native_channels', False)
+                envs = {'DPUMESH_REGISTRATION_SOCKET': CONTAINER_SOCKET} if native else {}
+                if native and getattr(self.registry, 'pci_addr', ''):
+                    envs['DPUMESH_PCI_ADDR'] = self.registry.pci_addr
+                mounts = [api_pb2.Mount(container_path=CONTAINER_SOCKET,
+                                        host_path=str(slot.path), read_only=True)]
+                mounts += [api_pb2.Mount(container_path=container, host_path=host, read_only=True)
+                           for host, container in getattr(self.registry, 'library_mounts', [])]
+                devices = [api_pb2.DeviceSpec(container_path=node, host_path=node, permissions="rw")
+                           for node in getattr(self.registry, 'device_nodes', [])]
+                responses.append(api_pb2.ContainerAllocateResponse(
+                    envs=envs, mounts=mounts, devices=devices))
         except RuntimeError_ as exc:
             context.abort(grpc.StatusCode.INVALID_ARGUMENT, str(exc))
         return api_pb2.AllocateResponse(container_responses=responses)
@@ -922,6 +943,11 @@ class Daemon:
         os.chmod(args.slot_dir, 0o755)
         self.registry = SlotRegistry(args.slots, args.slot_dir)
         self.registry.native_channels = args.native_channels
+        self.registry.pci_addr = args.pci_addr
+        self.registry.device_nodes = comch_device_nodes(args.pci_addr) if args.native_channels else []
+        self.registry.library_mounts = [
+            (m.partition(":")[0], m.partition(":")[2] or m.partition(":")[0])
+            for m in args.library_mount]
         self.cgroups = CgroupManager(
             args.cgroup_root, args.worker_cpu_max, args.worker_memory_high,
             args.worker_memory_max, args.worker_pids_max,
@@ -1164,6 +1190,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--kube-ca", type=Path, default=Path("/etc/dpumesh/kube/ca.crt"))
     parser.add_argument("--kube-cert", type=Path, default=Path("/etc/dpumesh/kube/client.crt"))
     parser.add_argument("--kube-key", type=Path, default=Path("/etc/dpumesh/kube/client.key"))
+    parser.add_argument("--library-mount", action="append", default=[],
+                        metavar="HOST[:CONTAINER]",
+                        help="read-only mount given with each channel (DOCA runtime, libdpumesh)")
     parser.add_argument("--podresources-socket", type=Path,
                         default=Path("/var/lib/kubelet/pod-resources/kubelet.sock"))
     args = parser.parse_args(argv)
