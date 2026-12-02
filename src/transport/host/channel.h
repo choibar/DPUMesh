@@ -49,6 +49,9 @@ struct channel_conn_config {
 
 /* Device: opens the Comch device */
 int channel_dev_open(const char *pci, struct channel_dev **out);
+/* The same for a device named by its IB device name: a host SF given to the
+ * Pod has no PCI address of its own (it reports its parent PF's). */
+int channel_dev_open_ibdev(const char *ibdev, struct channel_dev **out);
 void channel_dev_close(struct channel_dev *dev);
 /* One serialized control connection per device/channel. */
 int channel_session_open(struct channel_dev *dev, const char *server);

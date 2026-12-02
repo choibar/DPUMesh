@@ -36,7 +36,7 @@ EXAMPLES := hello_dpumesh hello_dpumesh_server tcp_echo tcp_client
 .PHONY: all lib test test-native-headers test-abi test-peer-config examples clean
 all: lib
 
-lib: $(LIBDIR)/libdpumesh.so.$(ABI_MAJOR) $(LIBDIR)/libdpumesh_preload.so
+lib: $(LIBDIR)/libdpumesh.so.$(ABI_MAJOR) $(LIBDIR)/libdpumesh_preload.so $(BINDIR)/dpumesh-functions
 
 $(LIBDIR) $(TESTDIR) $(BINDIR):
 	mkdir -p $@
@@ -50,6 +50,10 @@ $(LIBDIR)/libdpumesh.so.$(ABI_MAJOR): $(LIB_SRCS) include/dpumesh/*.h src/core/*
 	$(CC) $(HOST_CFLAGS) $(LIB_CFLAGS) -fPIC -shared -Wl,-soname,libdpumesh.so.$(ABI_MAJOR) -Wl,--no-undefined \
 	    $(LIB_LDFLAGS) $(LIB_SRCS) -pthread $(LIB_DOCA_LIBS) -o $@
 	ln -sfn libdpumesh.so.$(ABI_MAJOR) $(LIBDIR)/libdpumesh.so
+
+# The host functions and their vhca ids, for the node's DRA driver.
+$(BINDIR)/dpumesh-functions: $(TRANSPORT)/host/function_list.c | $(BINDIR)
+	$(CC) $(HOST_CFLAGS) $< $(LIB_DOCA_LIBS) -o $@
 
 $(LIBDIR)/libdpumesh_preload.so: src/facade/dmesh_preload.c $(LIBDIR)/libdpumesh.so.$(ABI_MAJOR)
 	$(CC) $(HOST_CFLAGS) -U_FILE_OFFSET_BITS -fPIC -shared $< -L$(LIBDIR) -ldpumesh -ldl -pthread -o $@
