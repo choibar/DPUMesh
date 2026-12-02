@@ -48,6 +48,8 @@ typedef uint64_t doca_dpa_dev_buf_arr_t;
 /* Per-flow statistics the proxy exports (struct dmesh_conn.flow_stats). */
 #define DMESH_FLOW_STATS 5
 #define DMESH_MAX_SESSIONS 64
+/* Dedicated host functions (one control endpoint each) one dispatcher serves. */
+#define DMESH_MAX_FUNCTIONS 64
 
 /* A Comch peer is a channel, independently of its logical data flows. */
 struct dmesh_session {
@@ -256,6 +258,11 @@ struct objects {
     /* Set by integrations that hand staging pointers to independent readers.
      * Such integrations must acknowledge detachment before flow teardown. */
     bool external_readers;
+    /* A control endpoint on the representor of one host function (VF or SF)
+     * given to one Pod: its sessions are that Pod, by the signed topology's
+     * function= binding, and send no identity of their own. */
+    bool dedicated_function;
+    uint16_t function_vhca;
     /* Host side: set from the comch client ctx state-changed callback when the
      * DPU drops the connection (RUNNING -> STOPPING/IDLE). dmesh_chan_read /
      * write turn it into -1 (EOF) so the Go net.Conn - and gRPC's transport

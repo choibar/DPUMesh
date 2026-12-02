@@ -47,7 +47,7 @@ static struct assignment *open_client(struct dmesh_dispatcher *d, struct dmesh_s
 
 int main(void)
 {
-    struct dmesh_dispatcher d = {.count = 2, .policy = dmesh_placement_least_flows};
+    struct dmesh_dispatcher d = {.count = 2, .control_count = 2, .policy = dmesh_placement_least_flows};
     d.fd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
     d.controls = calloc(d.count, sizeof(*d.controls));
     d.workers = calloc(d.count, sizeof(*d.workers));

@@ -40,6 +40,13 @@ struct dmesh_flow_location {
  * dispatcher thread after attachment. */
 doca_error_t dmesh_dispatcher_start(struct objects **controls, struct objects **workers,
                                   size_t count, struct dmesh_dispatcher **out);
+/* As dmesh_dispatcher_start, plus function_count control endpoints, each on
+ * the representor of one dedicated host function (objects->dedicated_function).
+ * Their sessions register from the signed topology's function= binding, which
+ * needs DMESH_PEER_REGISTRATION=1; without it the start is refused. */
+doca_error_t dmesh_dispatcher_start_functions(struct objects **controls, struct objects **workers,
+                                            size_t count, struct objects **functions,
+                                            size_t function_count, struct dmesh_dispatcher **out);
 void dmesh_dispatcher_request(struct objects *, struct dmesh_session *,
                               const struct dmesh_session_header *, const void *);
 void dmesh_dispatcher_session_lost(struct objects *, struct dmesh_session *);
@@ -47,6 +54,9 @@ bool dmesh_dispatcher_session_busy(struct objects *, struct dmesh_session *);
 bool dmesh_dispatcher_accepting(struct objects *);
 int dmesh_dispatcher_registration_required(struct objects *);
 int dmesh_dispatcher_register(struct objects *, struct dmesh_session *, const void *, size_t);
+/* A session on a dedicated function's control endpoint takes that function's
+ * Pod. Returns an errno; EAGAIN until the topology binds and places it. */
+int dmesh_dispatcher_register_function(struct objects *, struct dmesh_session *);
 struct peer_authority;
 struct peer_authority *dmesh_dispatch_worker_authority(struct objects *);
 /* 1 verified/current; 0 legacy mode; negative errno when retired/invalid. */
