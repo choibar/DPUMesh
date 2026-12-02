@@ -21,11 +21,18 @@ install -m 600 "$KIT/pki/dpu-server.key" "$KIT/pki/node.key" "$ETC/"
 install -m 600 "$KIT"/controller-pub/*.key "$ETC/controller-pub/"
 install -m 644 "$KIT/node-static.pub" "$ETC/"
 
-python3 "$root/dpu/feed_fetcher.py" --controller "$CONTROLLER" --ca "$ETC/ca.crt" \
-    --cert "$ETC/node.crt" --key "$ETC/node.key" --node-name "$NODE" \
-    --node-rdma 192.168.100.2:4790 --node-public-key "$ETC/node-static.pub" \
-    --root "$ETC/feeds" --interval 1 >"$RUN/fetcher.log" 2>&1 &
-for _ in $(seq 1 30); do [ -s "$ETC/feeds/topology.v1" ] && break; sleep 1; done
+# MODE=agent: the host agent (dpumeshd --native-channels) relays the feeds
+# to the receiver and seals each PF session's Pod; no SF endpoints.
+if [ "${MODE:-sf}" = agent ]; then
+    python3 "$root/dpu/feed_receiver.py" --bind "$LOCAL_ADDRESS" --port 4788 --root "$ETC/feeds" \
+        --node-public-key "$ETC/node-static.pub" >"$RUN/receiver.log" 2>&1 &
+else
+    python3 "$root/dpu/feed_fetcher.py" --controller "$CONTROLLER" --ca "$ETC/ca.crt" \
+        --cert "$ETC/node.crt" --key "$ETC/node.key" --node-name "$NODE" \
+        --node-rdma 192.168.100.2:4790 --node-public-key "$ETC/node-static.pub" \
+        --root "$ETC/feeds" --interval 1 >"$RUN/fetcher.log" 2>&1 &
+fi
+for _ in $(seq 1 60); do [ -s "$ETC/feeds/topology.v1" ] && break; sleep 1; done
 [ -s "$ETC/feeds/topology.v1" ] || { echo "no topology from $CONTROLLER" >&2; exit 1; }
 
 export LINKERD2_PROXY_ROOT="$root/linkerd2-proxy"
@@ -45,7 +52,8 @@ export LINKERD2_PROXY_DOCA_DEV_PCI_ADDR=${DPU_PCI:-03:00.1} LINKERD2_PROXY_DOCA_
 export LINKERD2_PROXY_DOCA_SERVER_NAME=DPUMesh0 LINKERD2_PROXY_CORES=1
 export DMESH_SHARDED=1 DMESH_NUM_WORKERS=${DMESH_NUM_WORKERS:-1}
 # Pod identity: registration on, one control endpoint per host SF.
-export DMESH_PEER_REGISTRATION=1 DMESH_FUNCTIONS=${DMESH_FUNCTIONS:-host-sf}
+export DMESH_PEER_REGISTRATION=1
+if [ "${MODE:-sf}" = agent ]; then unset DMESH_FUNCTIONS; else export DMESH_FUNCTIONS=${DMESH_FUNCTIONS:-host-sf}; fi
 export DPUMESH_CLUSTER_ID=${DPUMESH_CLUSTER_ID:-dpumesh-test} DPUMESH_NODE_NAME=$NODE
 export DPUMESH_TOPOLOGY_FILE=$ETC/feeds/topology.v1 DPUMESH_CONTROLLER_KEY_DIR=$ETC/controller-pub
 export DPUMESH_LOCAL_ADDRESS=$LOCAL_ADDRESS DPUMESH_LOCAL_PORT=$LOCAL_PORT
