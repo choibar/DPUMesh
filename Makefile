@@ -62,6 +62,7 @@ test: test-native-headers $(addprefix $(TESTDIR)/,$(HOST_TESTS)) test-peer-confi
 	@set -e; for test in $(HOST_TESTS); do $(TESTDIR)/$$test; done
 	CC="$(CC)" $(PYTHON) tests/dpa_poll_test.py
 	$(PYTHON) tests/peer_fence_stats_test.py
+	$(PYTHON) tests/controller_function_test.py
 	PYTHONPATH=. $(PYTHON) tests/native_registration_test.py
 	CC="$(CC)" $(PYTHON) tests/ec_rev_poll_test.py
 
