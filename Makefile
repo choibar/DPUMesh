@@ -27,7 +27,7 @@ LIB_SRCS := src/core/dmesh_core.c src/core/carrier.c src/core/service_resolve.c 
     src/facade/dmesh_api.c $(TRANSPORT_SRCS)
 PEER_AUTH_SRCS := $(addprefix $(TRANSPORT)/peer/,peer_authority.c peer_topology.c peer_identity.c local_control_session.c)
 PEER_LAYOUT_TESTS := peer_rdma_layout_test peer_rdma_layout_2_1_test peer_rdma_layout_8_8_test peer_rdma_layout_129_16_test
-HOST_TESTS := peer_node_pool_multi_test peer_node_pool_test peer_imm_bootstrap_test peer_dpa_runtime_test $(PEER_LAYOUT_TESTS) peer_write_completion_dpa_test peer_dmesh4_test peer_write_completion_test peer_connection_test peer_channel_retire_test peer_authority_test carrier_logic_test service_resolve_test native_writable_test native_polling_test native_signaled_test native_loss_test native_core_transport_test \
+HOST_TESTS := peer_node_pool_multi_test peer_node_pool_test peer_imm_bootstrap_test peer_dpa_runtime_test $(PEER_LAYOUT_TESTS) peer_write_completion_dpa_test peer_dmesh4_test peer_write_completion_test peer_connection_test peer_channel_retire_test peer_authority_test peer_function_test carrier_logic_test service_resolve_test native_writable_test native_polling_test native_signaled_test native_loss_test native_core_transport_test \
     topology_test native_api_contract_test preload_api_contract_test session_protocol_test session_flow_test \
     channel_session_test comch_client_test session_server_test backend_dispatch_test dma_cleanup_test dpa_cleanup_test dpa_runtime_test \
     dispatch_request_test placement_instr_test rx_consumed_pos_test native_listen_test channel_flow_wake_test
@@ -203,6 +203,9 @@ $(TESTDIR)/peer_node_pool_test: tests/peer_node_pool_test.c $(PEER_AUTH_SRCS) $(
 	$(CC) $(HOST_CFLAGS) -Werror $< $(PEER_AUTH_SRCS) $(addprefix $(TRANSPORT)/peer/,peer_tls.c peer_control_protocol.c peer_control_session.c peer_association.c) -pthread -lssl -lcrypto -o $@
 
 $(TESTDIR)/peer_authority_test: tests/peer_authority_test.c $(PEER_AUTH_SRCS) $(wildcard $(TRANSPORT)/peer/*.h) | $(TESTDIR)
+	$(CC) $(HOST_CFLAGS) $(filter %.c,$^) -pthread -lssl -lcrypto -o $@
+
+$(TESTDIR)/peer_function_test: tests/peer_function_test.c $(PEER_AUTH_SRCS) $(wildcard $(TRANSPORT)/peer/*.h) | $(TESTDIR)
 	$(CC) $(HOST_CFLAGS) $(filter %.c,$^) -pthread -lssl -lcrypto -o $@
 
 $(TESTDIR)/peer_channel_retire_test: tests/peer_channel_retire_test.c $(TRANSPORT)/peer/peer_channel.c $(TRANSPORT_HDRS) | $(TESTDIR)

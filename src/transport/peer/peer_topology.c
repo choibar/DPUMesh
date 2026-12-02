@@ -224,6 +224,26 @@ compare_pod_uid(const void *a, const void *b)
 }
 
 static int
+compare_function(const void *a, const void *b)
+{
+    const struct dmesh_gen_function *x = a, *y = b;
+    int order = strcmp(x->node_name, y->node_name);
+    return order ? order : (int)x->vhca - (int)y->vhca;
+}
+
+const struct dmesh_gen_function *
+dmesh_topology_function(const struct dmesh_topology_tables *tables, const char *node,
+                        uint16_t vhca)
+{
+    if (tables == NULL || node == NULL || tables->function_count == 0)
+        return NULL;
+    struct dmesh_gen_function probe = {.vhca = vhca};
+    snprintf(probe.node_name, sizeof(probe.node_name), "%s", node);
+    return bsearch(&probe, tables->functions, tables->function_count,
+                   sizeof(*tables->functions), compare_function);
+}
+
+static int
 compare_service_key(const void *a, const void *b)
 {
     return strcmp(((const struct dmesh_gen_service *)a)->key,
@@ -249,6 +269,7 @@ dmesh_topology_tables_free(struct dmesh_topology_tables *tables)
     free(tables->pods);
     free(tables->endpoints);
     free(tables->node_pools);
+    free(tables->functions);
     free(tables);
 }
 
@@ -298,6 +319,7 @@ dmesh_topology_parse(const char *document, size_t length,
     enum dmesh_topology_result result = DMESH_TOPOLOGY_MALFORMED;
     struct dmesh_topology_tables *tables = NULL;
     size_t node_seen = 0, service_seen = 0, pod_seen = 0, endpoint_seen = 0;
+    size_t function_seen = 0;
     size_t protected_seen = 0;
     size_t pool_seen = 0;
     int have_version = 0;
@@ -342,6 +364,8 @@ dmesh_topology_parse(const char *document, size_t length,
             protected_seen++;
         else if (len > 10 && memcmp(line, "node_pool=", 10) == 0)
             pool_seen++;
+        else if (len > 9 && memcmp(line, "function=", 9) == 0)
+            function_seen++;
         else
             return DMESH_TOPOLOGY_MALFORMED;
     }
@@ -350,6 +374,7 @@ dmesh_topology_parse(const char *document, size_t length,
     if (node_seen > DMESH_GEN_NODE_MAX || pod_seen > DMESH_GEN_POD_MAX ||
         service_seen > DMESH_GEN_SERVICE_MAX ||
         endpoint_seen > DMESH_GEN_ENDPOINT_MAX ||
+        function_seen > DMESH_GEN_FUNCTION_MAX ||
         pool_seen > (size_t)DMESH_GEN_NODE_MAX * (DMESH_GEN_NODE_MAX - 1u) / 2u)
         return DMESH_TOPOLOGY_OVERFLOW;
 
@@ -366,7 +391,10 @@ dmesh_topology_parse(const char *document, size_t length,
         tables->endpoints = calloc(endpoint_seen, sizeof(*tables->endpoints));
     if (pool_seen > 0)
         tables->node_pools = calloc(pool_seen, sizeof(*tables->node_pools));
-    if ((node_seen > 0 && tables->nodes == NULL) ||
+    if (function_seen > 0)
+        tables->functions = calloc(function_seen, sizeof(*tables->functions));
+    if ((function_seen > 0 && tables->functions == NULL) ||
+        (node_seen > 0 && tables->nodes == NULL) ||
         (service_seen > 0 && tables->services == NULL) ||
         (pod_seen > 0 && tables->pods == NULL) ||
         (endpoint_seen > 0 && tables->endpoints == NULL) ||
@@ -501,6 +529,26 @@ dmesh_topology_parse(const char *document, size_t length,
             endpoint_lines[tables->endpoint_count] = body;
             endpoint_lens[tables->endpoint_count] = body_len;
             tables->endpoint_count++;
+        } else if (memcmp(line, "function=", 9) == 0) {
+            /* node-name,vhca,pod-uid,pod-name,service-name|- */
+            uint64_t vhca;
+            if (split_fields(body, body_len, f, fl, 8) != 5)
+                goto malformed;
+            struct dmesh_gen_function *fn = &tables->functions[tables->function_count];
+            int no_service = fl[4] == 1 && f[4][0] == '-';
+            if (!span_dns_subdomain(f[0], fl[0], 253) ||
+                !span_copy(fn->node_name, sizeof(fn->node_name), f[0], fl[0]) ||
+                !span_u64(f[1], fl[1], &vhca) || vhca > UINT16_MAX ||
+                !span_pod_uid(f[2], fl[2]) ||
+                !span_copy(fn->pod_uid, sizeof(fn->pod_uid), f[2], fl[2]) ||
+                !span_dns_subdomain(f[3], fl[3], 253) ||
+                !span_copy(fn->pod_name, sizeof(fn->pod_name), f[3], fl[3]) ||
+                (!no_service && (!span_dns_label(f[4], fl[4], 63) ||
+                                 !span_copy(fn->service_name, sizeof(fn->service_name),
+                                            f[4], fl[4]))))
+                goto malformed;
+            fn->vhca = (uint16_t)vhca;
+            tables->function_count++;
         } else {
             /* protected= */
             protected_lines[protected_count] = body;
@@ -538,6 +586,13 @@ dmesh_topology_parse(const char *document, size_t length,
               sizeof(*tables->services), compare_service_key);
     for (size_t s = 1; s < tables->service_count; s++)
         if (strcmp(tables->services[s - 1].key, tables->services[s].key) == 0)
+            goto malformed;
+    /* One function is allocated to at most one Pod. */
+    if (tables->function_count > 1)
+        qsort(tables->functions, tables->function_count,
+              sizeof(*tables->functions), compare_function);
+    for (size_t i = 1; i < tables->function_count; i++)
+        if (compare_function(&tables->functions[i - 1], &tables->functions[i]) == 0)
             goto malformed;
 
     /* Endpoints and protected entries name only defined Services and Pods. */

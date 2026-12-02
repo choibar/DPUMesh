@@ -72,7 +72,10 @@ _Static_assert(PEER_RDMA_MAX_WORKERS > 0 && PEER_RDMA_MAX_WORKERS <= 16,
 #define DMESH_GEN_NODE_MAX 1024u
 #define DMESH_GEN_SERVICE_MAX 4096u
 #define DMESH_GEN_ENDPOINT_MAX 65536u
+#define DMESH_GEN_FUNCTION_MAX 65536u
 #define DMESH_TOPOLOGY_MAX_BYTES (16u * 1024u * 1024u)
+/* Released dedicated functions a DPU remembers until the topology rebinds them. */
+#define DMESH_FUNCTION_RELEASE_MAX 1024u
 /* Node-local compact Service IDs ([0, 127]). */
 #define DMESH_TOPOLOGY_INTERN_MAX 128
 #define DMESH_ASSERT_CLOCK_SKEW_SEC 30u

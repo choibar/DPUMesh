@@ -4,6 +4,7 @@
 #include "peer_identity.h"
 #include "peer_topology.h"
 #include <stdatomic.h>
+#include <stdbool.h>
 
 /* The dispatcher publishes authority. Worker and manager readers retain a
  * snapshot for one progress turn, including any pointers returned by lookup.
@@ -19,6 +20,11 @@ enum peer_registration_state {
 
 struct peer_local_registration {
     uint64_t session_id, session_epoch;
+    /* Set when the session arrived on a dedicated host function's
+     * representor: the identity is that function's function= binding and
+     * holds no seal, so losing the paired host does not revoke it. */
+    bool dedicated_function;
+    uint16_t function_vhca;
     struct dmesh_identity_claims identity;
     struct dmesh_peer_registration peer;
     uint32_t pod_ip;
@@ -64,6 +70,32 @@ int peer_authority_hold(struct peer_authority *, uint64_t id, uint64_t epoch);
 int peer_authority_watch(struct peer_authority *, uint64_t id, uint64_t epoch,
                           const _Atomic unsigned **active);
 int peer_authority_unhold(struct peer_authority *, uint64_t id, uint64_t epoch);
+
+/* Dedicated host functions (an SF given to one Pod by DRA). The Pod is the
+ * topology's function= binding of (this node, vhca); nothing the session
+ * sends names it. Returns an errno; EAGAIN while the binding or the Pod's
+ * placement has not arrived, or while the bound Pod is one that released
+ * this function. */
+int peer_authority_register_function(struct peer_authority *, uint64_t session_id,
+                                     uint64_t session_epoch, uint16_t vhca,
+                                     const uint8_t nonce[32]);
+/* The node's DRA driver ends a Pod's use of a function before the function
+ * can be allocated again: the Pod's sessions on it are retired, and a binding
+ * of the function to that Pod is refused from now on, so a session of the
+ * function's next Pod never takes the released Pod's identity, however late
+ * the topology that rebinds it arrives. Returns 1 once no registration on the
+ * function remains. */
+int peer_authority_release_function(struct peer_authority *, uint16_t vhca,
+                                    const char *pod_uid);
+/* 1 when a session on vhca would now register as pod_uid: the adopted
+ * topology binds it there, the Pod did not release it, and no other Pod's
+ * registration on it remains. The DRA driver waits on this before starting
+ * the Pod's containers. */
+int peer_authority_function_ready(struct peer_authority *, uint16_t vhca, const char *pod_uid);
+/* Retires the registrations whose identity rests on the paired host's seal;
+ * function registrations stay. */
+void peer_authority_retire_sealed(struct peer_authority *);
+int peer_authority_sealed_retiring(struct peer_authority *);
 
 /* Revocation is a latch: losing authority cannot be undone by a later update.
  * Session/QP teardown must finish before retired_done allows reuse. */
