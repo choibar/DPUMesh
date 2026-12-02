@@ -104,7 +104,7 @@ $(TESTDIR)/peer_write_completion_dpa_test: tests/peer_write_completion_dpa_test.
 	$(CC) -Itests/support/dpa_sdk $(HOST_CFLAGS) $(WRITE_COMPLETION_TEST_CFLAGS) -Werror -ffunction-sections -fdata-sections $< -Wl,--gc-sections -o $@
 
 $(TESTDIR)/peer_write_completion_test: tests/peer_write_completion_test.c $(TRANSPORT)/peer/peer_carrier_write_imm.c $(TRANSPORT)/peer/peer_write_imm_dpa.c $(TRANSPORT_HDRS) $(TRANSPORT)/peer/device/peer_write_imm_dpa_internal.h | $(TESTDIR)
-	$(CC) $(HOST_CFLAGS) -ffunction-sections -fdata-sections $< -Wl,--gc-sections -o $@
+	$(CC) $(HOST_CFLAGS) -ffunction-sections -fdata-sections $< -Wl,--gc-sections -pthread -o $@
 
 $(TESTDIR)/session_protocol_test: tests/session_protocol_test.c $(TRANSPORT)/common/session_protocol.h | $(TESTDIR)
 	$(CC) $(HOST_CFLAGS) $< -o $@

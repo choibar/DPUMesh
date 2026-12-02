@@ -1027,19 +1027,22 @@ void peer_wim_debug(struct peer_wim_qp *c)
 
     struct peer_wim *t = c->ctx;
     struct wim_status *o = &t->shared->status[c->index];
+    /* This runs on the transport worker, including during flow setup. SDK
+     * error queries take the global DPA lock and can stall data/control
+     * progress behind unrelated resource creation. Use the DPA-published
+     * status here, as the completion and counter paths already do. */
     fprintf(
         stderr,
-        "WRITE_IMM_NATIVE_STATE lane=%u generation=%u data=%llu/%llu error=%u tail=%llu head=%llu writes=%llu tail_sets=%llu head_sets=%llu cqes=%llu dpa_error=%s\n",
+        "WRITE_IMM_NATIVE_STATE lane=%u generation=%u data=%llu/%llu error=%u tail=%llu head=%llu writes=%llu tail_sets=%llu head_sets=%llu cqes=%llu\n",
         c->index,
         c->generation,
-        (unsigned long long)o->consumed,
+        (unsigned long long)__atomic_load_n(&o->consumed, __ATOMIC_ACQUIRE),
         (unsigned long long)c->tail,
-        o->error,
-        (unsigned long long)o->tail,
-        (unsigned long long)o->head,
-        (unsigned long long)o->data_posts,
-        (unsigned long long)o->tail_sets,
-        (unsigned long long)o->head_sets,
-        (unsigned long long)o->send_cqes,
-        doca_error_get_name(DMESH_DPA_CALL(doca_dpa_peek_at_last_error(t->base))));
+        __atomic_load_n(&o->error, __ATOMIC_ACQUIRE),
+        (unsigned long long)__atomic_load_n(&o->tail, __ATOMIC_ACQUIRE),
+        (unsigned long long)__atomic_load_n(&o->head, __ATOMIC_ACQUIRE),
+        (unsigned long long)__atomic_load_n(&o->data_posts, __ATOMIC_ACQUIRE),
+        (unsigned long long)__atomic_load_n(&o->tail_sets, __ATOMIC_ACQUIRE),
+        (unsigned long long)__atomic_load_n(&o->head_sets, __ATOMIC_ACQUIRE),
+        (unsigned long long)__atomic_load_n(&o->send_cqes, __ATOMIC_ACQUIRE));
 }

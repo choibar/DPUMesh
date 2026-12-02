@@ -10,6 +10,8 @@
 #include "src/transport/peer/peer_write_imm_dpa.c"
 #include "device/peer_write_imm_dpa_internal.h"
 
+pthread_mutex_t dmesh_dpa_sdk_mutex = PTHREAD_MUTEX_INITIALIZER;
+
 static void retain(void *owner, void *cookie)
 {
     (void)cookie;
@@ -186,6 +188,51 @@ static void credit_progress_when_data_budget_is_full(void)
     free(shared);
 }
 
+static void diagnostics_do_not_wait_for_sdk_setup(void)
+{
+    struct wim_shared *shared = aligned_alloc(64, sizeof(*shared));
+    assert(shared);
+    memset(shared, 0, sizeof(*shared));
+    struct peer_wim ctx = {.shared=shared};
+    struct peer_wim_qp qp = {.ctx=&ctx, .index=1, .generation=7, .tail=128};
+    shared->status[1] = (struct wim_status){.consumed=64, .error=9, .tail=128,
+                                          .head=32, .data_posts=2, .send_cqes=1};
+    FILE *log = tmpfile();
+    assert(log);
+    fflush(stderr);
+    int saved = dup(STDERR_FILENO);
+    assert(saved >= 0 && dup2(fileno(log), STDERR_FILENO) >= 0);
+    assert(!pthread_mutex_lock(&dmesh_dpa_sdk_mutex));
+    /* A worker must still report status while SDK resource setup owns the
+     * lock. Fail promptly if a diagnostic reintroduces a blocking SDK call. */
+    alarm(2);
+    peer_wim_debug(NULL);
+    peer_wim_debug(&qp);
+    alarm(0);
+    assert(!pthread_mutex_unlock(&dmesh_dpa_sdk_mutex));
+    fflush(stderr);
+    assert(dup2(saved, STDERR_FILENO) >= 0);
+    close(saved);
+    rewind(log);
+    char line[512];
+    assert(fgets(line, sizeof(line), log));
+    assert(strstr(line, "lane=1 generation=7 data=64/128 error=9 tail=128 head=32"));
+    assert(strstr(line, "writes=2 tail_sets=0 head_sets=0 cqes=1\n"));
+    assert(!fgets(line, sizeof(line), log));
+    fclose(log);
+
+    /* Transport faults are still delivered through the shared status. */
+    qp.installed = qp.active = 1;
+    qp.pending_count = 1;
+    ctx.qp[qp.index] = &qp;
+    completion_enqueue(&qp);
+    struct ibv_wc wc;
+    assert(peer_wim_poll(&ctx, 1, &wc) == 1);
+    assert(wc.status == IBV_WC_GENERAL_ERR && qp.error_reported);
+    assert(peer_wim_poll(&ctx, 1, &wc) == 0);
+    free(shared);
+}
+
 int main(void)
 {
     assert(sizeof(struct wim_fence) == 8);
@@ -203,6 +250,7 @@ int main(void)
     fence_statistics();
     raw_byte_fragments_and_request_budget();
     credit_progress_when_data_budget_is_full();
+    diagnostics_do_not_wait_for_sdk_setup();
     puts("peer_write_completion_test: ok");
     return 0;
 }
