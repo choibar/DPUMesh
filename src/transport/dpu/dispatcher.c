@@ -1100,9 +1100,17 @@ int dmesh_dispatcher_register_function(struct objects *o, struct dmesh_session *
     if (!o || !o->dispatcher || !o->dedicated_function || !s || !s->registration_challenged)
         return EINVAL;
     struct dmesh_dispatcher *d = o->dispatcher;
-    return peer_authority_register_function(local_control_session_authority(d->local_control),
-                                            session_id(d, o, s), s->epoch, o->function_vhca,
-                                            s->registration_nonce);
+    struct peer_authority *authority = local_control_session_authority(d->local_control);
+    uint64_t id = session_id(d, o, s);
+    int error = peer_authority_register_function(authority, id, s->epoch, o->function_vhca,
+                                                 s->registration_nonce);
+    struct peer_local_registration r;
+    if (!error && peer_authority_session(authority, id, s->epoch, &r))
+        fprintf(stderr, "[dispatcher] session %llu on SF vhca %u is Pod %s (%s/%s, sa %s, %s, service %s)\n",
+                (unsigned long long)id, o->function_vhca, r.identity.pod_uid, r.identity.namespace_name,
+                r.identity.workload, r.identity.service_account, r.identity.pod_ip,
+                r.identity.service_name[0] ? r.identity.service_name : "-");
+    return error;
 }
 
 struct peer_authority *dmesh_dispatch_worker_authority(struct objects *o)
