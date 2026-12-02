@@ -715,7 +715,7 @@ int channel_session_close(struct channel_dev *dev)
  * ---------------------------------------------------------------------------
  */
 
-int channel_dev_open(const char *pci, struct channel_dev **out)
+static int dev_open(const char *pci, const char *ibdev, struct channel_dev **out)
 {
 	struct channel_dev *dev;
 	doca_error_t result;
@@ -728,9 +728,11 @@ int channel_dev_open(const char *pci, struct channel_dev **out)
 		return -1;
 
 	pthread_mutex_init(&dev->session_lock, NULL);
-	result = open_doca_device_with_pci(pci, NULL, &dev->dev);
+	result = ibdev ? open_doca_device_with_ibdev_name((const uint8_t *)ibdev, strlen(ibdev), NULL, &dev->dev) :
+			 open_doca_device_with_pci(pci, NULL, &dev->dev);
 	if (result != DOCA_SUCCESS) {
-		DOCA_LOG_ERR("Failed to open Comch device %s with error = %s", pci, doca_error_get_name(result));
+		DOCA_LOG_ERR("Failed to open Comch device %s with error = %s", ibdev ? ibdev : pci,
+			     doca_error_get_name(result));
 		goto fail;
 	}
 
@@ -742,6 +744,20 @@ fail:
 	channel_dev_close(dev);
 	errno = saved;
 	return -1;
+}
+
+int channel_dev_open(const char *pci, struct channel_dev **out)
+{
+	return dev_open(pci, NULL, out);
+}
+
+int channel_dev_open_ibdev(const char *ibdev, struct channel_dev **out)
+{
+	if (ibdev == NULL || *ibdev == '\0') {
+		errno = EINVAL;
+		return -1;
+	}
+	return dev_open(NULL, ibdev, out);
 }
 
 void channel_dev_close(struct channel_dev *dev)
