@@ -216,6 +216,36 @@ static void server_message_recv_callback(struct doca_comch_event_msg_recv *event
     }
     if (s->closing)
         return;
+    if (h.type == DMESH_SESSION_HELLO && objs->dedicated_function) {
+        /* The function this session arrived on names its Pod; it is asked
+         * for nothing. The nonce only keeps its registration unique. */
+        if (s->negotiated || s->registration_challenged)
+            return;
+        if (RAND_bytes(s->registration_nonce, sizeof(s->registration_nonce)) != 1) {
+            session_fail(objs, s);
+            return;
+        }
+        s->registration_challenged = true;
+        s->hello_deadline_ms = session_now_ms() + 15000;
+        int error = dmesh_dispatcher_register_function(objs, s);
+        if (error == EAGAIN) {
+            s->registration_pending = true;
+            s->registration_retry_ms = session_now_ms() + 100;
+            return;
+        }
+        if (error) {
+            DOCA_LOG_WARN("Refusing session on function vhca %u: %d", objs->function_vhca, error);
+            session_fail(objs, s);
+            return;
+        }
+        s->negotiated = true;
+        s->hello_pending = true;
+        return;
+    }
+    if (h.type == DMESH_SESSION_REG_ASSERTION && objs->dedicated_function) {
+        session_fail(objs, s);   /* a function's Pod cannot speak for itself */
+        return;
+    }
     if (h.type == DMESH_SESSION_HELLO) {
         if (dmesh_dispatcher_registration_required(objs) && !s->negotiated) {
             if (!s->registration_challenged) {
@@ -1108,8 +1138,10 @@ void dmesh_sessions_advance(struct objects *objs)
             session_fail(objs, s);
         if (!s->closing) {
             if (s->registration_pending && now >= s->registration_retry_ms) {
-                int error = dmesh_dispatcher_register(objs, s, s->registration_assertion,
-                                                       sizeof(s->registration_assertion));
+                int error = objs->dedicated_function ?
+                    dmesh_dispatcher_register_function(objs, s) :
+                    dmesh_dispatcher_register(objs, s, s->registration_assertion,
+                                              sizeof(s->registration_assertion));
                 s->registration_retry_ms = now + 100;
                 if (!error) {
                     s->registration_pending = false;

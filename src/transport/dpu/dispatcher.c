@@ -111,6 +111,9 @@ struct dmesh_dispatcher {
     void *peer_node;
     size_t count, cursor;
     uint32_t next_backend_token;
+    /* controls[0, count) pair with the workers; controls[count,
+     * control_count) serve dedicated host functions' representors. */
+    size_t control_count;
     struct objects **controls;
     struct dmesh_worker_mailbox *workers;
     struct dmesh_worker_load *loads;
@@ -323,7 +326,7 @@ static struct assignment *find(struct dmesh_dispatcher *d, struct dmesh_session 
 }
 static uint64_t session_id(struct dmesh_dispatcher *d, struct objects *o, struct dmesh_session *s)
 {
-    for (size_t i = 0; i < d->count; ++i)
+    for (size_t i = 0; i < d->control_count; ++i)
         if (d->controls[i] == o)
             return 1 + i * DMESH_MAX_SESSIONS + (size_t)(s - o->sessions);
     abort();
@@ -339,9 +342,9 @@ static void reply_error(struct objects *o, struct dmesh_session *s,
 /* All listener state is accessed by dispatch_main only. */
 static struct dmesh_session *listener(struct dmesh_dispatcher *d, uint32_t ip, uint16_t port)
 {
-    for (size_t w = 0; w < d->count; ++w)
+    for (size_t c = 0; c < d->control_count; ++c)
         for (unsigned i = 0; i < DMESH_MAX_SESSIONS; ++i) {
-            struct dmesh_session *s = &d->controls[w]->sessions[i];
+            struct dmesh_session *s = &d->controls[c]->sessions[i];
             if (s->occupied && s->negotiated && !s->closing &&
                 s->listen_ip == ip && s->listen_port == port) return s;
         }
@@ -385,7 +388,7 @@ static void backend_demand(struct dmesh_dispatcher *d, size_t worker, const stru
 static void backend_follow(struct dmesh_dispatcher *d, size_t owner)
 {
     unsigned queued = 0;
-    for (size_t c = 0; c < d->count; ++c)
+    for (size_t c = 0; c < d->control_count; ++c)
         for (unsigned i = 0; i < DMESH_MAX_SESSIONS; ++i) {
             struct dmesh_session *s = &d->controls[c]->sessions[i];
             if (!s->occupied || !s->negotiated || s->closing || !s->listen_port) continue;
@@ -413,8 +416,8 @@ int dmesh_dispatch_backend_request(struct objects *o, uint32_t ip, uint16_t port
 
 static void flush_listeners(struct dmesh_dispatcher *d)
 {
-    for (size_t w = 0; w < d->count; ++w) {
-        struct objects *o = d->controls[w];
+    for (size_t c = 0; c < d->control_count; ++c) {
+        struct objects *o = d->controls[c];
         for (unsigned i = 0; i < DMESH_MAX_SESSIONS; ++i) {
             struct dmesh_session *s = &o->sessions[i];
             if (s->occupied && s->closing) retire_session_listener(d, s);
@@ -1092,6 +1095,16 @@ int dmesh_dispatcher_register(struct objects *o, struct dmesh_session *s,
                                           s->registration_nonce, &assertion);
 }
 
+int dmesh_dispatcher_register_function(struct objects *o, struct dmesh_session *s)
+{
+    if (!o || !o->dispatcher || !o->dedicated_function || !s || !s->registration_challenged)
+        return EINVAL;
+    struct dmesh_dispatcher *d = o->dispatcher;
+    return peer_authority_register_function(local_control_session_authority(d->local_control),
+                                            session_id(d, o, s), s->epoch, o->function_vhca,
+                                            s->registration_nonce);
+}
+
 struct peer_authority *dmesh_dispatch_worker_authority(struct objects *o)
 {
     if (!o || !o->mailbox)
@@ -1139,8 +1152,8 @@ static void advance_peer_authority(struct dmesh_dispatcher *d)
     struct peer_local_registration r;
     while (peer_authority_retiring(authority, &cursor, &r)) {
         bool busy = false;
-        for (size_t w = 0; w < d->count; ++w) {
-            struct objects *o = d->controls[w];
+        for (size_t c = 0; c < d->control_count; ++c) {
+            struct objects *o = d->controls[c];
             for (unsigned i = 0; i < DMESH_MAX_SESSIONS; ++i) {
                 struct dmesh_session *s = &o->sessions[i];
                 if (!s->occupied || s->epoch != r.session_epoch ||
@@ -1372,7 +1385,7 @@ static void *dispatch_main(void *arg)
         clear(d->fd);
         advance_peer_authority(d);
         pthread_mutex_lock(&d->sdk_lock);
-        for (size_t i = 0; i < d->count; ++i) {
+        for (size_t i = 0; i < d->control_count; ++i) {
             (void)dmesh_doca_ctrl_arm(d->controls[i]);
             (void)dmesh_doca_ctrl_drain(d->controls[i]);
         }
@@ -1383,17 +1396,17 @@ static void *dispatch_main(void *arg)
         flush_commands(d);
         flush_listeners(d);
         flush_scales(d);
-        for (size_t i = 0; i < d->count; ++i) dmesh_sessions_advance(d->controls[i]);
+        for (size_t i = 0; i < d->control_count; ++i) dmesh_sessions_advance(d->controls[i]);
         pthread_mutex_unlock(&d->sdk_lock);
         /* Retry pending SDK sends/HELLO deadlines without busy polling. */
-        (void)poll(fds, d->count + 1, 10);
+        (void)poll(fds, d->control_count + 1, 10);
     }
     forget_listeners(d);
     peer_authority_retire_all(local_control_session_authority(d->local_control));
     advance_peer_authority(d);
     /* No worker can retain exported buffers here: failed cleanup deliberately
      * retains its mailbox reference. Retire idle physical sessions last. */
-    for (size_t i = 0; i < d->count; ++i)
+    for (size_t i = 0; i < d->control_count; ++i)
         for (unsigned s = 0; s < DMESH_MAX_SESSIONS; ++s)
             d->controls[i]->sessions[s].closing = true;
     flush_replies(d);
@@ -1403,7 +1416,7 @@ static void *dispatch_main(void *arg)
             free(fds); return NULL;
         }
     }
-    for (size_t i = 0; i < d->count; ++i) {
+    for (size_t i = 0; i < d->control_count; ++i) {
         struct objects *o = d->controls[i];
         for (unsigned pass = 0; pass < 100; ++pass) {
             (void)dmesh_doca_ctrl_drain(o);
@@ -1439,18 +1452,42 @@ static void *dispatch_main(void *arg)
 doca_error_t dmesh_dispatcher_start(struct objects **controls, struct objects **workers,
                                   size_t count, struct dmesh_dispatcher **out)
 {
-    if (!count || count > 128 || !controls || !workers || !out) return DOCA_ERROR_INVALID_VALUE;
+    return dmesh_dispatcher_start_functions(controls, workers, count, NULL, 0, out);
+}
+
+doca_error_t dmesh_dispatcher_start_functions(struct objects **controls, struct objects **workers,
+                                            size_t count, struct objects **functions,
+                                            size_t function_count, struct dmesh_dispatcher **out)
+{
+    if (!count || count > 128 || !controls || !workers || !out ||
+        function_count > DMESH_MAX_FUNCTIONS || (function_count && !functions))
+        return DOCA_ERROR_INVALID_VALUE;
+    for (size_t i = 0; i < function_count; ++i)
+        if (!functions[i] || !functions[i]->dedicated_function) return DOCA_ERROR_INVALID_VALUE;
     struct dmesh_dispatcher *d = calloc(1, sizeof(*d));
     if (!d) return DOCA_ERROR_NO_MEMORY;
     if (pthread_mutex_init(&d->sdk_lock, NULL) != 0) { free(d); return DOCA_ERROR_NO_MEMORY; }
     d->count = count; d->fd = -1;
-    d->controls = calloc(count, sizeof(*d->controls));
+    d->control_count = count + function_count;
+    d->controls = calloc(d->control_count, sizeof(*d->controls));
     d->workers = calloc(count, sizeof(*d->workers));
     d->loads = calloc(count, sizeof(*d->loads));
     d->flows = calloc(count * DMESH_MAX_CONNECTIONS, sizeof(*d->flows));
-    d->pollfds = calloc(count + 1, sizeof(*d->pollfds));
+    d->pollfds = calloc(d->control_count + 1, sizeof(*d->pollfds));
     if (!d->controls || !d->workers || !d->loads || !d->flows || !d->pollfds) goto fail;
-    if (local_control_session_new((unsigned)count * DMESH_MAX_SESSIONS, &d->local_control)) goto fail;
+    if (local_control_session_new((unsigned)d->control_count * DMESH_MAX_SESSIONS, &d->local_control))
+        goto fail;
+    /* A function's sessions have no identity but the signed binding. */
+    if (function_count && !d->local_control) {
+        fprintf(stderr, "[dispatcher] dedicated functions need DMESH_PEER_REGISTRATION=1\n");
+        goto fail;
+    }
+    for (size_t i = 0; i < function_count; ++i) {
+        int fd = -1;
+        if (dmesh_doca_ctrl_get_fd(functions[i], &fd) != DOCA_SUCCESS) goto fail;
+        d->pollfds[count + i + 1] = (struct pollfd){.fd = fd, .events = POLLIN};
+        d->controls[count + i] = functions[i];
+    }
     size_t initialized = 0;
     d->policy = dmesh_placement_least_instructions;
     d->migrate_period_ms = env_u64("DMESH_MIGRATE_PERIOD_MS", 0);
@@ -1508,11 +1545,13 @@ doca_error_t dmesh_dispatcher_start(struct objects **controls, struct objects **
         workers[i]->worker_idx = (int)i;
         d->workers[i].objs = workers[i];
     }
+    for (size_t i = 0; i < function_count; ++i) functions[i]->dispatcher = d;
     d->peer_ops = configured_peer_ops;
     const char *peer_device = getenv("DPUMESH_PEER_RDMA_DEVICE");
     if ((peer_device && *peer_device && !d->peer_ops) ||
         (d->peer_ops && d->peer_ops->start(d->local_control, workers, count, &d->peer_node))) {
         for (size_t i = 0; i < count; ++i) { controls[i]->dispatcher = NULL; workers[i]->mailbox = NULL; }
+        for (size_t i = 0; i < function_count; ++i) functions[i]->dispatcher = NULL;
         /* A failed SDK startup may retain device mappings; preserve its
          * authority/control owner instead of freeing pointers it still uses. */
         if (d->peer_node) return DOCA_ERROR_INITIALIZATION;
@@ -1520,6 +1559,7 @@ doca_error_t dmesh_dispatcher_start(struct objects **controls, struct objects **
     }
     if (pthread_create(&d->thread, NULL, dispatch_main, d) != 0) {
         for (size_t i = 0; i < count; ++i) { controls[i]->dispatcher = NULL; workers[i]->mailbox = NULL; }
+        for (size_t i = 0; i < function_count; ++i) functions[i]->dispatcher = NULL;
         if (d->peer_node) return DOCA_ERROR_INITIALIZATION;
         goto fail_initialized;
     }
