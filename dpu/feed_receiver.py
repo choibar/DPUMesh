@@ -223,6 +223,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--timeout", type=float, default=30.0)
     parser.add_argument("--node-public-key", type=Path, default=None,
                         help="the DPU static handshake public key this hop serves")
+    parser.add_argument("--root", type=Path, default=Path("/etc/dpumesh/feeds"),
+                        help="where the feeds are installed (the runtime's DPUMESH_TOPOLOGY_FILE dir)")
     args = parser.parse_args(argv)
     if not 1 <= args.port <= 65535:
         parser.error("--port out of range")
@@ -233,7 +235,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
-    root = Path("/etc/dpumesh/feeds")
+    root = args.root
     root.mkdir(mode=0o755, parents=True, exist_ok=True)
     with Receiver((args.bind, args.port), root, args.timeout,
                   args.node_public_key or Path("/etc/dpumesh/node-static.pub")) as receiver:
