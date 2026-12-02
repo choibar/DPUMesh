@@ -40,6 +40,17 @@ struct dmesh_gen_endpoint {
     uint32_t pod;                 /* index into tables->pods */
 };
 
+/* A host function (an SF of the node's PF) the cluster allocated to one Pod
+ * through its DRA ResourceClaim. A DPU names the Pod of every Comch session
+ * that arrives on that function's representor from this record alone. */
+struct dmesh_gen_function {
+    char node_name[DMESH_K8S_NAME_MAX];
+    uint16_t vhca;
+    char pod_uid[DMESH_POD_UID_MAX];
+    char pod_name[DMESH_K8S_NAME_MAX];
+    char service_name[DMESH_SVC_NAME_MAX]; /* empty: the Pod serves no Service */
+};
+
 /* One adopted generation, heap-allocated whole and swapped on success, exactly
  * during adoption. pods are sorted by uid and services by
  * key, so lookups are bsearch. */
@@ -53,6 +64,8 @@ struct dmesh_topology_tables {
     size_t pod_count;
     struct dmesh_gen_endpoint *endpoints;
     size_t endpoint_count;
+    struct dmesh_gen_function *functions; /* sorted by node, then vhca */
+    size_t function_count;
 };
 
 struct dmesh_topology_intern {
@@ -86,5 +99,10 @@ dmesh_topology_parse(const char *document, size_t length,
                      struct dmesh_topology_tables **out);
 
 void dmesh_topology_tables_free(struct dmesh_topology_tables *tables);
+
+/* The function= binding of one node's host function, or NULL. */
+const struct dmesh_gen_function *
+dmesh_topology_function(const struct dmesh_topology_tables *tables, const char *node,
+                        uint16_t vhca);
 
 #endif /* DMESH_TOPOLOGY_GEN_H */
