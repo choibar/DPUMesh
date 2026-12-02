@@ -316,7 +316,7 @@ void peer_node_control_progress(struct peer_node *n)
     n->next_control = now + 100000000ull;
     if (n->pool) {
         peer_node_pool_progress(n->pool,local_control_session_healthy(n->local_control) ?
-            now+3000000000ull : now);
+            now+30000000000ull : now);
         atomic_store_explicit(&node_pool_ready_until,now+300000000ull,memory_order_release);
         atomic_store_explicit(&node_pool_ready,peer_node_pool_transport_ready(n->pool),memory_order_release);
         return;

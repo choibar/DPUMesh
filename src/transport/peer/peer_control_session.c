@@ -2,6 +2,7 @@
 #include "peer_control_session.h"
 #include <stdlib.h>
 #include <string.h>
+#include <stdio.h>
 #include <openssl/crypto.h>
 #include <openssl/evp.h>
 #include <openssl/rand.h>
@@ -325,8 +326,15 @@ static int consume(struct peer_control_session *c, uint64_t now)
 int peer_control_session_progress(struct peer_control_session *c, uint64_t now)
 {
     if (peer_control_session_faulted(c) || now < c->last_now || now >= c->config.authority_deadline_ns ||
-        (!c->ready && now >= c->setup_deadline) || (c->ready && now >= c->lease_deadline))
+        (!c->ready && now >= c->setup_deadline) || (c->ready && now >= c->lease_deadline)) {
+        if (c && !c->faulted)
+            fprintf(stderr,"[node control] SESSION_FAULT peer=%s ready=%d now_ns=%llu authority_deadline_ns=%llu lease_deadline_ns=%llu setup_deadline_ns=%llu transport_fault=%d\n",
+                c->config.remote_node,c->ready,(unsigned long long)now,
+                (unsigned long long)c->config.authority_deadline_ns,
+                (unsigned long long)c->lease_deadline,(unsigned long long)c->setup_deadline,
+                peer_tls_faulted(c->tls)||c->ops->faulted(c->carrier_conn));
         return fault(c);
+    }
 
     c->last_now = now;
 

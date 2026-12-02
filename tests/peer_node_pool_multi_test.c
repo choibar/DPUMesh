@@ -100,6 +100,45 @@ static size_t sign_doc(char *doc,size_t n,EVP_PKEY *key)
     for(unsigned i=0;i<64;i++) n+=(size_t)sprintf(doc+n,"%02x",sig[i]);
     doc[n++]='\n';return n;
 }
+static void stalled_worker_does_not_stall_lease_renewal(void)
+{
+    struct peer_node_pool *p=pools[0];
+    struct peer_node_pool_worker *stalled=&p->worker[0];
+    unsigned command_tail=atomic_load(&stalled->commands.tail);
+    uint64_t previous=atomic_load(&p->lease_deadline[0]);
+    /* Keep authenticated control heartbeats moving for longer than the
+     * five-second lease, while one owner is occupied by unrelated setup. */
+    for(unsigned step=0;step<800;step++) {
+        test_time+=10000000;
+        for(unsigned s=0;s<N;s++) {
+            peer_node_pool_progress(pools[s],test_time+20*NS);
+            for(unsigned w=0;w<count;w++)
+                if(s || w) peer_node_pool_worker_progress(&pools[s]->worker[w]);
+        }
+        for(unsigned w=0;w<count;w++) {
+            struct peer_node_lane_info info=p->worker[w].lanes[0].info;
+            assert(peer_node_pool_lane_valid(&p->worker[w],info.slot,info.instance));
+        }
+    }
+    assert(atomic_load(&p->lease_deadline[0])>previous);
+    assert(atomic_load(&stalled->commands.tail)==command_tail);
+    assert(!stalled->pending_valid[0]);
+    assert(peer_node_pool_transport_ready(p));
+
+    /* Publication stays bounded by both authority and the actual peer
+     * heartbeat. It never creates an independent grace period. */
+    peer_node_pool_progress(p,test_time+NS/2);
+    assert(atomic_load(&p->lease_deadline[0])==test_time+NS/2);
+    peer_node_pool_progress(p,test_time+20*NS);
+    uint64_t deadline=atomic_load(&p->lease_deadline[0]);
+    assert(deadline==peer_control_session_lease_deadline(p->peers[0].control->session));
+    struct peer_node_lane_info info=stalled->lanes[0].info;
+    assert(peer_node_pool_lane_valid(stalled,info.slot,info.instance));
+    uint64_t saved=test_time;test_time=deadline;
+    assert(peer_node_pool_lane_write(stalled,info.slot,info.instance,"x",1)==-ESTALE);
+    test_time=saved;
+    assert(!peer_node_pool_lane_ready(stalled,info.slot,info.instance));
+}
 int main(int argc,char **argv)
 {
     assert(argc<=3);count=argc>1?(unsigned)strtoul(argv[1],NULL,10):16;assert(count && count<=WORKERS);
@@ -202,6 +241,7 @@ int main(int argc,char **argv)
         remote=((struct nic *)pools[0]->worker[w].lanes[a->slot].connection)->remote;
         assert(read_bytes(remote,&out,1)==1 && out=='a');
     }
+    stalled_worker_does_not_stall_lease_renewal();
     /* Pod count is independent of the transport resource slope. */
     base[8]='2';
     for(unsigned i=0;i<32;i++)n+=(size_t)sprintf(base+n,"pod=00000000-0000-0000-0000-%012u,node-%c,bench,default,10.1.%u.%u,pod-%u\n",i+1,'a'+i%N,i%N,i+1,i);

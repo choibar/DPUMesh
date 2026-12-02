@@ -24,7 +24,6 @@ struct command {
     enum command_type type;
     struct peer_node_lane_info info;
     struct peer_verbs_endpoint endpoint;
-    uint64_t deadline;
 };
 struct completion {
     unsigned slot, worker;
@@ -37,7 +36,7 @@ struct command_queue { _Atomic unsigned head, tail; struct command entries[QUEUE
 struct event_queue { _Atomic unsigned head, tail; struct completion entries[QUEUE]; };
 struct worker_lane {
     void *connection;
-    uint64_t instance, deadline;
+    uint64_t instance;
     struct peer_node_lane_info info;
     int granted, attached, claimed, enabled;
 };
@@ -49,6 +48,7 @@ struct peer_node_pool_worker {
     struct command pending[POOLS];
     int pending_valid[POOLS];
     _Atomic int stopped, h2_ready[POOLS], failed[POOLS], admission[POOLS];
+    const _Atomic uint64_t *lease_deadline;
     uint64_t (*now_ns)(void *);
     void *now_ctx;
     struct peer_authority *authority;
@@ -63,7 +63,7 @@ struct control {
 struct node_peer {
     int used, seen, valid, client, prepared, remote_params, params_sent, opened, retiring, granted;
     unsigned local;
-    uint64_t instance, revision, created, renewed;
+    uint64_t instance, revision, created, command_at;
     char node[DMESH_K8S_NAME_MAX];
     uint8_t key[32], association[16];
     uint32_t ip, spi[2];
@@ -84,6 +84,9 @@ struct peer_node_pool {
     struct peer_node_pool_worker worker[WORKERS];
     struct control controls[2*POOLS];
     struct node_peer peers[POOLS];
+    /* Control owns lease publication; workers only read it. Unlike resource
+     * commands, a renewal must not wait for every owner's event loop. */
+    _Atomic uint64_t lease_deadline[POOLS];
     uint8_t key[32];
     uint64_t generation, authority_generation, now, deadline;
     int deployment_valid;
@@ -106,6 +109,15 @@ static struct node_peer *by_token(struct peer_node_pool *p, struct peer_assoc_to
         if (p->peers[i].opened && token_equal(p->peers[i].token, token)) return &p->peers[i];
     return NULL;
 }
+static void publish_lease(struct peer_node_pool *p, struct node_peer *peer)
+{
+    uint64_t deadline=p->deadline;
+    uint64_t control=peer->control ? peer_control_session_lease_deadline(peer->control->session) : 0;
+    if(control<deadline) deadline=control;
+    _Atomic uint64_t *published=&p->lease_deadline[peer-p->peers];
+    if(atomic_load_explicit(published,memory_order_relaxed)!=deadline)
+        atomic_store_explicit(published,deadline,memory_order_release);
+}
 /* Publish one command to every owner only when all bounded mailboxes fit.
  * The dispatcher advances the association only after every Wi acknowledges. */
 static int submit(struct peer_node_pool *p, struct node_peer *peer, enum command_type type)
@@ -118,19 +130,16 @@ static int submit(struct peer_node_pool *p, struct node_peer *peer, enum command
     }
     unsigned slot=(unsigned)(peer-p->peers);
     peer->waiting=type; peer->remaining=p->cfg.workers;
+    peer->command_at=p->now;
     peer->worker_done=peer->worker_status=0;
     for (unsigned i=0;i<p->cfg.workers;i++) {
         struct command_queue *q=&p->worker[i].commands;
         unsigned tail=atomic_load_explicit(&q->tail,memory_order_relaxed);
         struct command c={.slot=slot,.instance=peer->instance,.type=type,
-            .deadline=p->deadline,.endpoint=peer->endpoint[i]};
+            .endpoint=peer->endpoint[i]};
         c.info=(struct peer_node_lane_info){.slot=slot,.instance=peer->instance,
             .revision=peer->revision,.worker=i,.workers=p->cfg.workers,.client=(uint8_t)peer->client};
         strcpy(c.info.node,p->cfg.node); strcpy(c.info.peer,peer->node); strcpy(c.info.cluster,p->cfg.cluster);
-        if (type==GRANT && peer->control) {
-            uint64_t control=peer_control_session_lease_deadline(peer->control->session);
-            if(control<c.deadline) c.deadline=control;
-        }
         if (type==ENABLE) {
             const struct peer_sec_lane *lane=&peer->lane[i];
             c.endpoint=(struct peer_verbs_endpoint){.qpn=lane->qpn[1-peer->local],
@@ -163,7 +172,7 @@ static int worker_command(struct peer_node_pool_worker *w, const struct command 
         return w->driver.carrier->established(lane->connection);
     case GRANT:
         if (atomic_load(&w->stopped) || w->driver.carrier->established(lane->connection)!=1) return -1;
-        lane->granted=1; lane->deadline=c->deadline; return 1;
+        lane->granted=1; return 1;
     case BLOCK:
         lane->granted=0; atomic_store(&w->admission[c->slot],0);
         atomic_store(&w->h2_ready[c->slot],0); return 1;
@@ -220,9 +229,17 @@ static struct worker_lane *io_lane(struct peer_node_pool_worker *w,unsigned slot
 {
     if (!w || slot>=POOLS) return NULL;
     struct worker_lane *l=&w->lanes[slot];
-    if (l->instance!=instance || !l->granted || !atomic_load_explicit(&w->admission[slot],memory_order_acquire) || atomic_load(&w->stopped) ||
-        w->now_ns(w->now_ctx)>=l->deadline) {
-        atomic_store(&w->h2_ready[slot],0); return NULL;
+    uint64_t now=w->now_ns(w->now_ctx);
+    int admission=atomic_load_explicit(&w->admission[slot],memory_order_acquire);
+    int stopped=atomic_load(&w->stopped);
+    uint64_t deadline=atomic_load_explicit(&w->lease_deadline[slot],memory_order_acquire);
+    if (l->instance!=instance || !l->granted || !admission || stopped || now>=deadline) {
+        if (atomic_exchange(&w->h2_ready[slot],0))
+            fprintf(stderr,"[node pool] LANE_UNAVAILABLE worker=%u slot=%u instance=%llu expected=%llu granted=%d admission=%d stopped=%d now_ns=%llu deadline_ns=%llu expired=%d\n",
+                w->id,slot,(unsigned long long)l->instance,(unsigned long long)instance,
+                l->granted,admission,stopped,(unsigned long long)now,
+                (unsigned long long)deadline,now>=deadline);
+        return NULL;
     }
     return l;
 }
@@ -549,6 +566,7 @@ static struct control *open_control(struct peer_node_pool *p,void *connection,in
 static void retire(struct peer_node_pool *p,struct node_peer *peer)
 {
     peer->retiring=1; peer->valid=0;
+    atomic_store_explicit(&p->lease_deadline[peer-p->peers],0,memory_order_release);
     /* Close the producer gate before the worker can consume a queued BLOCK.
      * A delayed completion of an earlier GRANT must not reopen this gate. */
     for(unsigned i=0;i<p->cfg.workers;i++) {
@@ -624,15 +642,23 @@ static void worker_events(struct peer_node_pool *p)
                 fprintf(stderr,"[node pool] RDMA_BOOTSTRAP_READY peer=%s worker=%u qpn=%u instance=%llu\n",
                     peer->node,owner,peer->endpoint[owner].qpn,(unsigned long long)peer->instance);
             if(--peer->remaining) continue;
+            if(p->now-peer->command_at>NS/2 || peer->worker_status)
+                fprintf(stderr,"[node pool] WORKER_COMMAND_DONE peer=%s command=%u status=%d elapsed_ns=%llu now_ns=%llu authority_deadline_ns=%llu control_deadline_ns=%llu\n",
+                    peer->node,(unsigned)e.type,peer->worker_status,
+                    (unsigned long long)(p->now-peer->command_at),(unsigned long long)p->now,
+                    (unsigned long long)p->deadline,(unsigned long long)(peer->control ?
+                        peer_control_session_lease_deadline(peer->control->session) : 0));
             peer->waiting=0; peer->worker_done=1; peer->completed=e.type;
             if(e.type==PREPARE) peer->prepared=1; /* Includes failed, possibly quarantined handles. */
             else if(e.type==BLOCK && !peer->worker_status) peer->blocked=1;
             else if(e.type==DESTROY && !peer->worker_status) peer->destroyed=1;
             else if(e.type==GRANT && !peer->worker_status) {
-                peer->granted=1; peer->renewed=p->deadline;
-                if(peer->valid && !peer->retiring && peer_association_admit(p->registry,peer->token,p->now))
+                peer->granted=1;
+                if(peer->valid && !peer->retiring && peer_association_admit(p->registry,peer->token,p->now)) {
+                    publish_lease(p,peer);
                     for(unsigned i=0;i<p->cfg.workers;i++)
                         atomic_store_explicit(&p->worker[i].admission[e.slot],1,memory_order_release);
+                }
             } else if(e.type==FORGET && !peer->worker_status) {
                 if(peer->opened) peer_association_release(p->registry,peer->token);
                 memset(peer,0,sizeof(*peer));
@@ -808,7 +834,10 @@ int peer_node_pool_progress(struct peer_node_pool *p,uint64_t deadline)
         if(peer->opened) {
             for(unsigned source=0;source<3;source++) peer_association_renew(p->registry,peer->token,source,
                 p->authority_generation,source==2?peer_control_session_lease_deadline(peer->control->session):deadline,p->now);
-            if(peer_association_admit(p->registry,peer->token,p->now) && !peer->waiting && peer->renewed!=deadline) submit(p,peer,GRANT);
+            if(peer_association_admit(p->registry,peer->token,p->now)) {
+                if(peer->granted) publish_lease(p,peer);
+                else if(!peer->waiting) submit(p,peer,GRANT);
+            }
         }
         drive_request(p,peer);
         if(!peer->opened && p->now-peer->created>30*NS) retire(p,peer);
@@ -875,6 +904,7 @@ int peer_node_pool_new(const struct peer_node_pool_config *cfg,struct peer_node_
     for(unsigned i=0;i<cfg->workers;i++) {
         p->worker[i].driver=cfg->drivers[i]; p->worker[i].now_ns=p->cfg.now_ns;
         p->worker[i].now_ctx=cfg->now_ctx; p->worker[i].authority=cfg->authority; p->worker[i].id=i;
+        p->worker[i].lease_deadline=p->lease_deadline;
     }
     struct peer_assoc_limits limits={.pairs=POOLS,.lanes=POOLS*cfg->workers,.sas=2*POOLS,
         .setup_timeout_ns=30*NS,.overlap_ns=2*NS};
