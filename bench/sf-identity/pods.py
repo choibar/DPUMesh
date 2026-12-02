@@ -6,6 +6,9 @@ The Pod spec names no device, host path or privilege. The DRA driver's CDI
 edits give the container its SF's uverbs node, DPUMESH_DEV and read-only
 mounts of the DOCA runtime and the DPUMesh build; CAP_IPC_LOCK covers memory
 registration. Nothing the Pod sets says who it is: the DPU names it by its SF.
+--restricted instead runs the Pod at the Pod Security "restricted" level
+(non-root, no capability at all): the node's container runtime then has to
+grant an unlimited memlock (containerd LimitMEMLOCK=infinity).
 
     pods.py server            # gRPC server (channel-bench) + Service
     pods.py client <ip:port>  # gRPC client: verified RPCs for a while, repeated
@@ -18,9 +21,14 @@ NAMESPACE = "sf-bench"
 LIBRARY_PATH = "/opt/dpumesh/lib:/opt/mellanox/doca/lib/x86_64-linux-gnu"
 
 
-def pod(name, node, image, command, env, user, labels):
+def pod(name, node, image, command, env, user, labels, restricted=False):
     security = {"allowPrivilegeEscalation": False, "privileged": False,
                 "capabilities": {"drop": ["ALL"], "add": ["IPC_LOCK"]}}
+    if restricted:
+        security = {"allowPrivilegeEscalation": False, "privileged": False,
+                    "runAsNonRoot": True, "capabilities": {"drop": ["ALL"]},
+                    "seccompProfile": {"type": "RuntimeDefault"}}
+        user = 1002 if user is None else user
     if user is not None:
         security["runAsUser"] = user
     return {
@@ -53,8 +61,13 @@ def main():
     p.add_argument("--image", default="dpumesh-sf-app:1")
     p.add_argument("--user", type=int, default=None, help="runAsUser (default: the image's)")
     p.add_argument("--app", choices=["grpc", "hello"], default="grpc")
+    p.add_argument("--restricted", action="store_true",
+                   help="Pod Security restricted: non-root, no capability (needs the node's unlimited memlock)")
     a = p.parse_args()
-    items = [{"apiVersion": "v1", "kind": "Namespace", "metadata": {"name": NAMESPACE}},
+    namespace = {"name": NAMESPACE}
+    if a.restricted:   # the API server itself refuses any Pod above that level
+        namespace["labels"] = {"pod-security.kubernetes.io/enforce": "restricted"}
+    items = [{"apiVersion": "v1", "kind": "Namespace", "metadata": namespace},
              {"apiVersion": "resource.k8s.io/v1", "kind": "ResourceClaimTemplate",
               "metadata": {"name": "sf", "namespace": NAMESPACE},
               "spec": {"spec": {"devices": {"requests": [
@@ -66,7 +79,7 @@ def main():
                  else "exec /opt/dpumesh/bin/hello_dpumesh_server")
         items.append(pod(name, a.node, a.image,
                          f'export DPUMESH_SERVICE="$DPUMESH_POD_IP:{port}"; {serve}',
-                         {}, a.user, {"app": "sf-server"}))
+                         {}, a.user, {"app": "sf-server"}, a.restricted))
         items.append({"apiVersion": "v1", "kind": "Service",
                       "metadata": {"name": "sf-server", "namespace": NAMESPACE},
                       "spec": {"selector": {"app": "sf-server"},
@@ -83,7 +96,7 @@ def main():
         else:
             run = f'while true; do /opt/dpumesh/bin/hello_dpumesh {a.target} "hello from $HOSTNAME"; sleep 2; done'
             env = {}
-        items.append(pod(name, a.node, a.image, run, env, a.user, {"app": "sf-client"}))
+        items.append(pod(name, a.node, a.image, run, env, a.user, {"app": "sf-client"}, a.restricted))
     print(json.dumps({"apiVersion": "v1", "kind": "List", "items": items}, indent=1))
 
 

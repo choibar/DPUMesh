@@ -25,6 +25,11 @@ arrives.
 1. DPU: `sudo scripts/create_sf.sh -p 1 -s <n> -o 100 -R` (host PF1 needs
    `PF_TOTAL_SF`/`PF_SF_BAR_SIZE` in firmware). The pool is fixed before the
    proxy and the driver start: both read it once.
+   Node: for non-root Pods (`pods.py --restricted`) the container runtime
+   grants an unlimited memlock, e.g.
+   `/etc/systemd/system/containerd.service.d/50-dpumesh-memlock.conf` with
+   `[Service] LimitMEMLOCK=infinity`, then restart containerd; otherwise the
+   Pods keep `CAP_IPC_LOCK` and run as root inside the container.
 2. Host: `make lib examples`, build `channel-bench`
    (`integrations/grpc/go`, output `build/bin/channel-bench`) and the driver
    (`cd node/dra && go build -o ~/sf-identity-kit/dpumesh-dra .`),
@@ -49,7 +54,8 @@ arrives.
 | Client container opens the server's SF | refused: only its own uverbs node exists (`DOCA_ERROR_NOT_FOUND`) |
 | Pod serves at another Pod's address | refused by the DPU (`permission denied`) |
 | Pod claims another Pod's IP (`DPUMESH_POD_IP`) | the DPU stamped its registered IP (10.244.0.24); the proxy saw that address |
-| Container as non-root (uid 1002) with `IPC_LOCK` added | fails: the process has no effective capability (CapEff 0) and the Comch client does not start (`DOCA_ERROR_INITIALIZATION`) |
+| Container as non-root (uid 1002) with `IPC_LOCK` added, containerd memlock 8 MiB | fails: the process has no effective capability (CapEff 0) and the Comch client does not start (`DOCA_ERROR_INITIALIZATION`) |
+| `--restricted` Pods (namespace enforces Pod Security restricted: uid 1002, no capability, RuntimeDefault seccomp), containerd `LimitMEMLOCK=infinity` | both registered by their SF; gRPC 17,233 RPCs in 5 s, 0 errors |
 
 The native `hello_dpumesh` example (L4, no HTTP) was refused by the proxy
 (`dmesh DMA backend gone`): no backend flow to the server was open when it
