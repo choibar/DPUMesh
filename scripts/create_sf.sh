@@ -13,6 +13,8 @@
 #       sfnum that does not exist is skipped). Refused by the kernel while a
 #       host process still holds the SF.
 #   -n  dry run: print the commands instead of running them
+#   -R  create the SFs without RoCE: a Pod's SF (the DRA pool, one SF per Pod)
+#       needs only Comch and DMA, so the Pod gets no RDMA network path
 #
 # Each new SF gets a locally administered, deterministic MAC
 # 02:d0:<pf>:<sfnum hi>:<sfnum lo>:<node byte> (node byte from
@@ -42,16 +44,18 @@ NUM_SF=""
 FIRST=0
 DELETE=0
 DRY=0
+ROCE=""
 
-usage() { sed -n '2,24p' "$0"; exit 2; }
+usage() { sed -n '2,25p' "$0"; exit 2; }
 
-while getopts "p:s:o:dnh" opt; do
+while getopts "p:s:o:dnRh" opt; do
     case $opt in
         p) PF_IDX=$OPTARG ;;
         s) NUM_SF=$OPTARG ;;
         o) FIRST=$OPTARG ;;
         d) DELETE=1 ;;
         n) DRY=1 ;;
+        R) ROCE="roce false" ;;
         *) usage ;;
     esac
 done
@@ -132,7 +136,8 @@ for (( sf = FIRST; sf < LAST; sf++ )); do
             [[ -n "$idx" ]] || { echo "error: sfnum $sf not visible after port add" >&2; exit 1; }
         fi
     fi
-    run "$MLXDEVM" port function set "pci/$PCI_ADDR/$idx" hw_addr "$(sf_mac "$sf")" trust off state active
+    # shellcheck disable=SC2086  # ROCE is empty or two words
+    run "$MLXDEVM" port function set "pci/$PCI_ADDR/$idx" hw_addr "$(sf_mac "$sf")" trust off $ROCE state active
 done
 
 echo "done: sfnum $FIRST..$((LAST - 1)) on PF $PF_IDX ($created created, $existing already existed)"
