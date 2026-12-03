@@ -28,6 +28,22 @@ class NodePoolContract(unittest.TestCase):
         self.assertIn("bench/server=10.96.0.1:8080\n",projected)
         self.assertIn("endpoint=bench/server,10.1.0.1:8080,"+p["metadata"]["uid"],projected)
 
+    def test_dra_binding_preserves_node_pool_service_validation(self):
+        p,s,e=self.topology()
+        p["metadata"]["labels"]={"app":"server"}
+        s["spec"]["selector"]={"app":"server"}
+        claim={"status":{"allocation":{"devices":{"results":[
+            {"driver":"function.dpumesh.io","pool":"b","device":"sf-305"}]}},
+            "reservedFor":[{"resource":"pods","uid":p["metadata"]["uid"]}]}}
+        body=build_body(1,[],[p],[s],[e],[],node_pool=True,claims=[claim])
+        binding="function=b,305,"+p["metadata"]["uid"]+",backend,server\n"
+        self.assertIn(binding,body)
+        self.assertIn("endpoint=bench/server,"+p["metadata"]["uid"],body)
+        s["spec"]["ports"][0]["targetPort"]=9090
+        body=build_body(2,[],[p],[s],[e],[],node_pool=True,claims=[claim])
+        self.assertIn(binding,body)
+        self.assertNotIn("endpoint=",body)
+
     def test_unsupported_service_and_slice_ports_never_advertise_a_replica(self):
         p,s,e=self.topology()
         for port in [{"port":8080,"targetPort":9090},{"port":8080,"targetPort":"grpc"},{"port":8080,"protocol":"UDP"}]:

@@ -107,6 +107,43 @@ static const char *rpc_src="11111111-1111-1111-1111-111111111111";
 static const char *rpc_dst="22222222-2222-2222-2222-222222222222";
 static const char *rpc_new="33333333-3333-3333-3333-333333333333";
 static const char *rpc_local="44444444-4444-4444-4444-444444444444";
+static void function_rpc_contract(struct peer_node_pool *p[2], struct peer_authority *authority[2],
+    struct peer_node_lane_info info[2])
+{
+    uint8_t nonce[32]={1};
+    assert(!peer_authority_register_function(authority[1],101,1,305,nonce));
+    nonce[0]=2;
+    assert(!peer_authority_register_function(authority[0],100,1,306,nonce));
+    struct peer_local_registration r;
+    assert(peer_authority_session(authority[1],101,1,&r));
+    struct peer_flow_origin origin={.session_id=101,.session_epoch=1,
+        .generation=r.peer.generation,.channel_slot=r.peer.slot};
+    strcpy(origin.pod_uid,r.identity.pod_uid);
+    strcpy(origin.namespace_name,r.identity.namespace_name);
+    strcpy(origin.service_account,r.identity.service_account);
+    uint32_t vip=htonl(0x0a600001),endpoint=htonl(0x0a010001);
+    struct peer_node_rpc tx,rx,backend;
+    assert(!peer_node_pool_rpc_source(&p[1]->worker[0],info[1].slot,info[1].instance,
+        &origin,vip,8080,endpoint,8080,&tx));
+    assert(!peer_node_pool_rpc_destination(&p[0]->worker[0],info[0].slot,info[0].instance,
+        rpc_src,rpc_dst,8080,rpc_service_uid,vip,8080,&rx));
+    assert(!peer_node_pool_rpc_backend(&rx,&backend));
+    for(unsigned s=0;s<2;s++) peer_authority_retire_sealed(authority[s]);
+    assert(peer_node_pool_rpc_validate(&tx) && peer_node_pool_rpc_validate(&rx));
+    assert(!peer_authority_release_function(authority[1],305,rpc_src));
+    assert(!peer_node_pool_rpc_active(&tx));
+    assert(peer_node_pool_rpc_active(&backend));
+    assert(!peer_authority_release_function(authority[0],306,rpc_dst));
+    assert(!peer_node_pool_rpc_active(&rx) && !peer_node_pool_rpc_active(&backend));
+    peer_node_pool_rpc_release(&tx);
+    peer_node_pool_rpc_release(&rx);
+    peer_node_pool_rpc_release(&backend);
+    assert(!peer_authority_retired_done(authority[1],101,1));
+    assert(!peer_authority_retired_done(authority[0],100,1));
+    assert(peer_authority_release_function(authority[1],305,rpc_src));
+    assert(peer_authority_release_function(authority[0],306,rpc_dst));
+    assert(peer_node_pool_transport_ready(p[0]) && peer_node_pool_transport_ready(p[1]));
+}
 static struct peer_flow_origin register_rpc(struct peer_authority *authority,unsigned side,
     const char *uid,const char *ip,uint64_t session,uint64_t generation)
 {
@@ -300,9 +337,12 @@ int main(int argc,char **argv)
         "endpoint=bench/server,%s\n"
         "service=bench/server-alias,10.96.0.2:8080,66666666-6666-6666-6666-666666666666\n"
         "endpoint=bench/server-alias,%s\n",rpc_src,rpc_dst,rpc_local,rpc_dst,rpc_dst);
+    n+=(size_t)sprintf(base+n,"function=node-b,305,%s,caller,-\n"
+        "function=node-a,306,%s,backend,server\n",rpc_src,rpc_dst);
     base[8]='2';memcpy(doc,base,n);signed_len=n;sign_doc(doc,&signed_len,signer);
     for(unsigned s=0;s<2;s++) assert(peer_authority_adopt(authority[s],doc,signed_len,keys)==DMESH_TOPOLOGY_ADOPTED);
     pump(p,100);assert(fake[0].prepared==1 && fake[1].prepared==1);
+    function_rpc_contract(p,authority,info);
     rpc_contract(p,authority,info,base,n,signer,keys);
     for(unsigned s=0;s<2;s++) {
         unsigned controls=0;
