@@ -1,0 +1,90 @@
+From 5cf6f2b0cb719dcd13e296b22ecdca7e85f5852d Mon Sep 17 00:00:00 2001
+From: jukebox03 <jukebox0312@gmail.com>
+Date: Wed, 18 Nov 2026 10:32:24 +0900
+Subject: [PATCH 2/2] dmesh: DMESH_TCP_STEAL=1 serves the TCP entrance on one
+ work-stealing runtime of DMESH_NUM_WORKERS threads
+
+---
+ linkerd2-proxy/src/main.rs | 51 +++++++++++++++++++++++++++++++++++---
+ 1 file changed, 47 insertions(+), 4 deletions(-)
+
+diff --git a/linkerd2-proxy/src/main.rs b/linkerd2-proxy/src/main.rs
+index 21d84343..5d6661eb 100644
+--- a/linkerd2-proxy/src/main.rs
++++ b/linkerd2-proxy/src/main.rs
+@@ -249,13 +249,20 @@ fn main() {
+         }
+ 
+         // TCP entrance: the acceptor on this runtime, one pinned worker per
+-        // DMESH_NUM_WORKERS serving the connections it places there.
++        // DMESH_NUM_WORKERS serving the connections it places there; with
++        // DMESH_TCP_STEAL=1, one work-stealing runtime of DMESH_NUM_WORKERS
++        // threads serving them all (a connection's tasks run on any of them).
+         #[cfg(feature = "doca")]
+         if let Some(addr) = dmesh_tcp_listen {
++            let steal = std::env::var("DMESH_TCP_STEAL").as_deref() == Ok("1");
++            let queues = if steal { 1 } else { num_workers };
+             let (senders, receivers): (Vec<_>, Vec<_>) =
+-                (0..num_workers).map(|_| mpsc::unbounded_channel()).unzip();
++                (0..queues).map(|_| mpsc::unbounded_channel()).unzip();
+             match app.spawn_dmesh_tcp(addr, senders) {
+-                Ok(bound) => info!("dmesh TCP entrance on {bound}, {num_workers} workers"),
++                Ok(bound) => info!(
++                    "dmesh TCP entrance on {bound}, {num_workers} workers{}",
++                    if steal { " (work-stealing)" } else { "" }
++                ),
+                 Err(error) => {
+                     eprintln!("Failed to bind DMESH_TCP_LISTEN: {error}");
+                     std::process::exit(1);
+@@ -263,7 +270,11 @@ fn main() {
+             }
+             for (i, conns) in receivers.into_iter().enumerate() {
+                 let serve = app.dmesh_tcp_serve_future(i, conns);
+-                spawn_worker(i, worker_cores[i], flow_instr, serve);
++                if steal {
++                    spawn_stealing_workers(num_workers, serve);
++                } else {
++                    spawn_worker(i, worker_cores[i], flow_instr, serve);
++                }
+             }
+         }
+ 
+@@ -362,3 +373,35 @@ where
+         })
+         .expect("spawn dmesh shard thread");
+ }
++
++/// Starts the TCP entrance's work-stealing runtime: `n` worker threads named
++/// `dmesh-shard-{i}` (start.sh pins each to its own CPU, as it pins the
++/// shards), sharing one queue of tasks; `serve` runs on the thread that drives
++/// the runtime (`dmesh-tcp`, pinned with the proxy's other threads) and spawns
++/// each connection onto it.
++#[cfg(feature = "doca")]
++fn spawn_stealing_workers<F>(n: usize, serve: F)
++where
++    F: std::future::Future<Output = ()> + Send + 'static,
++{
++    std::thread::Builder::new()
++        .name("dmesh-tcp".into())
++        .spawn(move || {
++            let next = std::sync::atomic::AtomicUsize::new(0);
++            let rt = tokio::runtime::Builder::new_multi_thread()
++                .worker_threads(n)
++                .thread_name_fn(move || {
++                    let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
++                    format!("dmesh-shard-{i}")
++                })
++                .enable_all()
++                .build()
++                .expect("dmesh tcp runtime");
++            rt.block_on(async move {
++                dmesh_doca::backend::register_worker(0);
++                info!(workers = n, "dmesh tcp work-stealing runtime running");
++                serve.await;
++            });
++        })
++        .expect("spawn dmesh tcp runtime thread");
++}
+-- 
+2.43.0
+

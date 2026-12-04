@@ -1,0 +1,753 @@
+From de1966ab4068881ccf0cfe0c0c393732745d4cea Mon Sep 17 00:00:00 2001
+From: jukebox03 <jukebox0312@gmail.com>
+Date: Fri, 4 Dec 2026 22:02:55 +0900
+Subject: [PATCH] dmesh: Linkerd as is over DPUMesh's DMA transport
+ (DMESH_DMA_CONNECT, DMESH_NETNS)
+
+---
+ Cargo.toml                              |   2 +
+ linkerd/app/Cargo.toml                  |   9 ++
+ linkerd/app/core/Cargo.toml             |   5 +
+ linkerd/app/core/src/dmesh_connect.rs   | 154 ++++++++++++++++++++++
+ linkerd/app/core/src/lib.rs             |   2 +
+ linkerd/app/inbound/Cargo.toml          |   2 +
+ linkerd/app/inbound/src/server.rs       |  11 +-
+ linkerd/app/outbound/Cargo.toml         |   2 +
+ linkerd/app/outbound/src/tcp/connect.rs |  20 +++
+ linkerd/app/src/dmesh.rs                | 162 ++++++++++++++++++++++++
+ linkerd/app/src/lib.rs                  |  44 +++++++
+ linkerd/doca/src/lib.rs                 |  14 ++
+ linkerd2-proxy/Cargo.toml               |   2 +
+ linkerd2-proxy/src/main.rs              |  89 +++++++++++++
+ 14 files changed, 517 insertions(+), 1 deletion(-)
+ create mode 100644 linkerd/app/core/src/dmesh_connect.rs
+ create mode 100644 linkerd/app/src/dmesh.rs
+
+diff --git a/Cargo.toml b/Cargo.toml
+index 26bcd317..244c5632 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -16,6 +16,8 @@ members = [
+     "linkerd/app",
+     "linkerd/conditional",
+     "linkerd/distribute",
++    "linkerd/dmesh-routing",
++    "linkerd/doca",
+     "linkerd/dns/name",
+     "linkerd/dns",
+     "linkerd/duplex",
+diff --git a/linkerd/app/Cargo.toml b/linkerd/app/Cargo.toml
+index d6899f85..905cd70a 100644
+--- a/linkerd/app/Cargo.toml
++++ b/linkerd/app/Cargo.toml
+@@ -15,8 +15,17 @@ This is used by tests and the executable.
+ allow-loopback = ["linkerd-app-outbound/allow-loopback"]
+ log-streaming = ["linkerd-app-admin/log-streaming"]
+ pprof = ["linkerd-app-admin/pprof"]
++# Linkerd as is over DPUMesh's DMA transport (DPUMesh measurement/strawman-cores): host connections arrive over DMA
++# and reach their destination's server over DMA; the proxy's stacks are unchanged.
++doca = [
++    "dep:dmesh-doca",
++    "linkerd-app-core/doca",
++    "linkerd-app-inbound/doca",
++    "linkerd-app-outbound/doca",
++]
+ 
+ [dependencies]
++dmesh-doca = { path = "../doca", optional = true }
+ futures = { version = "0.3", default-features = false }
+ hyper-util = { workspace = true }
+ linkerd-app-admin = { path = "./admin" }
+diff --git a/linkerd/app/core/Cargo.toml b/linkerd/app/core/Cargo.toml
+index 5c791988..91256f6d 100644
+--- a/linkerd/app/core/Cargo.toml
++++ b/linkerd/app/core/Cargo.toml
+@@ -12,7 +12,12 @@ This crate conglomerates proxy configuration, runtime administration, etc,
+ independently of the inbound and outbound proxy logic.
+ """
+ 
++[features]
++# DPUMesh DMA connections for Linkerd as is on the DPU (dmesh_connect)
++doca = ["dep:dmesh-doca"]
++
+ [dependencies]
++dmesh-doca = { path = "../../doca", optional = true }
+ drain = { workspace = true, features = ["retain"] }
+ http = { workspace = true }
+ http-body = { workspace = true }
+diff --git a/linkerd/app/core/src/dmesh_connect.rs b/linkerd/app/core/src/dmesh_connect.rs
+new file mode 100644
+index 00000000..6cadbb6b
+--- /dev/null
++++ b/linkerd/app/core/src/dmesh_connect.rs
+@@ -0,0 +1,154 @@
++//! Connections to a host server over DPUMesh's DMA transport, for Linkerd as is
++//! on the DPU (DPUMesh measurement/strawman-cores: "transport only DMA").
++//!
++//! A host process that serves a port over DPUMesh LISTENs on the DPU's
++//! dispatcher; a connection to that address is a BACKEND-mode DMA flow the host
++//! opens on request. [`DmeshOrTcp`] wraps the proxy's TCP connector: for such
++//! an address it asks the dispatcher for a flow and returns the flow's
++//! [`dmesh_doca::DmeshIo`] (published by the acceptor in `linkerd_app::dmesh`),
++//! for any other address it dials TCP as before. Nothing else in the stacks
++//! changes: one connection per endpoint as the stack asks for it, the stack's
++//! own timeouts and reconnects.
++//!
++//! `DMESH_DMA_CONNECT` says which side's connections use DMA:
++//! - `outbound` (per node): the outbound side's connections to DMA servers;
++//!   other addresses keep TCP (DPUMesh's DmeshOrTcp does the same);
++//! - `inbound` (per pod): the inbound side's connections to its pod's
++//!   application, DMA only (a non-DMA target is refused, so a call can never
++//!   leave over the network unseen); the outbound side keeps TCP, so a call
++//!   reaches the server pod's proxy and not its application directly;
++//! - unset or `none`: no DMA connections.
++
++use crate::{
++    io, svc,
++    transport::addrs::{ClientAddr, Local, Remote, ServerAddr},
++};
++use std::{
++    collections::HashMap,
++    future::Future,
++    net::SocketAddr,
++    pin::Pin,
++    sync::{Mutex, OnceLock},
++    task::{Context, Poll},
++    time::Duration,
++};
++
++/// The side of the proxy a connector serves.
++#[derive(Copy, Clone, Debug, PartialEq, Eq)]
++pub enum Side {
++    Outbound,
++    Inbound,
++}
++
++/// Which side connects over DMA (`DMESH_DMA_CONNECT`).
++pub fn dma_side() -> Option<Side> {
++    static SIDE: OnceLock<Option<Side>> = OnceLock::new();
++    *SIDE.get_or_init(|| match std::env::var("DMESH_DMA_CONNECT").as_deref() {
++        Ok("outbound") => Some(Side::Outbound),
++        Ok("inbound") => Some(Side::Inbound),
++        _ => None,
++    })
++}
++
++/// The DMA worker a server address's flows are requested on: the workers in
++/// turn, in the order the addresses are first connected (so the servers spread
++/// over the workers), the same worker for every later connection to it.
++fn worker_of(addr: SocketAddr) -> usize {
++    static WORKERS: OnceLock<usize> = OnceLock::new();
++    static ASSIGNED: OnceLock<Mutex<HashMap<SocketAddr, usize>>> = OnceLock::new();
++    let n = *WORKERS.get_or_init(|| {
++        std::env::var("DMESH_NUM_WORKERS")
++            .ok()
++            .and_then(|v| v.parse().ok())
++            .filter(|&n: &usize| n >= 1)
++            .unwrap_or(1)
++    });
++    let mut assigned = ASSIGNED.get_or_init(Default::default).lock().unwrap();
++    let next = assigned.len() % n;
++    *assigned.entry(addr).or_insert(next)
++}
++
++/// Waits for the host's BACKEND flow to `addr` on its worker and takes it.
++/// Bounded here only as a last resort: the stack's connect timeout ends the
++/// wait first, and its reconnect asks again (the request is idempotent at the
++/// dispatcher, a flow published meanwhile is taken then).
++async fn connect_dma(addr: SocketAddr) -> io::Result<dmesh_doca::DmeshIo> {
++    let worker = worker_of(addr);
++    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
++    loop {
++        if let Some(io) = dmesh_doca::backend::take_on_worker(worker, &addr) {
++            tracing::debug!(server.addr = %addr, worker, "Connected over a DMA backend flow");
++            return Ok(io);
++        }
++        if tokio::time::Instant::now() >= deadline {
++            return Err(io::Error::new(
++                io::ErrorKind::TimedOut,
++                "no DMA backend flow from the server",
++            ));
++        }
++        dmesh_doca::backend::request_connection(worker, addr);
++        tokio::time::sleep(Duration::from_millis(10)).await;
++    }
++}
++
++/// A TCP connector that reaches DPUMesh servers over DMA (see the module docs).
++#[derive(Clone, Debug)]
++pub struct DmeshOrTcp<C> {
++    inner: C,
++    /// Connections to DMA servers use DMA.
++    dma: bool,
++    /// Every other connection is refused.
++    dma_only: bool,
++}
++
++impl<C> DmeshOrTcp<C> {
++    pub fn new(inner: C, side: Side) -> Self {
++        let dma = dma_side() == Some(side);
++        Self {
++            inner,
++            dma,
++            dma_only: dma && side == Side::Inbound,
++        }
++    }
++}
++
++impl<T, C, I> svc::Service<T> for DmeshOrTcp<C>
++where
++    T: svc::Param<Remote<ServerAddr>>,
++    C: svc::Service<T, Response = (I, Local<ClientAddr>), Error = io::Error>,
++    C::Future: Send + Sync + 'static,
++    I: Send + Sync + 'static,
++{
++    type Response = (io::EitherIo<I, dmesh_doca::DmeshIo>, Local<ClientAddr>);
++    type Error = io::Error;
++    type Future =
++        Pin<Box<dyn Future<Output = io::Result<Self::Response>> + Send + Sync + 'static>>;
++
++    #[inline]
++    fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
++        self.inner.poll_ready(cx)
++    }
++
++    fn call(&mut self, ep: T) -> Self::Future {
++        let Remote(ServerAddr(addr)) = ep.param();
++        if self.dma && dmesh_doca::backend::is_dma(&addr) {
++            return Box::pin(async move {
++                let io = connect_dma(addr).await?;
++                let local = Local(ClientAddr(SocketAddr::from(([127, 0, 0, 1], 0))));
++                Ok((io::EitherIo::Right(io), local))
++            });
++        }
++        if self.dma_only {
++            tracing::warn!(server.addr = %addr, "not a DMA server; refusing (DMESH_DMA_CONNECT=inbound)");
++            return Box::pin(futures::future::ready(Err(io::Error::new(
++                io::ErrorKind::ConnectionRefused,
++                "not a DMA server",
++            ))));
++        }
++        let connect = self.inner.call(ep);
++        Box::pin(async move {
++            let (io, local) = connect.await?;
++            Ok((io::EitherIo::Left(io), local))
++        })
++    }
++}
+diff --git a/linkerd/app/core/src/lib.rs b/linkerd/app/core/src/lib.rs
+index 2cc487ba..6b38f254 100644
+--- a/linkerd/app/core/src/lib.rs
++++ b/linkerd/app/core/src/lib.rs
+@@ -18,6 +18,8 @@ pub mod classify;
+ pub mod config;
+ pub mod control;
+ pub mod disco_cache;
++#[cfg(feature = "doca")]
++pub mod dmesh_connect;
+ pub mod dns;
+ pub mod errors;
+ pub mod http_tracing;
+diff --git a/linkerd/app/inbound/Cargo.toml b/linkerd/app/inbound/Cargo.toml
+index cdbc921e..49a30a94 100644
+--- a/linkerd/app/inbound/Cargo.toml
++++ b/linkerd/app/inbound/Cargo.toml
+@@ -10,6 +10,8 @@ Configures and runs the inbound proxy
+ """
+ 
+ [features]
++# connections to DPUMesh servers over DMA (linkerd_app_core::dmesh_connect)
++doca = ["linkerd-app-core/doca"]
+ test-util = [
+     "linkerd-app-test",
+     "linkerd-idle-cache/test-util",
+diff --git a/linkerd/app/inbound/src/server.rs b/linkerd/app/inbound/src/server.rs
+index 23d5c8c3..dc8b0da1 100644
+--- a/linkerd/app/inbound/src/server.rs
++++ b/linkerd/app/inbound/src/server.rs
+@@ -137,7 +137,16 @@ impl Inbound<()> {
+             #[error("inbound connection must not target port {0}")]
+             struct Loop(u16);
+ 
+-            svc::stack(transport::ConnectTcp::new(*keepalive, *user_timeout))
++            let connect = transport::ConnectTcp::new(*keepalive, *user_timeout);
++            // With DPUMesh's DMA transport (Linkerd as is on the DPU, per pod): the
++            // connection to the pod's application is a DMA flow when
++            // `DMESH_DMA_CONNECT=inbound` (`linkerd_app_core::dmesh_connect`).
++            #[cfg(feature = "doca")]
++            let connect = linkerd_app_core::dmesh_connect::DmeshOrTcp::new(
++                connect,
++                linkerd_app_core::dmesh_connect::Side::Inbound,
++            );
++            svc::stack(connect)
+                 // Limits the time we wait for a connection to be established.
+                 .push_connect_timeout(*timeout)
+                 // Prevent connections that would target the inbound proxy port from looping.
+diff --git a/linkerd/app/outbound/Cargo.toml b/linkerd/app/outbound/Cargo.toml
+index 08b77399..f5897f11 100644
+--- a/linkerd/app/outbound/Cargo.toml
++++ b/linkerd/app/outbound/Cargo.toml
+@@ -10,6 +10,8 @@ Configures and runs the outbound proxy
+ """
+ 
+ [features]
++# connections to DPUMesh servers over DMA (linkerd_app_core::dmesh_connect)
++doca = ["linkerd-app-core/doca"]
+ default = []
+ allow-loopback = []
+ test-subscriber = []
+diff --git a/linkerd/app/outbound/src/tcp/connect.rs b/linkerd/app/outbound/src/tcp/connect.rs
+index f9218fe9..025c3e24 100644
+--- a/linkerd/app/outbound/src/tcp/connect.rs
++++ b/linkerd/app/outbound/src/tcp/connect.rs
+@@ -19,6 +19,7 @@ pub struct PreventLoopback<S>(S);
+ 
+ // === impl Outbound ===
+ 
++#[cfg(not(feature = "doca"))]
+ impl Outbound<()> {
+     pub fn to_tcp_connect(&self) -> Outbound<PreventLoopback<ConnectTcp>> {
+         let connect = PreventLoopback(ConnectTcp::new(
+@@ -29,6 +30,25 @@ impl Outbound<()> {
+     }
+ }
+ 
++/// With DPUMesh's DMA transport (Linkerd as is on the DPU): a connection to a
++/// DPUMesh server is a DMA flow when `DMESH_DMA_CONNECT=outbound`, every other
++/// connection TCP as above (`linkerd_app_core::dmesh_connect`).
++#[cfg(feature = "doca")]
++impl Outbound<()> {
++    pub fn to_tcp_connect(
++        &self,
++    ) -> Outbound<linkerd_app_core::dmesh_connect::DmeshOrTcp<PreventLoopback<ConnectTcp>>> {
++        let connect = linkerd_app_core::dmesh_connect::DmeshOrTcp::new(
++            PreventLoopback(ConnectTcp::new(
++                self.config.proxy.connect.keepalive,
++                self.config.proxy.connect.user_timeout,
++            )),
++            linkerd_app_core::dmesh_connect::Side::Outbound,
++        );
++        self.clone().with_stack(connect)
++    }
++}
++
+ // === impl PreventLoopback ===
+ 
+ impl<S> PreventLoopback<S> {
+diff --git a/linkerd/app/src/dmesh.rs b/linkerd/app/src/dmesh.rs
+new file mode 100644
+index 00000000..e121de31
+--- /dev/null
++++ b/linkerd/app/src/dmesh.rs
+@@ -0,0 +1,162 @@
++//! Linkerd as is on the DPU over DPUMesh's DMA transport (DPUMesh
++//! measurement/strawman-cores): the host's connections arrive over DMA instead
++//! of TCP, and nothing else changes.
++//!
++//! The DMA analogue of `serve::serve` for the outbound listener: instead of a
++//! TCP listener it consumes the [`dmesh_doca::DmeshEvent`]s of a DMA worker's
++//! driver. A CLIENT-mode flow (a host connection the pod's application opened)
++//! becomes a [`DmeshTarget`] carrying the flow's original destination (what
++//! `SO_ORIGINAL_DST` gives for an intercepted TCP connection) and a
++//! [`dmesh_doca::DmeshIo`], served by the unchanged outbound stack on a task of
++//! its own: protocol detection, discovery, routing, load balancing and mTLS as
++//! for an intercepted TCP connection. A BACKEND-mode flow (a host server's end
++//! of a connection to it) is published for the connector
++//! (`linkerd_app_core::dmesh_connect`).
++//!
++//! Unlike DPUMesh's own proxy there is no authorization at the acceptor (the
++//! destination's inbound policy is the destination's proxy's), no per-flow
++//! statistics, no connection migration.
++
++use std::future::Future;
++use std::net::SocketAddr;
++
++use dmesh_doca::{dmesh_io_pair, DmeshEvent, DmeshIo, Registrar};
++use linkerd_app_core::{
++    svc::{self, NewService, Param, ServiceExt},
++    transport::addrs::{AddrPair, ClientAddr, OrigDstAddr, Remote, ServerAddr},
++};
++use tokio::sync::mpsc;
++use tracing::{debug, debug_span, info, warn, Instrument};
++
++/// Server-side target of a DMA-received connection: the `Param`s of
++/// `linkerd_proxy_transport::orig_dst::Addrs` the outbound stack reads.
++#[derive(Clone, Debug)]
++pub struct DmeshTarget {
++    orig_dst: OrigDstAddr,
++    client: Remote<ClientAddr>,
++}
++
++impl Param<OrigDstAddr> for DmeshTarget {
++    fn param(&self) -> OrigDstAddr {
++        self.orig_dst
++    }
++}
++
++impl Param<Remote<ClientAddr>> for DmeshTarget {
++    fn param(&self) -> Remote<ClientAddr> {
++        self.client
++    }
++}
++
++impl Param<AddrPair> for DmeshTarget {
++    fn param(&self) -> AddrPair {
++        let Remote(client) = self.client;
++        AddrPair(client, ServerAddr(self.orig_dst.into()))
++    }
++}
++
++/// Serves one DMA worker's connections through the outbound stack until the
++/// event stream ends or `shutdown` completes.
++pub async fn serve<N>(
++    mut events: mpsc::UnboundedReceiver<DmeshEvent>,
++    registrar: Registrar,
++    outbound: N,
++    shutdown: impl Future,
++) where
++    N: NewService<DmeshTarget, Service = svc::BoxTcp<DmeshIo>> + Send + 'static,
++{
++    tokio::pin!(shutdown);
++    let backend_owner = dmesh_doca::backend::new_owner();
++    // slot -> published backend address, so ConnClosed can unpublish it.
++    let mut backend_slots: std::collections::HashMap<usize, SocketAddr> =
++        std::collections::HashMap::new();
++    loop {
++        let ev = tokio::select! {
++            _ = &mut shutdown => return,
++            ev = events.recv() => match ev {
++                Some(ev) => ev,
++                None => return,
++            },
++        };
++
++        match ev {
++            // A backend slot was torn down (its host process died or closed
++            // it): evict its channel so the connector does not take a dead one.
++            DmeshEvent::ConnClosed(slot) => {
++                if let Some(addr) = backend_slots.remove(&slot) {
++                    dmesh_doca::backend::unpublish(backend_owner, slot, &addr);
++                }
++            }
++            DmeshEvent::ConnError(slot) | DmeshEvent::ConnDraining(slot) => {
++                if let Some(addr) = backend_slots.get(&slot) {
++                    dmesh_doca::backend::disable(backend_owner, slot, addr);
++                }
++            }
++            // No migration here: a connection stays where the dispatcher put it.
++            DmeshEvent::ConnMigrate(_) => {}
++            DmeshEvent::ConnReady(slot, flow) => {
++                let peer = SocketAddr::V4(flow.src);
++                let (io, handle) = dmesh_io_pair(peer);
++                // The driver pumps the flow's received bytes into `io` and
++                // publishes what the stack writes to it.
++                if registrar
++                    .send((slot, flow.key, flow.location, handle))
++                    .is_err()
++                {
++                    warn!("dmesh driver gone; stopping acceptor");
++                    return;
++                }
++
++                if flow.is_backend {
++                    let addr = SocketAddr::V4(flow.dst);
++                    info!(slot, %addr, "dmesh backend channel ready");
++                    backend_slots.insert(slot, addr);
++                    dmesh_doca::backend::publish_on_worker(
++                        backend_owner,
++                        slot,
++                        flow.location.worker as usize,
++                        addr,
++                        io,
++                    );
++                    continue;
++                }
++
++                let target = DmeshTarget {
++                    orig_dst: OrigDstAddr(SocketAddr::V4(flow.dst)),
++                    client: Remote(ClientAddr(peer)),
++                };
++                info!(slot, src = %flow.src, dst = %flow.dst, worker = flow.location.worker, "dmesh client connection");
++                let span = debug_span!("dmesh", slot, src = %flow.src, orig_dst = %flow.dst);
++                let svc = outbound.new_service(target);
++                tokio::spawn(
++                    async move {
++                        match svc.oneshot(io).await {
++                            Ok(()) => debug!("dmesh connection closed"),
++                            Err(error) => debug!(%error, "dmesh connection failed"),
++                        }
++                    }
++                    .instrument(span),
++                );
++            }
++            DmeshEvent::InfraReady => info!("dmesh infrastructure ready"),
++            DmeshEvent::Stats {
++                elapsed_ms,
++                recv_msgs,
++                recv_bytes,
++                sent_msgs,
++                dma_pending,
++                dma_dropped,
++            } => {
++                let secs = elapsed_ms as f64 / 1000.0;
++                info!(
++                    recv_msgs_per_s = (recv_msgs as f64 / secs) as i64,
++                    recv_gbps = format_args!("{:.2}", (recv_bytes as f64 * 8.0) / secs / 1e9),
++                    sent_msgs_per_s = (sent_msgs as f64 / secs) as i64,
++                    dma_pending,
++                    dma_dropped,
++                    "dmesh datapath stats"
++                )
++            }
++        }
++    }
++}
+diff --git a/linkerd/app/src/lib.rs b/linkerd/app/src/lib.rs
+index cf607e95..df3b4c11 100644
+--- a/linkerd/app/src/lib.rs
++++ b/linkerd/app/src/lib.rs
+@@ -4,6 +4,8 @@
+ #![allow(opaque_hidden_inferred_bound)]
+ #![forbid(unsafe_code)]
+ 
++#[cfg(feature = "doca")]
++pub mod dmesh;
+ pub mod dst;
+ pub mod env;
+ pub mod identity;
+@@ -82,6 +84,11 @@ pub struct App {
+     outbound_addr_additional: Option<Local<ServerAddr>>,
+     start_proxy: Pin<Box<dyn std::future::Future<Output = ()> + Send + 'static>>,
+     tap: tap::Tap,
++    /// The outbound stack for connections that arrive over DMA (`dmesh`).
++    #[cfg(feature = "doca")]
++    dmesh_outbound: linkerd_app_core::svc::ArcNewTcp<dmesh::DmeshTarget, dmesh_doca::DmeshIo>,
++    #[cfg(feature = "doca")]
++    dmesh_drain: drain::Watch,
+ }
+ 
+ // === impl Config ===
+@@ -267,6 +274,16 @@ impl Config {
+             .bind(&outbound.config().proxy.server)
+             .expect("Failed to bind outbound listener");
+         let outbound_metrics = outbound.metrics();
++        // The same outbound stack once more for the connections that arrive
++        // over DMA (I = DmeshIo instead of a TCP socket).
++        #[cfg(feature = "doca")]
++        let dmesh_outbound = outbound.clone().mk(
++            dst.profiles.clone(),
++            outbound_policies.clone(),
++            dst.resolve.clone(),
++        );
++        #[cfg(feature = "doca")]
++        let dmesh_drain = drain_rx.clone();
+         let outbound = outbound.mk(dst.profiles.clone(), outbound_policies, dst.resolve.clone());
+ 
+         // Build a task that initializes and runs the proxy stacks.
+@@ -330,6 +347,10 @@ impl Config {
+             outbound_addr_additional,
+             start_proxy,
+             tap,
++            #[cfg(feature = "doca")]
++            dmesh_outbound,
++            #[cfg(feature = "doca")]
++            dmesh_drain,
+         })
+     }
+ 
+@@ -394,6 +415,29 @@ impl App {
+         }
+     }
+ 
++    /// Serves one DMA worker's connections (`dmesh::serve`) through the
++    /// outbound stack, once the proxy's identity is ready (as the outbound
++    /// listener starts accepting).
++    #[cfg(feature = "doca")]
++    pub fn spawn_dmesh(
++        &self,
++        worker: usize,
++        events: mpsc::UnboundedReceiver<dmesh_doca::DmeshEvent>,
++        registrar: dmesh_doca::Registrar,
++    ) {
++        let outbound = self.dmesh_outbound.clone();
++        let shutdown = self.dmesh_drain.clone().signaled();
++        let ready = self.identity.ready();
++        tokio::spawn(
++            async move {
++                ready.await;
++                info!(worker, "dmesh: serving DMA connections through the outbound stack");
++                dmesh::serve(events, registrar, outbound, shutdown).await;
++            }
++            .instrument(info_span!("dmesh", worker).or_current()),
++        );
++    }
++
+     pub fn spawn(self) -> drain::Signal {
+         let App {
+             admin,
+diff --git a/linkerd/doca/src/lib.rs b/linkerd/doca/src/lib.rs
+index 71bcb794..68edb9a1 100644
+--- a/linkerd/doca/src/lib.rs
++++ b/linkerd/doca/src/lib.rs
+@@ -299,6 +299,20 @@ unsafe fn c_ptr_to_string(ptr: *const c_char) -> String {
+ 
+ /// CPUs currently allowed for this thread, in descending order. Respect taskset
+ /// and offline CPUs when assigning one sharded runtime per core.
++/// Moves the calling thread into the network namespace at `path` (`/run/netns/<name>`). Linkerd as is over DMA calls it
++/// on the main thread once the DOCA device is open, before the runtime starts: the device needs its PF's devlink and
++/// netdevs, which stay in the namespace that holds the eswitch, while the proxy's sockets (listeners, the control plane,
++/// connections between proxies) and the runtime threads created afterwards live in the namespace of the TCP
++/// configurations.
++pub fn enter_netns(path: &str) -> std::io::Result<()> {
++    use std::os::fd::AsRawFd;
++    let ns = std::fs::File::open(path)?;
++    if unsafe { libc::setns(ns.as_raw_fd(), libc::CLONE_NEWNET) } != 0 {
++        return Err(std::io::Error::last_os_error());
++    }
++    Ok(())
++}
++
+ pub fn allowed_worker_cores() -> std::io::Result<Vec<usize>> {
+     unsafe {
+         let mut set: libc::cpu_set_t = std::mem::zeroed();
+diff --git a/linkerd2-proxy/Cargo.toml b/linkerd2-proxy/Cargo.toml
+index 6608529c..fd4a94a8 100644
+--- a/linkerd2-proxy/Cargo.toml
++++ b/linkerd2-proxy/Cargo.toml
+@@ -12,6 +12,7 @@ default = []
+ meshtls-rustls-aws-lc-fips = ["linkerd-rustls/rustls-aws-lc-fips"]
+ log-streaming = ["linkerd-app/log-streaming"]
+ pprof = ["linkerd-app/pprof"]
++doca = ["linkerd-app/doca", "dep:dmesh-doca"]
+ # From https://github.com/polarsignals/rust-jemalloc-pprof/blob/bcf1ad7f7ad3ec8e71098f4d5a9ce55905c7a602/README.md#usage
+ jemalloc-profiling = [
+     "tikv-jemallocator/profiling",
+@@ -19,6 +20,7 @@ jemalloc-profiling = [
+ ]
+ 
+ [dependencies]
++dmesh-doca = { path = "../linkerd/doca", optional = true }
+ futures = { version = "0.3", default-features = false }
+ kubert-prometheus-tokio = { workspace = true, features = ["rt"] }
+ linkerd-app = { path = "../linkerd/app" }
+diff --git a/linkerd2-proxy/src/main.rs b/linkerd2-proxy/src/main.rs
+index cd7dc86a..bac9be65 100644
+--- a/linkerd2-proxy/src/main.rs
++++ b/linkerd2-proxy/src/main.rs
+@@ -37,6 +37,12 @@ fn main() {
+ 
+     linkerd_rustls::install_default_provider();
+ 
++    // DPUMesh's DMA transport (Linkerd as is on the DPU, `--features doca`):
++    // open the DOCA device and start the DMA workers' Comch servers before the
++    // runtime; their drivers run as tasks of the proxy's own runtime below.
++    #[cfg(feature = "doca")]
++    let dmesh_workers = dmesh_init();
++
+     let mut metrics = linkerd_metrics::prom::Registry::default();
+ 
+     // Load configuration from the environment without binding ports.
+@@ -55,6 +61,25 @@ fn main() {
+         // Spawn a task to run in the background, exporting runtime metrics at a regular interval.
+         rt::spawn_metrics_exporter(&mut metrics);
+ 
++        // One driver per DMA worker, a task of this runtime (Linkerd's own,
++        // LINKERD2_PROXY_CORES threads); its connections are served after the
++        // app is built (`App::spawn_dmesh`).
++        #[cfg(feature = "doca")]
++        let mut dmesh_acceptors = Vec::new();
++        #[cfg(feature = "doca")]
++        for (i, doca) in dmesh_workers.into_iter().enumerate() {
++            let (events_tx, events_rx) = mpsc::unbounded_channel();
++            let (driver, registrar) = dmesh_doca::Driver::new(doca, events_tx);
++            dmesh_doca::backend::register_worker(i);
++            tokio::spawn(async move {
++                match driver.run().await {
++                    Ok(()) => warn!(worker = i, "dmesh driver exited"),
++                    Err(error) => warn!(worker = i, %error, "dmesh driver failed"),
++                }
++            });
++            dmesh_acceptors.push((i, events_rx, registrar));
++        }
++
+         let (shutdown_tx, mut shutdown_rx) = mpsc::unbounded_channel();
+         let shutdown_grace_period = config.shutdown_grace_period;
+ 
+@@ -78,6 +103,11 @@ fn main() {
+             }
+         };
+ 
++        #[cfg(feature = "doca")]
++        for (i, events_rx, registrar) in dmesh_acceptors {
++            app.spawn_dmesh(i, events_rx, registrar);
++        }
++
+         info!("Admin interface on {}", app.admin_addr());
+         info!("Inbound interface on {}", app.inbound_addr());
+         info!("Outbound interface on {}", app.outbound_addr());
+@@ -129,3 +159,62 @@ fn main() {
+         }
+     });
+ }
++
++/// Opens the DOCA device (LINKERD2_PROXY_DOCA_DEV_PCI_ADDR / _REP_PCI_ADDR) and
++/// starts DMESH_NUM_WORKERS DMA workers behind one dispatcher (Comch server
++/// LINKERD2_PROXY_DOCA_SERVER_NAME for one worker, DPUMesh0..n-1 for more), as
++/// DPUMesh's proxy does.
++#[cfg(feature = "doca")]
++fn dmesh_init() -> Vec<dmesh_doca::DmeshDoca> {
++    if let Err(error) = dmesh_doca::backend::init_routes() {
++        eprintln!("Invalid DMA routes: {error}");
++        std::process::exit(EX_USAGE);
++    }
++    match dmesh_doca::initialize() {
++        Ok(report) => info!("{}", report.log_summary()),
++        Err(error) => {
++            eprintln!("DOCA initialization failure: {error}");
++            std::process::exit(1);
++        }
++    }
++    let var = |name: &str| match std::env::var(name) {
++        Ok(v) => v,
++        Err(error) => {
++            eprintln!("Invalid DOCA configuration: {name}: {error}");
++            std::process::exit(EX_USAGE);
++        }
++    };
++    let dev = var("LINKERD2_PROXY_DOCA_DEV_PCI_ADDR");
++    let rep = var("LINKERD2_PROXY_DOCA_REP_PCI_ADDR");
++    let name =
++        std::env::var("LINKERD2_PROXY_DOCA_SERVER_NAME").unwrap_or_else(|_| "DPUMesh0".to_string());
++    let workers: usize = std::env::var("DMESH_NUM_WORKERS")
++        .ok()
++        .and_then(|v| v.parse().ok())
++        .filter(|&n| n >= 1)
++        .unwrap_or(1);
++    match dmesh_doca::DmeshDoca::initialize_group(&dev, &rep, &name, workers) {
++        Ok(workers) => {
++            info!(
++                workers = workers.len(),
++                server = %name,
++                dma_connect = %std::env::var("DMESH_DMA_CONNECT").unwrap_or_default(),
++                "DPUMesh DMA transport ready"
++            );
++            // DMESH_NETNS=/run/netns/<name>: the rest of the proxy (its runtime, listeners and connections) in that
++            // network namespace, the TCP configurations' one; DOCA is open already (dmesh_doca::enter_netns).
++            if let Ok(netns) = std::env::var("DMESH_NETNS") {
++                if let Err(error) = dmesh_doca::enter_netns(&netns) {
++                    eprintln!("DMESH_NETNS={netns}: {error}");
++                    std::process::exit(1);
++                }
++                info!(%netns, "network namespace entered after DOCA initialization");
++            }
++            workers
++        }
++        Err(error) => {
++            eprintln!("DOCA dispatcher initialization failure: {error}");
++            std::process::exit(1);
++        }
++    }
++}
+-- 
+2.43.0
+
