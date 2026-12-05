@@ -13,6 +13,16 @@ struct dmesh_conn;
 struct dmesh_session;
 struct dmesh_dispatcher;
 struct dmesh_worker_mailbox;
+struct local_control_session;
+struct peer_flow_origin;
+/* Optional inter-node runtime. Installed before group initialization. Tests
+ * and single-node apps do not need to link the RDMA SDK. */
+struct dmesh_dispatch_peer_ops {
+    int (*start)(struct local_control_session *, struct objects **, size_t, void **);
+    void (*progress)(void *);
+    int (*free)(void **);
+};
+int dmesh_dispatcher_set_peer_ops(const struct dmesh_dispatch_peer_ops *);
 
 /* Stable identity and execution location are deliberately separate. Ownership
  * epoch is currently 1: changing owners/migrating live flows is NOT supported. */
@@ -30,17 +40,34 @@ struct dmesh_flow_location {
  * dispatcher thread after attachment. */
 doca_error_t dmesh_dispatcher_start(struct objects **controls, struct objects **workers,
                                   size_t count, struct dmesh_dispatcher **out);
+/* As dmesh_dispatcher_start, plus function_count control endpoints, each on
+ * the representor of one dedicated host function (objects->dedicated_function).
+ * Their sessions register from the signed topology's function= binding, which
+ * needs DMESH_PEER_REGISTRATION=1; without it the start is refused. */
+doca_error_t dmesh_dispatcher_start_functions(struct objects **controls, struct objects **workers,
+                                            size_t count, struct objects **functions,
+                                            size_t function_count, struct dmesh_dispatcher **out);
 void dmesh_dispatcher_request(struct objects *, struct dmesh_session *,
                               const struct dmesh_session_header *, const void *);
 void dmesh_dispatcher_session_lost(struct objects *, struct dmesh_session *);
 bool dmesh_dispatcher_session_busy(struct objects *, struct dmesh_session *);
 bool dmesh_dispatcher_accepting(struct objects *);
+int dmesh_dispatcher_registration_required(struct objects *);
+int dmesh_dispatcher_register(struct objects *, struct dmesh_session *, const void *, size_t);
+/* A session on a dedicated function's control endpoint takes that function's
+ * Pod. Returns an errno; EAGAIN until the topology binds and places it. */
+int dmesh_dispatcher_register_function(struct objects *, struct dmesh_session *);
+struct peer_authority;
+struct peer_authority *dmesh_dispatch_worker_authority(struct objects *);
+/* 1 verified/current; 0 legacy mode; negative errno when retired/invalid. */
+int dmesh_dispatch_flow_origin(struct objects *, unsigned slot, struct peer_flow_origin *);
 /* Workers of the worker's dispatcher; 1 without a dispatcher. */
 unsigned dmesh_dispatch_worker_count(struct objects *);
 /* Worker control request; no SDK access, copied into the dispatcher's mailbox. */
 int dmesh_dispatch_backend_request(struct objects *, uint32_t ip, uint16_t port);
 /* Thread-safe membership only; no SDK or live session pointers escape. */
 int dmesh_dispatch_listener_known(uint32_t ip, uint16_t port);
+int dmesh_dispatch_listener_live(uint32_t ip, uint16_t port);
 
 int dmesh_dispatch_worker_fd(struct objects *);
 void dmesh_dispatch_worker_arm(struct objects *);
