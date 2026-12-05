@@ -14,6 +14,7 @@
 #include "dpa_common.h"
 #include "dpa_runtime.h"
 #include "ec_rev.h"
+#include "arm_dma.h"
 #include "object.h"
 
 #ifdef DOCA_ARCH_DPU
@@ -83,6 +84,8 @@ doca_error_t dmesh_ec_init(struct objects *objs)
 
     if (objs->ec != NULL)
         return DOCA_SUCCESS;
+    if (dmesh_arm_dma_mode() & DMESH_ARM_REV)
+        return dmesh_arm_rev_init(objs);
     if (objs->dpa_pool == NULL || objs->dpa_pool->dpa == NULL)
         return DOCA_ERROR_BAD_STATE;
     w = calloc(1, sizeof(*w));
@@ -219,6 +222,8 @@ doca_error_t dmesh_ec_conn_setup(struct dmesh_conn *conn)
     size_t len = 0;
     doca_error_t r;
 
+    if (dmesh_arm_dma_mode() & DMESH_ARM_REV)
+        return dmesh_arm_rev_conn_setup(conn);
     if (w == NULL || conn->pending_tails == NULL || conn->flow_id == 0 || conn->flow_id > 32)
         return DOCA_ERROR_BAD_STATE;
     r = ec_queue_get(w, slot_of(conn));
@@ -264,6 +269,8 @@ doca_error_t dmesh_ec_conn_handles(struct dmesh_conn *conn, uint32_t ring)
     uint32_t src_h, win_h;
     doca_error_t r;
 
+    if (dmesh_arm_dma_mode() & DMESH_ARM_REV)
+        return dmesh_arm_rev_conn_handles(conn, ring);
     if (conn->ec_ready)
         return DOCA_SUCCESS;
     if (!conn->ec || w == NULL || conn->tx_staging_mmap == NULL || conn->rcvbuf.mmap == NULL)
@@ -299,6 +306,8 @@ struct dmesh_ec_ctl *dmesh_ec_ctl_of(struct objects *objs)
 doca_error_t dmesh_ec_post(struct dmesh_conn *conn, uint64_t seq, uint32_t pos, uint32_t len, uint64_t src_addr,
                            uint64_t cum_bytes)
 {
+    if (dmesh_arm_dma_mode() & DMESH_ARM_REV)
+        return dmesh_arm_rev_post(conn, seq, pos, len, src_addr, cum_bytes);
     struct dmesh_ec_worker *w = conn->objs->ec;
     struct dmesh_ec_ctl *c = w->ctl;
     if (w->tail - __atomic_load_n(&c->head, __ATOMIC_ACQUIRE) >= DMESH_EC_RING - 1)
@@ -317,6 +326,8 @@ doca_error_t dmesh_ec_post(struct dmesh_conn *conn, uint64_t seq, uint32_t pos, 
 
 int dmesh_ec_reap(struct dmesh_conn *conn)
 {
+    if (dmesh_arm_dma_mode() & DMESH_ARM_REV)
+        return dmesh_arm_rev_reap(conn);
     struct dmesh_ec_ctl *c = dmesh_ec_ctl_of(conn->objs);
     if (c == NULL || !conn->ec)
         return 0;
@@ -334,6 +345,8 @@ int dmesh_ec_reap(struct dmesh_conn *conn)
 
 doca_error_t dmesh_ec_quiesce_step(struct dmesh_conn *conn)
 {
+    if (dmesh_arm_dma_mode() & DMESH_ARM_REV)
+        return dmesh_arm_rev_quiesce_step(conn);
     if (!conn->ec || conn->ec_issued_seq == 0)
         return DOCA_SUCCESS;
     if (dmesh_ec_reap(conn) < 0)
@@ -352,6 +365,11 @@ doca_error_t dmesh_ec_quiesce_step(struct dmesh_conn *conn)
 void dmesh_ec_conn_reset(struct dmesh_conn *conn)
 {
     struct dmesh_ec_worker *w = conn->objs->ec;
+
+    if (dmesh_arm_dma_mode() & DMESH_ARM_REV) {
+        dmesh_arm_rev_conn_reset(conn);
+        return;
+    }
 
     if (conn->ec && w != NULL) {
         if (conn->ec_issued_seq != 0)

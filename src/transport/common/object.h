@@ -21,6 +21,8 @@ struct dmesh_doca_dpa_comch;
 struct dmesh_dpa_thread_pool;
 struct dmesh_mux;
 struct dmesh_ec_worker;
+struct dmesh_arm_conn;
+struct dmesh_arm_worker;
 struct dma_ring;
 struct objects;
 struct dmesh_conn;
@@ -216,6 +218,9 @@ struct dmesh_conn {
     struct doca_mmap *ec_se_mmap;             /* the session's tail table page, imported */
     uint64_t ec_issued_seq, ec_issued_bytes;  /* batches handed to the thread */
     uint64_t ec_quiesce_ns;                   /* teardown has waited for the thread since */
+
+    /* DMESH_ARM_DMA (dpu/arm_dma.h): the flow's transfers on the Arm core. */
+    struct dmesh_arm_conn *arm;
 };
 
 /* DOCA objects for DPUMesh thread */
@@ -284,6 +289,7 @@ struct objects {
     struct dmesh_dpa_thread_pool *dpa_pool;   /* pre-created DPA threads */
     struct dmesh_mux *mux;                    /* DMESH_DPA_MUX threads, NULL when off */
     struct dmesh_ec_worker *ec;               /* the worker's reverse DPA thread */
+    struct dmesh_arm_worker *arm;             /* DMESH_ARM_DMA: the worker's Arm transfers */
     struct dmesh_doca_dpa_thread *dpa_thread; /* thread assigned to the active connection */
 	struct dmesh_doca_dpa_comch *dpa_comch;
 

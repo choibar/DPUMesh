@@ -56,6 +56,7 @@ dpu_srcs = files(
   'dpu/dma.c',
   'dpu/dpa_mux.c',
   'dpu/ec_rev.c',
+  'dpu/arm_dma.c',
   'dpu/mux_probe.c',
 )
 host_srcs = files(

@@ -1,5 +1,6 @@
 /* Pod-multiplexed forward DMA: the ARM side of run_dma_mux (dpa_mux.h). */
 #include "dpa_mux.h"
+#include "arm_dma.h"
 
 #include <doca_build_config.h>
 
@@ -600,7 +601,17 @@ static doca_error_t mux_release(struct objects *objs)
 
 doca_error_t dmesh_dpa_mux_init(struct objects *objs)
 {
-    if (dmesh_dpa_mux_threads() == 0 || objs->mux != NULL)
+    if (objs->mux != NULL)
+        return DOCA_SUCCESS;
+    if (dmesh_arm_dma_mode() & DMESH_ARM_FWD) {
+        /* The Arm core takes every flow's ring: no session thread starts. */
+        doca_error_t result = dmesh_arm_fwd_init(objs);
+
+        if (result == DOCA_SUCCESS)
+            objs->mux = &registry;
+        return result;
+    }
+    if (dmesh_dpa_mux_threads() == 0)
         return DOCA_SUCCESS;
     if (objs->dpa_pool == NULL || objs->dpa_pool->dpa == NULL || objs->consumer_pe == NULL)
         return DOCA_ERROR_BAD_STATE;
@@ -634,6 +645,8 @@ doca_error_t dmesh_dpa_mux_add(struct dmesh_conn *conn)
     unsigned r = conn->flow_id - 1;
     doca_error_t result;
 
+    if (dmesh_arm_dma_mode() & DMESH_ARM_FWD)
+        return dmesh_arm_fwd_add(conn);
     if (objs->mux == NULL || conn->mux)
         return DOCA_ERROR_BAD_STATE;
     if (r >= DMESH_MUX_RINGS)
@@ -729,6 +742,8 @@ doca_error_t dmesh_dpa_mux_del_step(struct dmesh_conn *conn)
     struct dpa_mux_ring_state g;
     doca_error_t result;
 
+    if (dmesh_arm_dma_mode() & DMESH_ARM_FWD)
+        return dmesh_arm_fwd_del_step(conn);
     if (!conn->mux)
         return DOCA_SUCCESS;
     if (!conn->mux_close_sent) {
@@ -778,6 +793,10 @@ void dmesh_dpa_mux_release(struct dmesh_conn *conn)
 {
     struct dmesh_pod_thread *p = conn->mux_pod;
 
+    if (dmesh_arm_dma_mode() & DMESH_ARM_FWD) {
+        dmesh_arm_fwd_release(conn);
+        return;
+    }
     if (!conn->mux)
         return;
     pthread_mutex_lock(&registry.lock);
@@ -797,6 +816,8 @@ void dmesh_dpa_mux_release(struct dmesh_conn *conn)
 /* A store the DPA reads when the ring's staging gate needs it. */
 doca_error_t dmesh_dpa_mux_rx_consumed(struct dmesh_conn *conn, uint32_t pos)
 {
+    if (dmesh_arm_dma_mode() & DMESH_ARM_FWD)
+        return dmesh_arm_fwd_rx_consumed(conn, pos);
     /* After CLOSE the ring no longer takes releases. */
     if (!conn->mux || conn->mux_close_sent)
         return DOCA_SUCCESS;
@@ -806,6 +827,8 @@ doca_error_t dmesh_dpa_mux_rx_consumed(struct dmesh_conn *conn, uint32_t pos)
 
 uint32_t dmesh_dpa_mux_error(struct dmesh_conn *conn)
 {
+    if (dmesh_arm_dma_mode() & DMESH_ARM_FWD)
+        return dmesh_arm_fwd_error(conn);
     if (conn->mux_error == 0 && conn->mux && !conn->mux_close_sent)
         conn->mux_error = __atomic_load_n(&conn->mux_pod->ring_error[conn->mux_ring], __ATOMIC_ACQUIRE);
     return conn->mux_error;
@@ -898,7 +921,7 @@ void dmesh_dpa_mux_watch(struct objects *objs)
     uint64_t now, due = __atomic_load_n(&registry.next_watch_ns, __ATOMIC_RELAXED);
     int live = 0, pick = -1;
 
-    if (objs->mux == NULL || due == 0)
+    if (objs->mux == NULL || due == 0 || (dmesh_arm_dma_mode() & DMESH_ARM_FWD))
         return;
     now = now_ns();
     if (now < due || pthread_mutex_trylock(&registry.lock) != 0)
