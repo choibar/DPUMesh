@@ -15,6 +15,9 @@
 #include <doca_log.h>
 #include <doca_pe.h>
 #include <doca_sync_event.h>
+#include <doca_buf.h>
+#include <doca_buf_inventory.h>
+#include <doca_dma.h>
 
 #include "buffer.h"
 #include "comch_client.h"
@@ -24,6 +27,7 @@
 #include "dpa_common.h"
 #include "ring.h"
 #include "session_protocol.h"
+#include "host_fwd_proto.h"
 
 /*
  * DPUMesh transport, host end. Each channel owns one serialized Comch control
@@ -81,6 +85,24 @@ struct channel_dev {
 	 * slot's sync event word. Exported with every session. */
 	struct doca_mmap *tails_mmap;
 	volatile uint32_t *tails;
+	/* DPUMESH_HOST_FWD=1: this process copies its posts to the DPU itself
+	 * (struct channel_hf), made with the first such flow. */
+	int hf_on;
+	struct channel_hf *hf;
+};
+
+/* The process's copies to the DPU: one DMA context on its own PE, which only
+ * the copying thread progresses (under lock), and a registered scratch the
+ * reads of the DPU's release words land in. */
+struct channel_hf {
+	pthread_mutex_t lock;
+	struct doca_pe *pe;
+	struct doca_dma *dma;
+	struct doca_buf_inventory *inv;
+	struct doca_mmap *scratch_mmap;
+	volatile uint64_t *scratch;
+	unsigned busy;                      /* copies and reads in flight */
+	int failed;
 };
 
 /* A flow slot's wake: a sync event over the slot's word of the tail table
@@ -122,6 +144,18 @@ struct channel_conn {
 	int announce;                       /* a request arrived since channel_conn_announced */
 	uint64_t close_deadline_ms;         /* CLOSE sent: CLOSED expected by then */
 	uint64_t open_deadline_ms;          /* OPEN sent: READY expected by then */
+	/* DPUMESH_HOST_FWD: the host copies this flow's posts into its staging on
+	 * the DPU (struct dmesh_host_fwd_ready) and sets the slot's event. */
+	struct dmesh_host_fwd_ready *hf_ready;  /* READY's payload, until the first post maps it */
+	size_t hf_ready_len;
+	int hf_set;
+	struct doca_mmap *tx_mmap;          /* the copies' source */
+	struct doca_mmap *hf_pool, *hf_aux; /* the DPU's staging pool and its aux words, imported */
+	struct doca_sync_event *hf_se;      /* the slot's event, imported */
+	uint64_t hf_staging, hf_release;
+	uint32_t hf_len, hf_pos, hf_released, hf_bytes;
+	uint16_t hf_tag, hf_posts;
+	int hf_notify_busy;
 };
 
 /**
@@ -242,7 +276,19 @@ static void session_message(void *owner, const uint8_t *data, size_t len)
 	switch (h.type) {
 	case DMESH_SESSION_READY:
 		if (h.status) conn->error = h.status;
-		else conn->ready = 1;
+		else if (dev->hf_on) {
+			/* Where this flow's copies go: mapped with its first post. */
+			const struct dmesh_host_fwd_ready *m = (const void *)payload;
+			if (h.payload_len < sizeof(*m) || m->magic != DMESH_HOST_FWD_MAGIC ||
+			    sizeof(*m) + (size_t)m->pool_desc_len + m->aux_desc_len + m->se_desc_len > h.payload_len ||
+			    (conn->hf_ready = malloc(h.payload_len)) == NULL) {
+				conn->error = EPROTO;
+				break;
+			}
+			memcpy(conn->hf_ready, payload, h.payload_len);
+			conn->hf_ready_len = h.payload_len;
+			conn->ready = 1;
+		} else conn->ready = 1;
 		break;
 	case DMESH_SESSION_CLOSED:
 		if (h.status) conn->close_error = h.status;
@@ -694,6 +740,10 @@ int channel_dev_open(const char *pci, struct channel_dev **out)
 		return -1;
 
 	pthread_mutex_init(&dev->session_lock, NULL);
+	{
+		const char *hf = getenv("DPUMESH_HOST_FWD");
+		dev->hf_on = hf != NULL && strcmp(hf, "1") == 0;
+	}
 	result = open_doca_device_with_pci(pci, NULL, &dev->dev);
 	if (result != DOCA_SUCCESS) {
 		DOCA_LOG_ERR("Failed to open Comch device %s with error = %s", pci, doca_error_get_name(result));
@@ -832,6 +882,284 @@ void channel_mem_free(struct channel_mem *mem)
 
 /*
  * ---------------------------------------------------------------------------
+ * Host copies (DPUMESH_HOST_FWD): the host does the DPA thread's forward
+ * steps itself. A post is copied with this process's DMA context into the
+ * flow's staging on the DPU (two copies when it crosses the staging's end);
+ * once it landed, the host records the progress in its own ring and sets the
+ * slot's event on the DPU to a value carrying the slot's tag, the posts and
+ * the bytes so far, which wakes the worker. One set is in flight per flow, so
+ * the last value set is the last value the worker reads. When a copy would
+ * not fit, the host reads the reader's release from the DPU with a DMA.
+ * ---------------------------------------------------------------------------
+ */
+
+#define HF_TASKS 64u
+#define HF_SPIN_NS 1000000000ull           /* a copy, a read or a set that takes longer fails the flow */
+
+static uint64_t hf_now_ns(void)
+{
+	struct timespec ts;
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+}
+
+static void hf_task_done(struct doca_dma_task_memcpy *task, union doca_data ud, union doca_data cd)
+{
+	struct channel_hf *hf = cd.ptr;
+	const struct doca_buf *src = doca_dma_task_memcpy_get_src(task);
+	struct doca_buf *dst = doca_dma_task_memcpy_get_dst(task);
+	(void)ud;
+	(void)doca_buf_dec_refcount((struct doca_buf *)src, NULL);
+	(void)doca_buf_dec_refcount(dst, NULL);
+	doca_task_free(doca_dma_task_memcpy_as_task(task));
+	hf->busy--;
+}
+
+static void hf_task_failed(struct doca_dma_task_memcpy *task, union doca_data ud, union doca_data cd)
+{
+	struct channel_hf *hf = cd.ptr;
+	hf->failed = 1;
+	DOCA_LOG_ERR("host copy failed: %s",
+		     doca_error_get_name(doca_task_get_status(doca_dma_task_memcpy_as_task(task))));
+	hf_task_done(task, ud, cd);
+}
+
+static void hf_set_done(struct doca_sync_event_task_notify_set *task, union doca_data ud, union doca_data cd)
+{
+	struct channel_conn *conn = ud.ptr;
+	(void)cd;
+	conn->hf_notify_busy = 0;
+	doca_task_free(doca_sync_event_task_notify_set_as_doca_task(task));
+}
+
+static void hf_set_failed(struct doca_sync_event_task_notify_set *task, union doca_data ud, union doca_data cd)
+{
+	DOCA_LOG_ERR("host copy: event set failed");
+	((struct channel_conn *)ud.ptr)->dev->hf->failed = 1;
+	hf_set_done(task, ud, cd);
+}
+
+/* The process's DMA context, made once. Under hf->lock. */
+static struct channel_hf *hf_get(struct channel_dev *dev)
+{
+	static pthread_mutex_t make = PTHREAD_MUTEX_INITIALIZER;
+	struct channel_hf *hf;
+	void *scratch = NULL;
+	doca_error_t r;
+
+	pthread_mutex_lock(&make);
+	if (dev->hf != NULL) {
+		pthread_mutex_unlock(&make);
+		return dev->hf;
+	}
+	hf = calloc(1, sizeof(*hf));
+	if (hf == NULL) {
+		pthread_mutex_unlock(&make);
+		return NULL;
+	}
+	pthread_mutex_init(&hf->lock, NULL);
+	r = doca_pe_create(&hf->pe);
+	if (r == DOCA_SUCCESS)
+		r = doca_buf_inventory_create(4 * HF_TASKS, &hf->inv);
+	if (r == DOCA_SUCCESS)
+		r = doca_buf_inventory_start(hf->inv);
+	if (r == DOCA_SUCCESS)
+		r = doca_dma_create(dev->dev, &hf->dma);
+	if (r == DOCA_SUCCESS)
+		r = doca_dma_task_memcpy_set_conf(hf->dma, hf_task_done, hf_task_failed, HF_TASKS);
+	if (r == DOCA_SUCCESS)
+		r = doca_ctx_set_user_data(doca_dma_as_ctx(hf->dma), (union doca_data){.ptr = hf});
+	if (r == DOCA_SUCCESS)
+		r = doca_pe_connect_ctx(hf->pe, doca_dma_as_ctx(hf->dma));
+	if (r == DOCA_SUCCESS)
+		r = doca_ctx_start(doca_dma_as_ctx(hf->dma));
+	if (r == DOCA_SUCCESS)
+		r = mem_register(&hf->scratch_mmap, dev->dev, &scratch, 4096);
+	if (r != DOCA_SUCCESS) {
+		DOCA_LOG_ERR("host copies: DMA context: %s", doca_error_get_name(r));
+		pthread_mutex_unlock(&make);
+		return NULL;                    /* left allocated: the flow fails */
+	}
+	hf->scratch = scratch;
+	dev->hf = hf;
+	pthread_mutex_unlock(&make);
+	DOCA_LOG_INFO("host copies: the process copies its posts to the DPU itself");
+	return hf;
+}
+
+/* Progress the PE until cond holds; 0, or -1 past the bound or on a failure. */
+#define HF_SPIN(hf, cond) ({ \
+	uint64_t _deadline = hf_now_ns() + HF_SPIN_NS; int _rc = 0; \
+	while (!(cond)) { \
+		(void)doca_pe_progress((hf)->pe); \
+		if ((hf)->failed || hf_now_ns() > _deadline) { _rc = -1; break; } \
+	} _rc; })
+
+static doca_error_t hf_dma(struct channel_hf *hf, struct doca_mmap *sm, const void *src,
+			   struct doca_mmap *dm, void *dst, size_t len)
+{
+	struct doca_buf *s = NULL, *d = NULL;
+	struct doca_dma_task_memcpy *task;
+	doca_error_t r = doca_buf_inventory_buf_get_by_data(hf->inv, sm, (void *)src, len, &s);
+
+	if (r == DOCA_SUCCESS)
+		r = doca_buf_inventory_buf_get_by_addr(hf->inv, dm, dst, len, &d);
+	if (r == DOCA_SUCCESS)
+		r = doca_dma_task_memcpy_alloc_init(hf->dma, s, d, (union doca_data){0}, &task);
+	if (r == DOCA_SUCCESS) {
+		r = doca_task_submit(doca_dma_task_memcpy_as_task(task));
+		if (r != DOCA_SUCCESS)
+			doca_task_free(doca_dma_task_memcpy_as_task(task));
+	}
+	if (r != DOCA_SUCCESS) {
+		if (s != NULL)
+			(void)doca_buf_dec_refcount(s, NULL);
+		if (d != NULL)
+			(void)doca_buf_dec_refcount(d, NULL);
+		return r;
+	}
+	hf->busy++;
+	return DOCA_SUCCESS;
+}
+
+/* The DPU's staging, aux words and slot event, from READY. */
+static int hf_map(struct channel_conn *conn)
+{
+	struct channel_dev *dev = conn->dev;
+	const struct dmesh_host_fwd_ready *m = conn->hf_ready;
+	const uint8_t *pool, *aux, *se;
+	struct doca_ctx *ctx;
+	doca_error_t r;
+
+	if (m == NULL || hf_get(dev) == NULL) { errno = EIO; return -1; }
+	pool = m->descs;
+	aux = pool + m->pool_desc_len;
+	se = aux + m->aux_desc_len;
+	r = doca_mmap_create_from_export(NULL, pool, m->pool_desc_len, dev->dev, &conn->hf_pool);
+	if (r == DOCA_SUCCESS)
+		r = doca_mmap_start(conn->hf_pool);
+	if (r == DOCA_SUCCESS)
+		r = doca_mmap_create_from_export(NULL, aux, m->aux_desc_len, dev->dev, &conn->hf_aux);
+	if (r == DOCA_SUCCESS)
+		r = doca_mmap_start(conn->hf_aux);
+	if (r == DOCA_SUCCESS)
+		r = doca_sync_event_create_from_export(dev->dev, se, m->se_desc_len, &conn->hf_se);
+	if (r == DOCA_SUCCESS) {
+		ctx = doca_sync_event_as_ctx(conn->hf_se);
+		r = doca_pe_connect_ctx(dev->hf->pe, ctx);
+		if (r == DOCA_SUCCESS)
+			r = doca_sync_event_task_notify_set_set_conf(conn->hf_se, hf_set_done, hf_set_failed, 2);
+		if (r == DOCA_SUCCESS)
+			r = doca_ctx_start(ctx);
+	}
+	if (r != DOCA_SUCCESS) {
+		DOCA_LOG_ERR("host copies: flow %u: mapping the DPU side: %s", conn->flow_id, doca_error_get_name(r));
+		errno = EIO;
+		return -1;
+	}
+	conn->hf_staging = m->staging_addr;
+	conn->hf_release = m->release_addr;
+	conn->hf_len = m->staging_len;
+	conn->hf_tag = m->tag;
+	conn->hf_pos = conn->hf_released = conn->hf_bytes = 0;
+	conn->hf_posts = 0;
+	conn->hf_set = 1;
+	return 0;
+}
+
+/* One post: room, copy, progress, event. Under the flow's slot lock. */
+static int hf_copy(struct channel_conn *conn, uint64_t addr, uint32_t bytes)
+{
+	struct channel_hf *hf;
+	struct doca_sync_event_task_notify_set *task;
+	uint32_t first;
+	int rc = -1;
+
+	if (!conn->hf_set && hf_map(conn) != 0)
+		return -1;
+	hf = conn->dev->hf;
+	pthread_mutex_lock(&hf->lock);
+	/* Room: one byte stays free, so equal positions mean empty. */
+	for (uint64_t deadline = hf_now_ns() + HF_SPIN_NS;;) {
+		uint32_t unread = (conn->hf_pos + conn->hf_len - conn->hf_released) % conn->hf_len;
+		if (conn->hf_len - unread > bytes)
+			break;
+		if (hf_dma(hf, conn->hf_aux, (const void *)(uintptr_t)conn->hf_release, hf->scratch_mmap,
+			   (void *)hf->scratch, sizeof(uint64_t)) != DOCA_SUCCESS || HF_SPIN(hf, hf->busy == 0) != 0)
+			goto out;
+		conn->hf_released = (uint32_t)(*hf->scratch % conn->hf_len);
+		if (hf_now_ns() > deadline)
+			goto out;
+	}
+	first = bytes < conn->hf_len - conn->hf_pos ? bytes : conn->hf_len - conn->hf_pos;
+	if (hf_dma(hf, conn->tx_mmap, (const void *)(uintptr_t)addr, conn->hf_pool,
+		   (void *)(uintptr_t)(conn->hf_staging + conn->hf_pos), first) != DOCA_SUCCESS)
+		goto out;
+	if (bytes > first && hf_dma(hf, conn->tx_mmap, (const void *)(uintptr_t)(addr + first), conn->hf_pool,
+				   (void *)(uintptr_t)conn->hf_staging, bytes - first) != DOCA_SUCCESS)
+		goto out;
+	if (HF_SPIN(hf, hf->busy == 0) != 0)
+		goto out;
+	conn->hf_pos = (conn->hf_pos + bytes) % conn->hf_len;
+	conn->hf_bytes += bytes;
+	conn->hf_posts++;
+	/* What the DPA stores after a copy: the ring's progress. */
+	__atomic_store_n(&conn->forward_ring->ctrl->completed_bytes,
+			 conn->forward_ring->ctrl->completed_bytes + bytes, __ATOMIC_RELEASE);
+	__atomic_store_n(&conn->forward_ring->ctrl->consumer_head, conn->forward_ring->head, __ATOMIC_RELEASE);
+	if (HF_SPIN(hf, !conn->hf_notify_busy) != 0)
+		goto out;
+	if (doca_sync_event_task_notify_set_alloc_init(conn->hf_se,
+		    DMESH_HF_VALUE(conn->hf_tag, conn->hf_posts, conn->hf_bytes),
+		    (union doca_data){.ptr = conn}, &task) != DOCA_SUCCESS)
+		goto out;
+	if (doca_task_submit(doca_sync_event_task_notify_set_as_doca_task(task)) != DOCA_SUCCESS) {
+		doca_task_free(doca_sync_event_task_notify_set_as_doca_task(task));
+		goto out;
+	}
+	conn->hf_notify_busy = 1;
+	rc = 0;
+out:
+	pthread_mutex_unlock(&hf->lock);
+	if (rc != 0)
+		errno = EIO;
+	return rc;
+}
+
+/* The flow's mappings, once its last set completed. */
+static void hf_unmap(struct channel_conn *conn)
+{
+	struct channel_hf *hf = conn->dev->hf;
+
+	free(conn->hf_ready);
+	conn->hf_ready = NULL;
+	if (!conn->hf_set || hf == NULL)
+		return;
+	pthread_mutex_lock(&hf->lock);
+	(void)HF_SPIN(hf, !conn->hf_notify_busy);
+	if (conn->hf_se != NULL) {
+		struct doca_ctx *ctx = doca_sync_event_as_ctx(conn->hf_se);
+		enum doca_ctx_states state = DOCA_CTX_STATE_STOPPING;
+		(void)doca_ctx_stop(ctx);
+		for (int spins = 0; spins < CHANNEL_CTX_STOP_SPINS && state != DOCA_CTX_STATE_IDLE; ++spins) {
+			(void)doca_pe_progress(hf->pe);
+			if (doca_ctx_get_state(ctx, &state) != DOCA_SUCCESS)
+				break;
+		}
+		(void)doca_sync_event_destroy(conn->hf_se);
+		conn->hf_se = NULL;
+	}
+	if (conn->hf_pool != NULL)
+		(void)doca_mmap_destroy(conn->hf_pool);
+	if (conn->hf_aux != NULL)
+		(void)doca_mmap_destroy(conn->hf_aux);
+	conn->hf_pool = conn->hf_aux = NULL;
+	conn->hf_set = 0;
+	pthread_mutex_unlock(&hf->lock);
+}
+
+/*
+ * ---------------------------------------------------------------------------
  * Connection
  * ---------------------------------------------------------------------------
  */
@@ -849,6 +1177,7 @@ static int conn_teardown(struct channel_conn *conn)
 	/* Only reached before OPEN or after a confirmed CLOSED. The ring stays in
 	 * the channel's ring region; all memory and the control PE belong to the
 	 * channel. */
+	hf_unmap(conn);
 	free(conn->forward_ring);
 	free(conn);
 	return 0;
@@ -929,6 +1258,7 @@ static int conn_open(struct channel_dev *dev, const struct channel_conn_config *
 	conn->data_size = CHANNEL_WINDOW - DMESH_PUSH_DATA_OFF;
 	conn->expected = 1;
 	conn->tx_dpa = cfg->tx->dpa;
+	conn->tx_mmap = cfg->tx->mmap;
 	/* The ring starts at 0; the id's last flow is closed, so no DPA reads it. */
 	conn->tail = &dev->tails[conn->flow_id - 1];
 	*conn->tail = 0;
@@ -1194,6 +1524,12 @@ uint64_t channel_conn_post(struct channel_conn *conn, uint64_t addr, uint32_t by
 	desc->addr = addr;
 	desc->size = bytes;
 	commit_dma_desc(ring);
+	if (conn->dev->hf_on) {
+		/* The host copies it now; nothing on the DPU reads the ring. */
+		if (hf_copy(conn, addr, bytes) != 0)
+			conn->error = EIO;
+		return ring->head;
+	}
 	__atomic_store_n(conn->tail, (uint32_t)ring->head, __ATOMIC_RELEASE);
 	return ring->head;
 }

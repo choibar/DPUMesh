@@ -23,6 +23,7 @@ struct dmesh_mux;
 struct dmesh_ec_worker;
 struct dmesh_arm_conn;
 struct dmesh_arm_worker;
+struct dmesh_host_fwd_worker;
 struct dma_ring;
 struct objects;
 struct dmesh_conn;
@@ -290,6 +291,7 @@ struct objects {
     struct dmesh_mux *mux;                    /* DMESH_DPA_MUX threads, NULL when off */
     struct dmesh_ec_worker *ec;               /* the worker's reverse DPA thread */
     struct dmesh_arm_worker *arm;             /* DMESH_ARM_DMA: the worker's Arm transfers */
+    struct dmesh_host_fwd_worker *hf;         /* DMESH_HOST_FWD: the host's copies to this worker */
     struct dmesh_doca_dpa_thread *dpa_thread; /* thread assigned to the active connection */
 	struct dmesh_doca_dpa_comch *dpa_comch;
 

@@ -16,6 +16,7 @@
 #include "comch_msgq.h"
 #include "dma.h"
 #include "dpa_mux.h"
+#include "host_fwd.h"
 #include "ec_rev.h"
 #include "ring.h"
 
@@ -1271,9 +1272,18 @@ dmesh_doca_conn_advance(struct dmesh_conn *conn)
 			}
 			conn->reverse_ready = true;
 		}
-        if (conn->multiplexed && conn->reverse_ready && !conn->ready_sent &&
-            server_send_flow_msg(conn, DMESH_SESSION_READY, NULL, 0, 0) == DOCA_SUCCESS)
-            conn->ready_sent = true;
+        if (conn->multiplexed && conn->reverse_ready && !conn->ready_sent) {
+            /* DMESH_HOST_FWD: READY tells the host where its copies go. */
+            uint8_t hf[DMESH_SESSION_MAX_PAYLOAD];
+            size_t hf_len = dmesh_host_fwd_on() ? dmesh_host_fwd_ready(conn, hf, sizeof(hf)) : 0;
+
+            if (dmesh_host_fwd_on() && hf_len == 0) {
+                conn->error_status = EIO;
+                goto error;
+            }
+            if (server_send_flow_msg(conn, DMESH_SESSION_READY, hf_len ? hf : NULL, hf_len, 0) == DOCA_SUCCESS)
+                conn->ready_sent = true;
+        }
         if (conn->push_fin_requested && !conn->push_fin_sent)
             (void)dmesh_dma_push_fin(conn);
 		break;
