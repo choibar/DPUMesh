@@ -8,6 +8,22 @@ allocation into a signed `function=<node>,<vhca>,<pod-uid>,<pod-name>,<service>`
 record, and nothing the Pod sends names it. No host-side daemon vouches for a
 Pod.
 
+HTTP requests use the original Service destination for outbound policy and
+routing/load balancing. Inbound authorization, request filters and local rate
+limits then use the **selected Pod's namespace/name and endpoint port**, before
+the Host backend receives the request. A Service-wide lookup of an arbitrary
+replica does not authorize other replicas. Each request and retry carries its
+own source identity/policy context; shared endpoint/H2 transports do not retain
+the first caller's authorization. Unknown destinations are refused, while
+destinations outside the mesh have no inbound role. For peer flows, the
+destination DPU enforces the selected Pod's inbound role. Non-HTTP connections
+keep the existing connection authorization gate.
+`DMESH_INBOUND_WORKLOADS` overrides are keyed by the selected endpoint IP for
+HTTP requests, rather than by the original Service VIP.
+
+This integration keeps main's worker placement, scaling and migration policy;
+it does not include the unfinished per-node transport or inter-node LB.
+
 | Component | Where | Role |
 |---|---|---|
 | `controller/dpumesh_controller.py --functions` | cluster | `function=` records from ResourceClaims of `function.dpumesh.io`, signed with the topology |
