@@ -1,0 +1,40 @@
+# istio-ambient.yaml with ztunnel at its default worker count (no ZTUNNEL_WORKER_THREADS: max(ceil(CPU limit/4), 2), the
+# limit being the node allocatable, 32 on jet2 as kubelet started with SMT on: 8 workers), for the 2026-11-08 comparison.
+# Istio 1.31.1 ambient for the sidecar-less baselines: istio.yaml (istiod on jet1,
+# the otel provider) plus istio-cni and ztunnel, both only on jet2, the measured
+# node (the DPU nodes and jet1 keep their CNI config). Neither shared proxy may be
+# bounded by its threads before jet2's 32 CPUs are: ztunnel runs 32 workers (its
+# default is a quarter of the CPUs, 8), and the namespace waypoint (mk.py
+# amb-waypoint) runs on jet2 as 8 replicas of 4 workers, each allowed all 32 CPUs.
+# Back to sidecars only: istioctl install -f istio.yaml.
+apiVersion: install.istio.io/v1alpha1
+kind: IstioOperator
+spec:
+  profile: ambient
+  meshConfig:
+    extensionProviders:
+    - name: otel
+      opentelemetry: {service: otel-collector.otel.svc.cluster.local, port: 4317}
+  components:
+    pilot:
+      k8s:
+        nodeSelector: {kubernetes.io/hostname: jet1}
+        tolerations: [{key: dpumesh.io/bench, operator: Exists, effect: NoSchedule}]
+    cni:
+      k8s:
+        nodeSelector: {kubernetes.io/hostname: jet2}
+    ztunnel:
+      k8s:
+        nodeSelector: {kubernetes.io/hostname: jet2}
+  values:
+    global:
+      waypoint:
+        # (istioctl's schema rejects a map in global.waypoint.nodeSelector)
+        affinity:
+          nodeAffinity:
+            requiredDuringSchedulingIgnoredDuringExecution:
+              nodeSelectorTerms:
+              - matchExpressions: [{key: kubernetes.io/hostname, operator: In, values: [jet2]}]
+        resources:
+          requests: {cpu: 100m, memory: 128Mi}
+          limits: {cpu: "32", memory: 1Gi}     # all of jet2's CPUs: no limit in effect

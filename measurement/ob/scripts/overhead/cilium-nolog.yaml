@@ -1,0 +1,7 @@
+# C2/C3 without Envoy's access log to the agent (Hubble's L7 flows): every worker
+# hands each request's log entry to one agent socket, which caps cilium-envoy near
+# 3,300 RPS with jet2's CPUs not full (2026-11-02). The other meshes' ladders log
+# requests only at the telemetry step, so this keeps C2/C3 at L7 policy alone.
+envoy:
+  log:
+    accessLogEnabled: false

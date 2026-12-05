@@ -1,0 +1,5 @@
+# what Cilium's access-log path waits on (diag8: C2l-log caps at ~7,500 req/s with 1.2-1.4 cores idle, no thread at 0.8 core,
+# cilium-agent 2.2-2.5 cores over 25 threads): diag_live.sh captures, inside each point's recorded window, cilium-envoy's and
+# cilium-agent's sched_switch stacks, the agent's CPU stacks and goroutines, the unix sockets' queues and the envoy threads'
+# states; C2-l7 (no access log) at the same loads for contrast. The capture's own CPU must not trigger a redo: MI_REDO_CORES 99
+d9-cil   frontend=6,search=4,profile=2,reservation=2,rate=2 - 5000,8000 PHASES=cilium CILIUM_OVERLAY=/home/jukebox/microservices-demo/mesh-bench/overhead/cilium-nolog.yaml CILIUM_EXTRA=/home/jukebox/microservices-demo/mesh-bench/dsb-choibar/cilium-envoy-req4.yaml CIL_CFGS=C2-l7 CIL_LOG_CFGS=C2l-log MI_POINT_HOOK=/home/jukebox/microservices-demo/mesh-bench/dsb-choibar/diag_live.sh MI_REDO_CORES=99

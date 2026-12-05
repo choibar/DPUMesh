@@ -118,8 +118,13 @@ C단계에서 추가한 구성요소는 다음과 같다.
 - [native RPC pin](../src/transport/peer/peer_node_pool.h)은 RPC의 source/destination·Service 관계와
   local registration을 고정한다. 새 Pod가 같은 IP를 써도 UID나 등록을 바꾸지 않으며 source가
   Service endpoint일 것을 요구하지 않는다. Host backend pin에는 첫 caller를 보관하지 않는다.
-- [수신 policy adapter](../linkerd2-proxy/linkerd/app/src/node_pool.rs)는 signed Pod 이름과 namespace로
-  목적지 workload의 policy watch를 고른다. RPC마다 복원한 source IP·ServiceAccount identity로
+- [수신 policy adapter](../linkerd2-proxy/linkerd/app/src/node_pool.rs)는 signed Pod 이름과 namespace,
+  실제 선택된 Pod endpoint의 수신 포트로 목적지 workload의 policy watch를 고른다.
+  Service VIP·UID 검증과 Service/Pod binding별 policy store 구분은 유지한다.
+  실행 순서는 outbound policy → routing/LB → 선택된 Pod inbound policy → Host backend다.
+  managed local/remote 요청은 source의 endpoint adapter에서 inbound를 선행 적용하지 않고,
+  검증된 목적지 adapter에서 RPC별로 적용한다. 재시도에도 원래 Service VIP binding을 전달한다.
+  RPC마다 복원한 source IP·ServiceAccount identity로
   기존 `FusedHttpPolicy`의 method/path/header 인가·filter·local rate limit을 적용한다.
   node policy store는 deny 상태로 시작하고 실제 HTTP policy를 기다린다. policy 갱신·controller
   stream 종료는 해당 RPC를 중단하며, backend setup 중에도 grant를 유지하지 않는다.

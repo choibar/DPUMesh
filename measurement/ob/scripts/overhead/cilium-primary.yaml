@@ -1,0 +1,20 @@
+# C1 on top of cilium-values.yaml: Cilium's ztunnel encryption enrolls only pods
+# Cilium itself plumbs (a chained endpoint has no network namespace for ztunnel),
+# so for C1 Cilium is jet2's CNI. Its pod IPs come from 10.244.0.192/26, the top of
+# jet2's flannel subnet (10.244.0.0/24, host-gw): the other nodes reach them through
+# flannel's route to jet2, and no running jet2 pod has one. flannel's conflist and
+# DaemonSet stay; pods created while Cilium is installed are Cilium's, so cilium.sh
+# install-zt wants no boutique pod left and restore reports any other such pod.
+cni:
+  chainingMode: none
+  customConf: false
+  configMap: ""
+ipam:
+  mode: cluster-pool
+  operator:
+    clusterPoolIPv4PodCIDRList: ["10.244.0.192/26"]
+    clusterPoolIPv4MaskSize: 26
+ipv4NativeRoutingCIDR: 10.244.0.0/16
+encryption:
+  enabled: true
+  type: ztunnel

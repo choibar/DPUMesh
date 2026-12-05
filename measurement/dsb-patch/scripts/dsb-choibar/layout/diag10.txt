@@ -1,0 +1,7 @@
+# which lock on Cilium's access-log path caps C2l-log (diag9: cilium-envoy workers wait on a futex only with the access log on;
+# cilium-agent's access-log handlers wait on the monitor agent's mutex that hands the records to Hubble). Hubble off with the
+# access log still on: if the load goes past ~7,500 req/s with the cores full, the agent side (Hubble) was the cap; if it
+# stops at the same place, the cap is in cilium-envoy. diag_live.sh records the 8,000 req/s point of the Hubble-off run.
+# Control: the same configuration with Cilium's defaults (Hubble and access log on), same session
+d10-hoff frontend=6,search=4,profile=2,reservation=2,rate=2 - 6000,7000,7500,8000,8500,9000,10000,11000,12000 MI_STOP_P50_MS=500 MI_STOP_P99_MS=1000 MI_STOP_LOW=0.9 PHASES=cilium CILIUM_OVERLAY=/home/jukebox/microservices-demo/mesh-bench/dsb-choibar/cilium-hubbleoff-log.yaml CILIUM_EXTRA=/home/jukebox/microservices-demo/mesh-bench/dsb-choibar/cilium-envoy-req4.yaml CIL_CFGS=C2l-log CIL_HUBBLE_OFF=1 MI_POINT_HOOK=/home/jukebox/microservices-demo/mesh-bench/dsb-choibar/diag_live.sh LIVE_RATES=8000 MI_REDO_CORES=99
+d10-hon  frontend=6,search=4,profile=2,reservation=2,rate=2 - 6000,7000,7500,8000,8500,9000,10000,11000,12000 MI_STOP_P50_MS=500 MI_STOP_P99_MS=1000 MI_STOP_LOW=0.9 PHASES=cilium CILIUM_OVERLAY=/home/jukebox/microservices-demo/mesh-bench/dsb-choibar/cilium-log-on.yaml CILIUM_EXTRA=/home/jukebox/microservices-demo/mesh-bench/dsb-choibar/cilium-envoy-req4.yaml CIL_CFGS=C2l-log

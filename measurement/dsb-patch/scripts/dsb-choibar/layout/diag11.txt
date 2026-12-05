@@ -1,0 +1,6 @@
+# the access-log connection: cilium-envoy's one mutex around send() or cilium-agent's one reader goroutine per connection
+# (diag10: Hubble off leaves the cap at 7,500-7,900 req/s). cilium-agent's pprof (CPU, mutex contention, blocking,
+# goroutines) inside the recorded window at 7,000 (below the cap) and 8,000 req/s (at it), Hubble on (Cilium's defaults)
+# and off; diag_live.sh's envoy sched_switch record alongside
+d11-hon  frontend=6,search=4,profile=2,reservation=2,rate=2 - 7000,8000 PHASES=cilium CILIUM_OVERLAY=/home/jukebox/microservices-demo/mesh-bench/dsb-choibar/cilium-log-hubbleon-pprof.yaml CILIUM_EXTRA=/home/jukebox/microservices-demo/mesh-bench/dsb-choibar/cilium-envoy-req4.yaml CIL_CFGS=C2l-log MI_POINT_HOOK=/home/jukebox/microservices-demo/mesh-bench/dsb-choibar/diag_live.sh LIVE_RATES=7000,8000 LIVE_PPROF=1 MI_REDO_CORES=99
+d11-hoff frontend=6,search=4,profile=2,reservation=2,rate=2 - 7000,8000 PHASES=cilium CILIUM_OVERLAY=/home/jukebox/microservices-demo/mesh-bench/dsb-choibar/cilium-log-hubbleoff-pprof.yaml CILIUM_EXTRA=/home/jukebox/microservices-demo/mesh-bench/dsb-choibar/cilium-envoy-req4.yaml CIL_CFGS=C2l-log CIL_HUBBLE_OFF=1 MI_POINT_HOOK=/home/jukebox/microservices-demo/mesh-bench/dsb-choibar/diag_live.sh LIVE_RATES=7000,8000 LIVE_PPROF=1 MI_REDO_CORES=99

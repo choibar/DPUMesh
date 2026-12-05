@@ -1,0 +1,62 @@
+# Cilium 1.20.4 for the sidecar-less baselines: chained after flannel (generic-veth)
+# on jet2 only, so flannel, kube-proxy (iptables) and the other nodes stay as they
+# are; only pods created on jet2 after the install become Cilium endpoints. L7
+# policies send their traffic through the node's Envoy (cilium-envoy DaemonSet).
+# No shared proxy may be bounded by its threads or limits before jet2's 32 CPUs
+# are: cilium-envoy runs 32 workers, its cluster circuit breakers (1,024 by
+# default, shared by the whole node) are lifted, and Cilium's ztunnel (C1) runs 32
+# workers. The datapath is attached to no host device ("devices" matches none), so
+# nothing of Cilium sits on jet2's node network (ens4f0np0, BlueField PF0), and
+# the operator restarts no pod Cilium does not manage (coredns). Cilium's own pod
+# IPs (health endpoint, cilium_host) come from 10.251.0.0/16, a range jet2 does
+# not route. Install and remove with cilium.sh; C1 makes Cilium jet2's CNI
+# (cilium-primary.yaml, cilium.sh install-zt).
+cni:
+  chainingMode: generic-veth
+  customConf: true
+  configMap: cni-configuration      # cilium-cni.yaml: flannel's conflist + cilium-cni
+  exclusive: false                  # keep flannel's 10-flannel.conflist as it is
+  uninstall: true                   # remove 05-cilium.conflist and the binary on agent shutdown
+routingMode: native
+devices: "cilbench+"                # no such device: no program on any host device
+enableIPv4Masquerade: false
+kubeProxyReplacement: false
+bpf:
+  masquerade: false
+hostFirewall:
+  enabled: false
+bandwidthManager:
+  enabled: false
+l7Proxy: true
+ipam:
+  mode: cluster-pool
+  operator:
+    clusterPoolIPv4PodCIDRList: ["10.251.0.0/16"]
+    clusterPoolIPv4MaskSize: 24
+hubble:
+  enabled: true                     # Cilium's default (agent-local flows, no relay or UI)
+  relay: {enabled: false}
+  ui: {enabled: false}
+nodeSelector:
+  kubernetes.io/hostname: jet2
+envoy:
+  enabled: true
+  nodeSelector:
+    kubernetes.io/hostname: jet2
+  extraArgs: ["--concurrency 32"]
+  clusterMaxConnections: 100000
+  clusterMaxPendingRequests: 100000
+  clusterMaxRequests: 100000
+operator:
+  replicas: 1
+  nodeSelector:
+    kubernetes.io/hostname: jet1
+  tolerations: [{key: dpumesh.io/bench, operator: Exists, effect: NoSchedule}]
+  unmanagedPodWatcher:
+    restart: false
+encryption:
+  ztunnel:
+    nodeSelector:
+      kubernetes.io/hostname: jet2
+    extraEnv:
+    - {name: ZTUNNEL_WORKER_THREADS, value: "32"}

@@ -1,0 +1,5 @@
+# Cilium's defaults (Envoy's access log to the agent on: Hubble's L7 flows come from it) plus
+# Hubble metrics: L7 request metrics (httpV2) and L4 flow/TCP metrics, served on :9965
+hubble:
+  metrics:
+    enabled: ["httpV2", "flow", "tcp"]

@@ -1,0 +1,7 @@
+# the common layout (meeting 2026-11-13: one layout for every mesh, the 16 cores full at every knee, a mesh below its own
+# best layout accepted): step 2 (29 pods: frontend 6, search 3, profile 2, reservation 2, rate 2, the rest 1) filled
+# Istio's knee (idle 0.16 core at 9,000 req/s); the other meshes on it (Linkerd ramps from 3,000: burst failure at a jump)
+f2-n0    frontend=6,search=3,profile=2,reservation=2,rate=2 N0-nosidecar 16000,18000,20000,22000,24000,26000,28000,30000 MI_STOP_P50_MS=500 MI_STOP_P99_MS=1000 MI_STOP_LOW=0.9
+f2-l5d   frontend=6,search=3,profile=2,reservation=2,rate=2 L2-l7 3000,4000,5000,6000,7000,8000,9000,10000,11000,12000,13000,14000,15000,16000 MI_STOP_P50_MS=500 MI_STOP_P99_MS=1000 MI_STOP_LOW=0.9
+f2-amb   frontend=6,search=3,profile=2,reservation=2,rate=2 - 6000,7000,8000,9000,10000,11000,12000,13000,14000,15000,16000 MI_STOP_P50_MS=500 MI_STOP_P99_MS=1000 MI_STOP_LOW=0.9 PHASES=ambient AMB_IOP=/home/jukebox/microservices-demo/mesh-bench/overhead/istio-ambient-ztdef.yaml OB_WAYPOINT_REPLICAS=4 OB_WAYPOINT_WORKERS=4 AMB_CFGS=A2-l7
+f2-cil   frontend=6,search=3,profile=2,reservation=2,rate=2 - 6000,7000,8000,9000,10000,11000,12000,13000,14000,15000,16000 MI_STOP_P50_MS=500 MI_STOP_P99_MS=1000 MI_STOP_LOW=0.9 PHASES=cilium CILIUM_OVERLAY=/home/jukebox/microservices-demo/mesh-bench/overhead/cilium-nolog.yaml CILIUM_EXTRA=/home/jukebox/microservices-demo/mesh-bench/dsb-choibar/cilium-envoy-req4.yaml CIL_CFGS=C2-l7
