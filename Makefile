@@ -14,7 +14,7 @@ TRANSPORT := src/transport
 DOCA_INC := /opt/mellanox/doca/include
 # The library runs no DPA: Comch and registered memory only. Tests that
 # compile DPU sources link the DPA libraries too.
-LIB_DOCA_LIBS := $(shell pkg-config --libs doca-common doca-comch libcrypto)
+LIB_DOCA_LIBS := $(shell pkg-config --libs doca-common doca-comch doca-dma libcrypto)
 DOCA_LIBS := $(shell pkg-config --libs doca-common doca-comch doca-dma doca-dpa libflexio libcrypto libssl)
 HOST_CFLAGS := -std=gnu11 -O2 -g -Wall -Wextra -D_GNU_SOURCE -DDOCA_ALLOW_EXPERIMENTAL_API \
     -Iinclude -I. -I$(TRANSPORT)/common -I$(TRANSPORT)/dpu -I$(TRANSPORT)/host -I$(TRANSPORT)/peer -I$(DOCA_INC)
