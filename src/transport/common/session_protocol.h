@@ -129,6 +129,9 @@ static inline int dmesh_session_header_valid(const struct dmesh_session_header *
     case DMESH_SESSION_BACKEND_OPEN:
         return h->payload_len != 0 && h->status == 0;
     case DMESH_SESSION_READY:
+        /* With DMESH_HOST_FWD, READY carries where the host's copies go
+         * (struct dmesh_host_fwd_ready); otherwise it is empty. */
+        return h->status == 0;
     case DMESH_SESSION_CLOSE:
     case DMESH_SESSION_PREPARE:
     case DMESH_SESSION_SPARE_READY:
