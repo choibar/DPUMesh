@@ -1,0 +1,5 @@
+# NAME SUBDIR CONFIGS RATES [ENV=VALUE ...]   (re-measured figure points; the flagged load is the last one)
+# Linkerd L7 base, load curve 2,250 req/s (16:52, a VS Code server starting: login sessions 0.93 core)
+r-l2 - L2-l7 1000,1250,1500,1750,2000,2250
+# Istio ambient L7 base at waypoint 2 x 4, load curve 2,500 and 3,250 req/s (17:32-17:34, another Claude session: 0.84, 0.50 core)
+r-a2 amb-wp-hi - 1000,1250,1500,1750,2000,2250,2500,2750,3000,3250 PHASES=ambient AMB_IOP=/home/jukebox/microservices-demo/mesh-bench/overhead/istio-ambient-ztdef.yaml OB_WAYPOINT_REPLICAS=2 OB_WAYPOINT_WORKERS=4 AMB_CFGS=A2-l7

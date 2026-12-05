@@ -1,0 +1,4 @@
+# Envoy's access log on and Hubble on: Cilium's defaults, written out (dsb-choibar diag10's control for cilium-hubbleoff-log.yaml)
+envoy:
+  log:
+    accessLogEnabled: true

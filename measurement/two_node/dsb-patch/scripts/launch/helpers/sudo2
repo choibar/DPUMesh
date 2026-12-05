@@ -1,0 +1,2 @@
+#!/bin/sh
+SUDO_ASKPASS="$(dirname "$0")/askpass" exec sudo -A "$@"

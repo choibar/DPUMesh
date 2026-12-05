@@ -1,0 +1,13 @@
+# Cilium defaults with the access log on (Hubble off) and cilium-agent's pprof on 127.0.0.1:6060: CPU profile, mutex contention
+# (1 in 10 events) and goroutine blocking (events of 10 us and up) for diag_live.sh (dsb-choibar diag11)
+hubble:
+  enabled: false
+envoy:
+  log:
+    accessLogEnabled: true
+pprof:
+  enabled: true
+  address: localhost
+  port: 6060
+  mutexProfileFraction: 10
+  blockProfileRate: 10000

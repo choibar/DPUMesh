@@ -1,0 +1,7 @@
+#!/bin/bash
+# j1 CMD: run CMD on jet1 (10.200.0.1) over ssh; the password comes from this directory's .pw through askpass
+# (present only while a chain runs). One master connection is kept for 10 min (ControlMaster).
+H=$(cd "$(dirname "$0")" && pwd)
+exec setsid -w env SSH_ASKPASS="$H/askpass" SSH_ASKPASS_REQUIRE=force DISPLAY=:0 \
+    ssh -o StrictHostKeyChecking=accept-new -o ConnectTimeout=10 -o NumberOfPasswordPrompts=1 \
+        -o ControlMaster=auto -o ControlPath=/tmp/claude-1002/j1cm2n-%C -o ControlPersist=600 jukebox@10.200.0.1 "$@"
