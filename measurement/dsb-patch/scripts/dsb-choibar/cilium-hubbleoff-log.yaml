@@ -1,0 +1,8 @@
+# Hubble off, Envoy's access log on (Cilium's default): the access log still goes from cilium-envoy to the agent's
+# access-log socket, but no Hubble observer consumes the records (dsb-choibar diag10: which of the two locks on the
+# access-log path caps C2l-log)
+hubble:
+  enabled: false
+envoy:
+  log:
+    accessLogEnabled: true

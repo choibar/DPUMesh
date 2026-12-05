@@ -1,0 +1,4 @@
+# Cilium on the 29-pod layout left 0.31-0.33 core idle at its knee with one cilium-envoy worker at 0.85-0.88 (the other 15
+# at 0.16-0.62): its heaviest connections pinned to one worker. The heaviest connections are search -> geo and search -> rate
+# (one gRPC connection per client pod per service: 3 each, ~2,400 req/s per connection at 12,000): search 4 (30 pods)
+f3-cil   frontend=6,search=4,profile=2,reservation=2,rate=2 - 8000,9000,10000,11000,12000,13000,14000,15000 MI_STOP_P50_MS=500 MI_STOP_P99_MS=1000 MI_STOP_LOW=0.9 PHASES=cilium CILIUM_OVERLAY=/home/jukebox/microservices-demo/mesh-bench/overhead/cilium-nolog.yaml CILIUM_EXTRA=/home/jukebox/microservices-demo/mesh-bench/dsb-choibar/cilium-envoy-req4.yaml CIL_CFGS=C2-l7 MI_POINT_HOOK=/home/jukebox/microservices-demo/mesh-bench/dsb-choibar/diag_hook.sh

@@ -1,0 +1,4 @@
+istio/tools perf/benchmark at commit 110966d0c29dbe34c953a9a5f3689a183f46bd2b (2026-09-02, "No gcloud auth (#3467)", the last commit touching perf/benchmark)
+https://github.com/istio/tools/tree/110966d0c29dbe34c953a9a5f3689a183f46bd2b/perf/benchmark
+Copied unchanged: Chart.yaml, values.yaml, templates/fortio.yaml, templates/mtls.yaml, runner/runner.py (as runner.py.orig, reference only).
+mk_fortio.py renders this chart with setup_test.sh's flags and the changes of DPUMesh/measurement/two_node/rpc/DESIGN.md section 5.

@@ -1,0 +1,7 @@
+# cilium-envoy at Envoy's default worker count (as ../overhead/cilium-envoy-default.yaml) with a CPU request of 4
+# (no limit): the chart sets none, so cilium-envoy runs BestEffort below the application containers' 100m requests
+envoy:
+  extraArgs: []
+  resources:
+    requests:
+      cpu: "4"

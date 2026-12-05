@@ -1,0 +1,15 @@
+# layout search by bottleneck (2026-11-13, user: "막히는 것에 pod를 늘려가면서 해봐야지"; k8 cost CPU and throughput):
+# from k4 (24 pods, sel3), add a replica only to the service whose thread capped first. At k4 the first caps were Istio's
+# frontend sidecars (4 x 0.80 core at 8,000 req/s) and its reservation sidecar (0.83 at 9,000); Linkerd's frontend
+# proxies reached 0.79-0.80 at 12,000-13,000 (overload). Step 1: frontend 6, reservation 2 (27 pods); same settings and
+# rates as sel3
+f1-n0    frontend=6,search=2,profile=2,reservation=2 N0-nosidecar 16000,18000,20000,22000,24000,26000,28000,30000 MI_STOP_P50_MS=500 MI_STOP_P99_MS=1000 MI_STOP_LOW=0.9
+f1-side  frontend=6,search=2,profile=2,reservation=2 I2-l7,L2-l7 6000,7000,8000,9000,10000,11000,12000,13000,14000,15000,16000 MI_STOP_P50_MS=500 MI_STOP_P99_MS=1000 MI_STOP_LOW=0.9
+f1-amb   frontend=6,search=2,profile=2,reservation=2 - 6000,7000,8000,9000,10000,11000,12000,13000,14000,15000,16000 MI_STOP_P50_MS=500 MI_STOP_P99_MS=1000 MI_STOP_LOW=0.9 PHASES=ambient AMB_IOP=/home/jukebox/microservices-demo/mesh-bench/overhead/istio-ambient-ztdef.yaml OB_WAYPOINT_REPLICAS=4 OB_WAYPOINT_WORKERS=4 AMB_CFGS=A2-l7
+f1-cil   frontend=6,search=2,profile=2,reservation=2 - 6000,7000,8000,9000,10000,11000,12000,13000,14000,15000,16000 MI_STOP_P50_MS=500 MI_STOP_P99_MS=1000 MI_STOP_LOW=0.9 PHASES=cilium CILIUM_OVERLAY=/home/jukebox/microservices-demo/mesh-bench/overhead/cilium-nolog.yaml CILIUM_EXTRA=/home/jukebox/microservices-demo/mesh-bench/dsb-choibar/cilium-envoy-req4.yaml CIL_CFGS=C2-l7
+# Linkerd on step 1 again with a ramp from 3,000 (at 6,000 right after the 2,000 warm-up, profile and reservation exited
+# twice on memcached errors, 87.9% failed: the burst failure seen on k8; the campaign's load curve ramps in 500 steps)
+f1-l5d   frontend=6,search=2,profile=2,reservation=2 L2-l7 3000,4000,5000,6000,7000,8000,9000,10000,11000,12000,13000,14000,15000,16000 MI_STOP_P50_MS=500 MI_STOP_P99_MS=1000 MI_STOP_LOW=0.9
+# step 2 (Istio): at step 1 Istio's knee still left 0.47-0.66 core idle (per-CPU /proc/stat), and its busiest threads were
+# the search sidecars (2 pods, 0.71-0.74 core) and the rate sidecar (1 pod, 0.73): search 3, rate 2 (29 pods)
+f2-side  frontend=6,search=3,profile=2,reservation=2,rate=2 I2-l7 6000,7000,8000,9000,10000,11000,12000,13000,14000 MI_STOP_P50_MS=500 MI_STOP_P99_MS=1000 MI_STOP_LOW=0.9

@@ -1,0 +1,6 @@
+# no Hubble (flow events off) and no Envoy access log: Cilium's datapath without its observability
+hubble:
+  enabled: false
+envoy:
+  log:
+    accessLogEnabled: false

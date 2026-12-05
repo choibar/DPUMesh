@@ -1,0 +1,20 @@
+# CNI config Cilium writes on jet2 (cilium-values.yaml cni.configMap): flannel's
+# 10-flannel.conflist with cilium-cni chained last. The name stays cbr0 so flannel's
+# host-local IPAM keeps using /var/lib/cni/networks/cbr0 and never hands out an
+# address a running jet2 pod already has.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: cni-configuration
+  namespace: kube-system
+data:
+  cni-config: |-
+    {
+      "name": "cbr0",
+      "cniVersion": "0.3.1",
+      "plugins": [
+        {"type": "flannel", "delegate": {"hairpinMode": true, "isDefaultGateway": true}},
+        {"type": "portmap", "capabilities": {"portMappings": true}},
+        {"type": "cilium-cni", "chaining-mode": "generic-veth"}
+      ]
+    }

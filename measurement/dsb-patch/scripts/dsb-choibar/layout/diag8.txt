@@ -1,0 +1,5 @@
+# Cilium with every policy (C2all-all) on the 30-pod layout: its load curve (dsb-choibar-l30-20261113-noc6/load) stopped at
+# 7,480 req/s with 1.27-1.44 cores idle, cilium-envoy's busiest worker at 0.72 and cilium-agent at 2.2-2.5 cores (L7 flow
+# log). The cap: app threads (OB_APP_THREADS), run-queue delay, cilium-envoy stats, cilium-agent metrics and thread CPU
+# (diag_hook.sh); C2l-log (the L7 log alone) and C2-l7 next to it
+d8-cil   frontend=6,search=4,profile=2,reservation=2,rate=2 - 5000,6000,7000,7500,8000,8500 MI_STOP_P50_MS=500 MI_STOP_P99_MS=1000 MI_STOP_LOW=0.9 PHASES=cilium CILIUM_OVERLAY=/home/jukebox/microservices-demo/mesh-bench/overhead/cilium-nolog.yaml CILIUM_EXTRA=/home/jukebox/microservices-demo/mesh-bench/dsb-choibar/cilium-envoy-req4.yaml CIL_CFGS=C2-l7 CIL_LOG_CFGS=C2l-log CIL_MET_CFGS=C2all-all MI_POINT_HOOK=/home/jukebox/microservices-demo/mesh-bench/dsb-choibar/diag_hook.sh

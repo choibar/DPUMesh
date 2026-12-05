@@ -1,0 +1,9 @@
+# cilium-envoy with 32 workers (--concurrency 32, as ../overhead/cilium-values.yaml) and a CPU request of 4 (no limit), as
+# cilium-envoy-req4.yaml otherwise. Two-node DSB: with the default 16 workers, which worker gets the heaviest of the
+# few long-lived gRPC connections is drawn per deployment, and one worker reached 0.82-0.93 core before jet2 was full in
+# 4 of 7 deployments; more workers spread the same connections thinner.
+envoy:
+  extraArgs: ["--concurrency 32"]
+  resources:
+    requests:
+      cpu: "4"
