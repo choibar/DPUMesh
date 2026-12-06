@@ -20,6 +20,7 @@ struct dmesh_doca_dpa_thread;
 struct dmesh_doca_dpa_comch;
 struct dmesh_dpa_thread_pool;
 struct dmesh_mux;
+struct dmesh_mux_worker;
 struct dmesh_ec_worker;
 struct dma_ring;
 struct objects;
@@ -298,6 +299,7 @@ struct objects {
     doca_error_t (*release_mux)(struct objects *); /* stops and frees the mux threads */
     struct dmesh_dpa_thread_pool *dpa_pool;   /* pre-created DPA threads */
     struct peer_node_worker *peer_worker;    /* inter-node RDMA; same ARM owner */
+    struct dmesh_mux_worker *mux_worker;      /* private mux PEs and wakeup fan-in */
     struct dmesh_mux *mux;                    /* DMESH_DPA_MUX threads, NULL when off */
     struct dmesh_ec_worker *ec;               /* the worker's reverse DPA thread */
     struct dmesh_doca_dpa_thread *dpa_thread; /* thread assigned to the active connection */
@@ -385,10 +387,11 @@ static inline void dmesh_pe_read_events(struct doca_pe *pe)
  * Comch consumer): stopping it flushes its posted receives through its
  * completion queue, and on an armed PE the flush raises an event. Read the
  * events before the stop (wait_ms 0: what earlier completions queued) and
- * again right after doca_ctx_stop(), before the PE is progressed: the context
- * is still stopping then, and its completion queue, having fired, raises
- * nothing more. Progressing first would end the context with its event still
- * queued. */
+ * after doca_ctx_stop(). Further flush completions may arrive during progress:
+ * callers must keep those tasks allocated, drain again, then free them before
+ * allowing IDLE. Merely draining once after stop does not establish that the
+ * context's last event has arrived. This helper does not provide that lifetime
+ * fence or re-arm the PE. */
 static inline void dmesh_pe_take_events(struct doca_pe *pe, int wait_ms)
 {
     doca_notification_handle_t handle;

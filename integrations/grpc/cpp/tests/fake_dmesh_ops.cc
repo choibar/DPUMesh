@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <cstring>
 #include <deque>
@@ -51,6 +52,7 @@ class FakeDmeshState::Impl final {
     std::thread::id poll_thread;
     int next_poll_error = 0;
     std::deque<Event> events;
+    std::deque<std::string> control_payloads;
     size_t alloc_calls = 0;
     size_t flush_calls = 0;
     std::deque<int> alloc_failures;
@@ -159,6 +161,10 @@ class FakeDmeshState::Impl final {
   size_t mid_batch_destroys = 0;
   size_t poll_thread_violations = 0;
   size_t channel_destroys = 0;
+  size_t spare_readies = 0;
+  size_t create_calls = 0;
+  bool creates_blocked = false;
+  std::condition_variable create_changed;
 };
 
 class FakeDmeshApiOps final : public DmeshApiOps {
@@ -221,7 +227,9 @@ class FakeDmeshApiOps final : public DmeshApiOps {
   }
 
   dmesh_qp_t* CreateQp(dmesh_channel_t* channel, const char* target) override {
-    std::lock_guard<std::mutex> lock(impl_->mu);
+    std::unique_lock<std::mutex> lock(impl_->mu);
+    ++impl_->create_calls;
+    impl_->create_changed.wait(lock, [this] { return !impl_->creates_blocked; });
     if (channel != &impl_->channel || target == nullptr ||
         target[0] == '\0') {
       errno = EINVAL;
@@ -248,6 +256,14 @@ class FakeDmeshApiOps final : public DmeshApiOps {
     }
     FakeDmeshState::Impl::Raise(fake->fd);
     return fake->fd;
+  }
+
+  int SpareReady(dmesh_qp_t* qp) override {
+    std::lock_guard<std::mutex> lock(impl_->mu);
+    auto* fake = impl_->FindQp(qp);
+    if (fake == nullptr || !fake->alive) { errno = ENOTCONN; return -1; }
+    ++impl_->spare_readies;
+    return 0;
   }
 
   int DestroyQp(dmesh_qp_t* qp) override {
@@ -470,6 +486,37 @@ void FakeDmeshState::InjectReceive(dmesh_qp_t* qp, const std::string& bytes) {
   auto* fake = impl_->FindQp(qp);
   if (fake == nullptr || !fake->alive) return;
   impl_->QueueReceive(fake, bytes);
+}
+
+void FakeDmeshState::InjectPrepare(dmesh_qp_t* qp, const std::string& target) {
+  std::lock_guard<std::mutex> lock(impl_->mu);
+  auto* fake = impl_->FindQp(qp);
+  if (fake == nullptr || !fake->alive) return;
+  Impl::Event event;
+  event.value.qp = qp;
+  event.value.type = DMESH_EVENT_PREPARE;
+  event.value._rx_token = -1;
+  fake->control_payloads.push_back(target);
+  const auto& payload = fake->control_payloads.back();
+  event.value.buf = reinterpret_cast<const uint8_t*>(payload.data());
+  event.value.len = static_cast<uint32_t>(payload.size());
+  impl_->Push(fake, std::move(event));
+}
+
+void FakeDmeshState::BlockCreates(bool blocked) {
+  std::lock_guard<std::mutex> lock(impl_->mu);
+  impl_->creates_blocked = blocked;
+  impl_->create_changed.notify_all();
+}
+
+size_t FakeDmeshState::create_call_count() const {
+  std::lock_guard<std::mutex> lock(impl_->mu);
+  return impl_->create_calls;
+}
+
+size_t FakeDmeshState::spare_ready_count() const {
+  std::lock_guard<std::mutex> lock(impl_->mu);
+  return impl_->spare_readies;
 }
 
 void FakeDmeshState::InjectReceiveBatch(

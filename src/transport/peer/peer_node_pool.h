@@ -3,12 +3,15 @@
 #include "peer_authority.h"
 #include "peer_crypto.h"
 #include "peer_pair_transport.h"
+#include "peer_load_balance.h"
 
 /* One raw QP/H2 per (worker, required node). Control functions run
  * on the dispatcher; worker functions run on Wi only. Only bounded copied
  * commands/completions cross those owners. No Pod registration creates a QP. */
 struct peer_node_pool;
 struct peer_node_pool_worker;
+void peer_node_pool_filter_workers(struct peer_node_pool *, const struct dmesh_flow_spec *,
+                                   struct dmesh_worker_load *, size_t);
 struct peer_node_pool_config {
     struct peer_authority *authority;
     char node[DMESH_K8S_NAME_MAX], cluster[PEER_SEC_CLUSTER_MAX];
@@ -33,6 +36,11 @@ struct peer_node_lane_info {
 /* Ownership of control/driver transfers on success only. */
 int peer_node_pool_new(const struct peer_node_pool_config *, struct peer_node_pool **);
 int peer_node_pool_progress(struct peer_node_pool *, uint64_t authority_deadline_ns);
+/* Dispatcher/control owner only; period is exactly DMESH_FLOWSTAT_MS. */
+void peer_node_pool_load_publish(struct peer_node_pool *, const struct dmesh_worker_load *,
+                                 size_t count, uint64_t period_ns);
+int peer_node_pool_load_select(struct peer_node_pool *, const struct dmesh_flow_spec *,
+                               const struct dmesh_worker_load *, size_t count, size_t cursor);
 int peer_node_pool_free(struct peer_node_pool **); /* EBUSY while any fence is unresolved */
 struct peer_node_pool_worker *peer_node_pool_worker(struct peer_node_pool *, unsigned worker);
 int peer_node_pool_worker_progress(struct peer_node_pool_worker *);

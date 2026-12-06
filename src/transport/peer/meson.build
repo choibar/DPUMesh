@@ -13,7 +13,7 @@ peer_sources = files(
   'peer_write_imm_dpa.c', 'peer_imm_native.c',
   'peer_dpa_owner.c', 'peer_topology.c', 'peer_identity.c',
   'peer_authority.c', 'local_control_session.c', 'peer_connection_io.c',
-  'peer_node.c', 'peer_node_pool.c',
+  'peer_node.c', 'peer_node_pool.c', 'peer_load_balance.c',
 )
 dmesh_peer = static_library('dmesh_peer', peer_sources,
   dependencies : peer_deps,

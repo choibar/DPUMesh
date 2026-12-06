@@ -14,7 +14,11 @@
 
 /* Version 3 requires dmesh4/1 and bilateral connection retirement. Reject legacy
  * control peers before creating/activating a QP; never sniff DATA formats. */
-#define PEER_SEC_VERSION 3u
+/* Version 4 adds authenticated worker-load snapshots. Both control peers must
+ * be upgraded; reject an older peer at HELLO, before admitting data lanes. */
+/* Version 5 adds association-scoped lane quarantine. Both ends must isolate
+ * the same failed H2 lane without revoking the other lanes' association. */
+#define PEER_SEC_VERSION 5u
 #define PEER_SEC_HEADER_LEN 64u
 #define PEER_SEC_BODY_MAX 16384u
 #define PEER_SEC_FRAME_MAX (PEER_SEC_HEADER_LEN + PEER_SEC_BODY_MAX)
@@ -45,7 +49,9 @@ enum peer_sec_type {
     PEER_SEC_ERROR,
     PEER_SEC_PING,
     PEER_SEC_PONG,
-    PEER_SEC_NODE_PARAMS
+    PEER_SEC_NODE_PARAMS,
+    PEER_SEC_WORKER_LOAD,
+    PEER_SEC_NODE_LANE_FAILED
 };
 
 #define PEER_NATIVE_SETUP_MAX 768u

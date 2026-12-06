@@ -22,6 +22,7 @@ class NativeDmeshApiOps final : public DmeshApiOps {
     return dmesh_create_qp(channel, target);
   }
   int QpFd(dmesh_qp_t* qp) override { return dmesh_qp_fd(qp); }
+  int SpareReady(dmesh_qp_t* qp) override { return dmesh_spare_ready(qp); }
   int DestroyQp(dmesh_qp_t* qp) override { return dmesh_destroy_qp(qp); }
   int AbortQp(dmesh_qp_t* qp) override { return dmesh_abort_qp(qp); }
   void* Alloc(dmesh_qp_t* qp, uint32_t len) override {

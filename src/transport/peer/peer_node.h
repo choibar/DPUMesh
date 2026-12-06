@@ -7,6 +7,8 @@ struct doca_dev;
 struct peer_node;
 struct peer_node_worker;
 struct peer_node_pool_worker;
+struct dmesh_worker_load;
+struct dmesh_flow_spec;
 
 /* Unset/empty DPUMESH_PEER_RDMA_DEVICE leaves peer transport disabled.
  * A configured device always starts WRITE_WITH_IMM+DPA; registration, node
@@ -25,6 +27,11 @@ int peer_node_worker_disarm(struct peer_node_worker *);
 int peer_node_worker_stop(struct peer_node_worker *);
 /* Dispatcher-owned control maintenance. Never touches a worker's QP. */
 void peer_node_control_progress(struct peer_node *);
+void peer_node_load_publish(struct peer_node *, const struct dmesh_worker_load *, size_t, uint64_t);
+void peer_node_filter_workers(struct peer_node *, const struct dmesh_flow_spec *,
+                              struct dmesh_worker_load *, size_t);
+int peer_node_load_select(struct peer_node *, const struct dmesh_flow_spec *,
+                          const struct dmesh_worker_load *, size_t, size_t);
 int peer_node_free(struct peer_node **);
 /* Routing membership only: 1 remote ready endpoint, -1 remote unavailable,
  * 0 not remote. The connection OPEN revalidates UID/registration independently. */

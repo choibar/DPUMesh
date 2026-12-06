@@ -12,6 +12,113 @@ Host backend 연결을 활성화한다. C단계의 `node_pool_http.rs`와 app `n
 source Host origin·VIP discovery를 공유 H2에 연결하고 RPC마다 실제 Linkerd policy를 적용한다.
 이 경로에서는 B fixture를 끈다. [진행 상태와 검증](../../../design/RDMA_NODE_POOL.md)을 참고한다.
 
+## Inter-node worker load balancing
+
+[peer_load_balance.c](peer_load_balance.c)는 worker load의 wire codec, freshness,
+양쪽 worker 부하 비교를 담당한다. Dispatcher의 기존 `least-instr` OPEN 및
+migration target 선택에 `peer_node` → `peer_node_pool` callback으로 연결한다.
+기존 pair별 eligible 제한과 worker capacity, backend의 고정 worker 배정은 유지한다.
+
+- `DMESH_FLOWSTAT_MS` 집계가 끝날 때 동일 snapshot을 게시한다. 기본 1000ms,
+  0이면 게시 및 remote LB가 꺼진다. 별도 remote timer나 100ms 통계 복사 변경은 없다.
+- 기존 TCP/mTLS control session에서 `PEER_SEC_WORKER_LOAD`를 교환한다.
+  Control owner인 `dmesh-control`은 `DMESH_CONTROL_CPU`(기본 0)에 고정한다.
+  Node-H2는 sharded runtime을 요구하며 Rust worker core 목록에서 그 CPU를 제외한다.
+  예: 16-core ARM의 `PROXY_CPUS=1-15`, `DMESH_NUM_WORKERS=15`에서는 control CPU 0,
+  Wi CPU i+1. 운영 cpuset에서 control CPU 접근이 허용되어야 하며 pin 실패 시 시작을 거부한다.
+- 기존 `dmesh_worker_load.flow_instr_ps`, `pending_instr_ps`, `worker_instr_ps`는
+  **local node의 통계만** 유지한다. Local 점수는 기존 `least-instr`와 동일한
+  `flow_instr_ps + pending_instr_ps`다. `worker_instr_ps`는 기존의 선택적 전체 local
+  thread 측정값이며 local 점수를 대체하지 않는다. `placement.c`의 local 정책은 그대로다.
+- 송신용 `peer_lb_local_snapshot`과 수신용 `peer_lb_remote_snapshot`을 별도 타입으로
+  분리한다. Peer에서 받은 값은 `remote_flow_instr_ps`, `remote_pending_instr_ps`,
+  `remote_worker_instr_ps`, `remote_busy_permille`에만 저장하며 local 통계에 합치지 않는다.
+  `remote_flow_instr_ps`는 상대 worker의 **client flow 합계**이므로 이 flow의 server 비용이
+  아니다. Server-side 및 driver 작업까지 보는 remote 점수에는 `remote_worker_instr_ps`를 쓴다.
+- Inter-node 선택의 점수는
+  `max(flow_instr_ps + pending_instr_ps, remote_worker_instr_ps + remote_pending_instr_ps)`다.
+  낮을수록 우선하며, 동점이면 양쪽 합계, local flow+pending, assigned 수, 기존 cursor 순이다.
+  Pending은 각 node의 아직 측정하지 못한 client flow에 대한 기존 추정치다.
+  Remote flow 통계와 CPU 사용률은 교환하지만 이 점수의 대체 지표로 쓰지 않는다.
+- Migration은 timer/flow 상태 조건 외에 **현재 local worker CPU ≥ 80%**와
+  **현재 local worker CPU − 목적지 local worker CPU ≥ 15%p**를 요구한다.
+  `DMESH_MIGRATE_SOURCE_BUSY_MIN_PERMILLE`(기본 800)와
+  `DMESH_MIGRATE_BUSY_DIFF_MIN_PERMILLE`(기본 150)를 proxy 시작 환경에 설정하면
+  재빌드 없이 두 임계값을 바꿀 수 있다. 단위는 `busy_permille`이며 범위는 0..1000이다.
+  범위를 벗어나거나 숫자가 아닌 값은 기본값을 사용한다. 경계값은 포함한다
+  (source=800/target=650 허용, source=800/target=651 제외).
+  기존 `busy_permille`의 유효한
+  thread CPU 표본으로 판단하며, 표본이 없으면 해당 migration을 허용하지 않는다.
+  CPU 차이 조건으로 후보를 먼저 필터링한 뒤 기존 pair/capacity/peer health 조건과 부하 정책을
+  적용한다. Remote CPU 퍼센트를 이 local 임계값에 합치지 않는다.
+  그 뒤에도 현재 worker보다 부하 점수가
+  **엄격히 낮은** 목적지가 있어야 수행한다. Local/fallback은
+  `flow_instr_ps + pending_instr_ps`, remote 통계 적용 시에는 위 `max(local, remote)`를
+  현재 worker와 목적지에 동일하게 적용한다. 현재 worker는 목적지 후보에서는 제외하되
+  capacity가 꽉 찼거나 pair 제한으로 제외돼도 비교 기준에 포함한다.
+  점수가 같으면 sum/assigned/cursor tie-break만으로 migration하지 않는다.
+  Remote 비교에는 현재 worker의 remote instruction 통계도 필요하며, 없으면 기존처럼
+  local 비교로 fallback한다. 최초 OPEN 선택과 timer 값은 바꾸지 않는다.
+  이 조건은 현재 snapshot의 부하 감소를 비교하며, 이동 후의 부하는 예측하지 않는다.
+- 모든 eligible 후보에 유효한 `remote_worker_instr_ps`가 있어야 remote 점수를 반영한다.
+  없으면 **기존 local flow 정책**으로 돌아가며 CPU 기반으로 전환하지 않는다.
+  `DMESH_WORKER_INSTR` 기본 OFF는 유지하므로, remote 점수를 반영하려면 상대 node에서
+  `DMESH_WORKER_INSTR=1` 및 정상적인 PMU 측정이 필요하다. Local의 전체-thread PMU 유효성은
+  local flow 점수를 쓰는 데 필요하지 않다.
+- Wi↔Wi lane affinity는 바꾸지 않는다. OPEN 시 endpoint가 아직 정해지지 않은 Service VIP는
+  signed topology의 모든 remote 후보 node를 보수적으로 고려한다(각 성분의 최댓값).
+  Direct Pod IP는 해당 node만 고려한다. Local-only 목적지는 기존 local 정책을 사용한다.
+- Session/association에 묶인 통계만 수신한다. Duplicate sequence는 freshness를 갱신하지
+  않는다. 수신 시점부터 `3 × min(local period, remote period)` 후 만료한다.
+  필요한 peer 중 하나라도 통계/lease가 없거나 만료되면 기존 local 정책으로 돌아간다.
+  Retire 시 cache를 지우며, telemetry queue가 차면 최신 snapshot만 재시도한다.
+  Lease/retirement 메시지용 queue 여유를 남겨 둔다.
+
+Wire 크기는 body `24 + 32 × workers` bytes와 control header 64 bytes다.
+15 worker, 1초 주기이면 방향별 568 B/s, peer pair 양방향 1,136 B/s이며
+TLS/TCP/IP overhead는 별도다. Worker record는 순서대로 flow/pending/worker instructions/s
+(각 8 B), busy permille(4 B), validity(4 B)다. Load body는 **v2**이며 이전 v1 layout은 거부한다.
+Authenticated control protocol은 **v5**이므로
+양쪽 ARM runtime을 함께 rebuild해야 한다. Data H2 codec/lane protocol은 변경하지 않는다.
+Migration timer 기본 OFF도 유지하며, 이 변경이 앞서 관찰한 peer shutdown/fence 문제를
+해결했다고 가정하지 않는다.
+
+로컬 검증은 `make test-peer-load-balance`를 사용한다. Signed topology와 mTLS는 실제
+코드를 loopback으로 실행하고 NIC/crypto/worker 부하는 mock한다. 1/4/15/16 worker,
+local/remote 통계 분리, local flow 기준 유지, remote PMU 부재 시 local fallback,
+remote server hot spot, OPEN/migration 선택, 동일 집계 주기, stale/replay/backpressure,
+association 폐기 및 control CPU pin을 검증한다. 실제 DPU/노드에는 접속하지 않는다.
+
+## Node-H2 migration과 lane 오류 격리
+
+- Migration은 host client flow를 drain하고 재연결을 새 worker로 배정한다.
+  먼저 PREPARE로 Host→target flow를 만들고 native READY와 Host SPARE_READY를
+  확인한 뒤 source에 GOAWAY를 보낸다. 준비 실패·시간 초과·target 장애 시에는
+  source를 유지한다. `DMESH_MIGRATE_SPARE=0`으로 이 순서를 우회할 수 없다.
+  기존 RPC는 원래 worker의 H2 stream에서 응답 body까지 완료한다. 새 RPC만
+  target worker가 이미 가진 shared H2에 새 stream을 연다. Migration 때문에
+  QP/H2를 이동·재생성하거나 Pod 등록을 revoke하지 않는다.
+- Host flow의 GOAWAY와 inter-node shared H2의 GOAWAY는 별개다. Host의
+  graceful drain은 기존 RPC를 기다린다. 개별 RPC 취소는 그 stream만 reset한다.
+- H2 driver 종료/실패 시 해당 `(peer, worker)` lane만 quarantine한다. 기존
+  control session으로 `PEER_SEC_NODE_LANE_FAILED`를 보내 상대의 같은 lane도
+  차단한다. Body는 누적 worker bitmask 4 B이고, session/association/epoch로
+  검증한다. 새 실패가 생길 때만 보내며 queue가 차면 다음 control turn에 재시도한다.
+- 실패한 lane에서는 신규 stream·read/write·재attach를 거부한다. OPEN 및
+  migration target에서 제외하며 오래된 steer도 다시 확인한다. 이 health 필터는
+  통계가 만료되거나 local placement 정책을 사용하더라도 적용한다.
+- 다른 lane의 H2/QP, node IPsec association, control heartbeat는 유지한다.
+  단, control lease/권한 상실, crypto owner 오류 및 runtime 종료는 기존대로
+  association 전체를 retire한다. Full `TRANSPORT_READY`는 하나라도 실패하면
+  false이며, 이 health 표시는 정상 lane을 닫는 명령이 아니다.
+- Quarantine된 lane은 현재 pool instance에서 자동 복구하지 않는다. 깨진 H2의
+  잔여 바이트 위에서 handshake를 재시작하지 않으며, 명시적인 pool 종료/재구성 때
+  기존 reader fence를 지킨 뒤 정리한다. Peer별 자동 lane 복구는 별도 기능이다.
+- `make test-peer-migration`: NIC/crypto mock 및 loopback control로 1/4/16 worker
+  격리·lease 유지·정상 lane 통신을 검증한다. 실제 HTTP server를 메모리 carrier로
+  실행하여 migration 중 기존 RPC 완료, 새 worker RPC, 다른 stream 취소 후에도
+  두 shared H2 연결이 유지되는지 inline/spawn 모드 모두 검사한다. 실제 E2E는 없다.
+
 ## 한눈에 보는 구성
 
 | 기능 단위 | 답하는 질문 | 먼저 볼 파일 |

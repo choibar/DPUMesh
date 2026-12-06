@@ -345,6 +345,21 @@ void peer_node_control_progress(struct peer_node *n)
         }
     }
 }
+void peer_node_load_publish(struct peer_node *n,const struct dmesh_worker_load *w,size_t count,uint64_t period)
+{
+    if(n && n->pool) {
+        peer_node_pool_load_publish(n->pool,w,count,period);
+        /* Flush a new sample on the next dispatcher turn; retain the existing
+         * 100ms control maintenance cadence between statistics publications. */
+        n->next_control=0;
+    }
+}
+int peer_node_load_select(struct peer_node *n,const struct dmesh_flow_spec *f,
+                          const struct dmesh_worker_load *w,size_t count,size_t cursor)
+{ return n && n->pool ? peer_node_pool_load_select(n->pool,f,w,count,cursor) : -2; }
+void peer_node_filter_workers(struct peer_node *n,const struct dmesh_flow_spec *f,
+                              struct dmesh_worker_load *w,size_t count)
+{ if(n && n->pool) peer_node_pool_filter_workers(n->pool,f,w,count); }
 int peer_node_free(struct peer_node **ptr)
 {
     if (!ptr || !*ptr) return 0;

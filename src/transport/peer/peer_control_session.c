@@ -69,12 +69,17 @@ static uint64_t after(uint64_t now, uint64_t delta)
     return delta > UINT64_MAX - now ? UINT64_MAX : now + delta;
 }
 
-static int fault(struct peer_control_session *c)
+static int fault_at(struct peer_control_session *c, unsigned line)
 {
+    if (c && !c->faulted)
+        fprintf(stderr,"[node control] FIRST_FAULT peer=%s caller_line=%u ready=%d sent=%llu received=%llu queued=%u plain_len=%zu\n",
+            c->config.remote_node,line,c->ready,(unsigned long long)c->sent,(unsigned long long)c->received,c->count,c->plain_len);
     if (c)
         c->faulted = 1;
     return -1;
 }
+
+#define fault(c) fault_at((c), __LINE__)
 
 int peer_control_session_faulted(const struct peer_control_session *c)
 {
@@ -241,6 +246,11 @@ int peer_control_session_send(struct peer_control_session *c,
     if (!peer_control_session_ready(c, now) || type == PEER_SEC_HELLO || type == PEER_SEC_PING ||
         type == PEER_SEC_PONG)
         return -1;
+
+    /* Telemetry is expendable. Reserve queue space for lease/retirement
+     * messages; the node pool retries only its latest snapshot. */
+    if (type == PEER_SEC_WORKER_LOAD && c->count >= PEER_CONTROL_SESSION_QUEUE_CAP / 2)
+        return 0;
 
     return enqueue(c, type, association, epoch, body, len);
 }

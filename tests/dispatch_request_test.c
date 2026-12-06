@@ -8,14 +8,23 @@
 
 
 /* The PREPARE and SCALE messages the dispatcher sent. */
-static struct { uint16_t type; uint32_t flow, generation, count, token; size_t len; } sent[8];
+static struct { uint16_t type; uint32_t flow, generation, count, token; size_t len; } sent[32];
 static unsigned n_sent;
+static bool fail_prepare;
+static int failed_worker=-1;
+static void filter_workers(void *ctx,const struct dmesh_flow_spec *f,struct dmesh_worker_load *w,size_t count)
+{
+    (void)ctx;(void)f;
+    if(failed_worker>=0 && (size_t)failed_worker<count) w[failed_worker].eligible=false;
+}
+static const struct dmesh_dispatch_peer_ops peer_ops={.filter_workers=filter_workers};
 doca_error_t dmesh_session_send(struct objects *o, struct dmesh_session *s, uint16_t type,
     uint32_t id, uint32_t generation, const void *payload, size_t length, int32_t status)
 {
     (void)o; (void)s; (void)status;
     if (type != DMESH_SESSION_PREPARE && type != DMESH_SESSION_SCALE) return DOCA_SUCCESS;
-    assert(n_sent < 8);
+    if (type == DMESH_SESSION_PREPARE && fail_prepare) return DOCA_ERROR_AGAIN;
+    assert(n_sent < 32);
     sent[n_sent].type = type; sent[n_sent].flow = id; sent[n_sent].generation = generation;
     sent[n_sent].len = length;
     if (type == DMESH_SESSION_SCALE) {
@@ -110,14 +119,103 @@ int main(void)
     assert(n_sent == 4 && sent[3].flow == 2 && sent[3].token == sent[2].token);
 
     /* A spare migration: PREPARE goes on the flow it moves, with no payload. */
-    d.migrate_period_ms = 1; d.migrate_spare = true; d.steer_ms = 1000;
+    d.migrate_period_ms = 1; d.steer_ms = 1000;
     a3->ready_ms = 0;                        /* due; a1 is closing and a2 just became ready */
     a2->ready_ms = membership_now_ms();
+    struct dmesh_flow_key old_key=a3->key;
+    struct dmesh_flow_location old_location=a3->location;
+    /* A measured hot source and a lower-instruction destination 15%p cooler. */
+    d.migrate_source_busy_min_permille = MIGRATE_SOURCE_BUSY_MIN_PERMILLE_DEFAULT;
+    d.migrate_busy_diff_min_permille = MIGRATE_BUSY_DIFF_MIN_PERMILLE_DEFAULT;
+    for (size_t w=0;w<d.count;++w) {
+        d.loads[w].busy_valid=true;
+        d.loads[w].busy_permille=w==old_location.worker?800:650;
+        d.loads[w].flow_instr_ps=w==old_location.worker?1000:0;
+    }
+    d.peer_ops=&peer_ops;
+    failed_worker=1-(int)a3->location.worker;
+    migrate_due(&d);
+    assert(n_sent==4 && !a3->draining); /* no healthy target; keep the old flow */
+    failed_worker=-1;
     migrate_due(&d);
     assert(n_sent == 5 && sent[4].type == DMESH_SESSION_PREPARE && sent[4].flow == 3 &&
            sent[4].generation == 7 && sent[4].len == 0 && a3->awaiting_spare);
+    assert(!memcmp(&a3->key,&old_key,sizeof(old_key)) &&
+           !memcmp(&a3->location,&old_location,sizeof(old_location)));
+    assert(a3->used && a3->ready && !a3->close_pending && !a3->lost_pending);
+    assert(!a3->drain_pending); /* PREPARE does not send GOAWAY. */
+    /* A failure after PREPARE invalidates the saved steer. OPEN falls back to
+     * a healthy worker even with local-only placement and flow stats off. */
+    failed_worker=1-(int)old_location.worker;
+    struct assignment *replacement=open_client(&d,s,4,9,other,9000);
+    assert(replacement->location.worker==old_location.worker);
+    assert(a3->used && a3->ready && !a3->draining && !a3->close_pending);
+
+    h = (struct dmesh_session_header){.type = DMESH_SESSION_SPARE_READY,
+        .flow_id = 4, .generation = 9};
+    dmesh_dispatcher_request(d.controls[0], s, &h, NULL);
+    assert(!a3->drain_pending && !a3->awaiting_spare && !a3->draining);
+
+    /* A preparation send failure leaves the original connection serving. */
+    failed_worker = -1;
+    a3->ready_ms = 0;
+    fail_prepare = true;
+    migrate_due(&d);
+    fail_prepare = false;
+    assert(!a3->drain_pending && !a3->awaiting_spare && !a3->draining);
+
+    a3->ready_ms = 0;
+    migrate_due(&d);
+    assert(a3->awaiting_spare && !a3->drain_pending);
+    struct assignment *spare = open_client(&d, s, 5, 11, other, 9000);
+    assert(spare->location.worker == a3->spare_worker);
+    h.flow_id = 5; h.generation = 11;
+    /* Native READY must precede the Host's acknowledgment. */
+    spare->ready = false;
+    dmesh_dispatcher_request(d.controls[0], s, &h, NULL);
+    assert(a3->awaiting_spare && !a3->drain_pending);
+    spare->ready = true;
+    /* An unready/failed target at ACK time cannot drain the source. */
+    failed_worker = (int)spare->location.worker;
+    dmesh_dispatcher_request(d.controls[0], s, &h, NULL);
+    assert(!a3->draining && !a3->drain_pending && !spare->replaces);
+    failed_worker = -1;
+
+    /* Timeout invalidates both the saved steer and a late replacement ACK. */
+    a3->ready_ms = 0;
+    migrate_due(&d);
+    spare = open_client(&d, s, 6, 13, other, 9000);
+    a3->spare_deadline_ms = membership_now_ms();
+    d.migrate_max = d.migrations; /* Do not start another preparation here. */
+    migrate_due(&d);
+    assert(!a3->draining && !a3->drain_pending && !spare->replaces);
+    h.flow_id = 6; h.generation = 13;
+    dmesh_dispatcher_request(d.controls[0], s, &h, NULL);
+    assert(!a3->drain_pending);
+
+    /* Only a READY replacement on the selected target releases the GOAWAY. */
+    d.migrate_max = 0;
+    a3->ready_ms = 0;
+    migrate_due(&d);
+    unsigned prepares = n_sent;
+    struct assignment *same_dst = open_client(&d, s, 7, 15, other, 9000);
+    same_dst->ready_ms = 0;
+    migrate_due(&d);
+    assert(n_sent == prepares); /* One preparation per session/destination. */
+    spare = same_dst;
+    h.flow_id = 7; h.generation = 14; /* Stale generation. */
+    dmesh_dispatcher_request(d.controls[0], s, &h, NULL);
+    assert(!a3->drain_pending);
+    h.generation = 15;
+    dmesh_dispatcher_request(d.controls[0], s, &h, NULL);
+    assert(a3->drain_pending && !a3->awaiting_spare && !spare->replaces);
+    a3->drain_pending = false;
+    dmesh_dispatcher_request(d.controls[0], s, &h, NULL);
+    assert(!a3->drain_pending); /* Duplicate ACK is inert. */
+    assert(!a3->close_pending && !a3->lost_pending && a3->used && a3->ready);
+    assert(!memcmp(&a3->location, &old_location, sizeof(old_location)));
 
     printf("dispatch requests: SCALE on its flow, then another to the destination, waits for one, "
-           "sent again until acknowledged; SCALE_ACK by token; PREPARE on the moved flow: PASS\n");
+           "PREPARE/READY before GOAWAY, failure/timeout/stale ACK preserve source: PASS\n");
     return 0;
 }

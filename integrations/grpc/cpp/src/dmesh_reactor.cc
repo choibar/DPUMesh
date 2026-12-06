@@ -29,6 +29,7 @@
 #include "absl/strings/str_cat.h"
 #include "absl/types/span.h"
 #include "endpoint_transport.h"
+#include "prepared_flows.h"
 
 namespace dpumesh::grpc {
 namespace {
@@ -104,6 +105,7 @@ class DmeshReactor::Impl final
     // takes its own state lock first, so the reverse order deadlocks.
     std::mutex tx_mu;
     dmesh_qp_t* qp = nullptr;
+    std::string service; // Original dial target, also the reconnect's cache key.
     // The QP's fd in the owner's epoll set; -1 once unwatched. Owner only.
     int fd = -1;
     std::weak_ptr<ConnectionSink> driver;
@@ -169,12 +171,14 @@ class DmeshReactor::Impl final
   };
 
   Impl(DmeshApiOps* ops, dmesh_channel_t* channel, int post_max,
-       std::shared_ptr<Executor> callback_executor, Options options)
+       std::shared_ptr<Executor> callback_executor, Options options,
+       std::shared_ptr<PreparedFlows> prepared)
       : ops_(ops),
         channel_(channel),
         post_max_(post_max),
         callback_executor_(std::move(callback_executor)),
-        options_(options) {}
+        options_(options),
+        prepared_(std::move(prepared)) {}
 
   ~Impl() { Shutdown(); }
 
@@ -484,7 +488,8 @@ class DmeshReactor::Impl final
     }
 
     errno = 0;
-    dmesh_qp_t* qp = ops_->CreateQp(channel_, service.c_str());
+    dmesh_qp_t* qp = prepared_->Take(service);
+    if (qp == nullptr) qp = ops_->CreateQp(channel_, service.c_str());
     if (qp == nullptr) {
       DeliverConnect(std::move(callback),
                      ErrnoStatus("dmesh_create_qp", errno));
@@ -495,6 +500,7 @@ class DmeshReactor::Impl final
       DeliverConnect(std::move(callback), connection.status());
       return;
     }
+    (*connection)->service = service;
     DeliverConnect(std::move(callback), MakeConnectedTransport(*connection));
   }
 
@@ -789,10 +795,15 @@ class DmeshReactor::Impl final
       return;
     }
 
-    /* The DPU's migration and scaling requests ask for streams this adapter
-     * does not open: without a spare the DPU drains the stream (GOAWAY) and
-     * gRPC reconnects; a SCALE goes unapplied. */
-    if (event->type == DMESH_EVENT_PREPARE || event->type == DMESH_EVENT_SCALE) return;
+    if (event->type == DMESH_EVENT_PREPARE) {
+      if (!connection->closing && !connection->remote_eof && event->buf != nullptr &&
+          event->len != 0) {
+        prepared_->Prepare(channel_, connection->service,
+            std::string(reinterpret_cast<const char*>(event->buf), event->len));
+      }
+      return;
+    }
+    if (event->type == DMESH_EVENT_SCALE) return;
 
     FailConnectionOwner(
         connection, absl::InternalError("unknown DPUmesh event type"));
@@ -945,6 +956,7 @@ class DmeshReactor::Impl final
   const int post_max_;
   const std::shared_ptr<Executor> callback_executor_;
   const Options options_;
+  const std::shared_ptr<PreparedFlows> prepared_;
 
   std::atomic<uint64_t> receive_credit_hold_dropped_{0};
   std::atomic<uint64_t> drain_budget_exhausted_{0};
@@ -973,9 +985,11 @@ class DmeshReactor::Impl final
 
 absl::StatusOr<std::unique_ptr<DmeshReactor>> DmeshReactor::Create(
     DmeshApiOps* ops, dmesh_channel_t* channel, int post_max,
-    std::shared_ptr<Executor> callback_executor, Options options) {
+    std::shared_ptr<Executor> callback_executor, Options options,
+    std::shared_ptr<PreparedFlows> prepared) {
+  if (prepared == nullptr) prepared = std::make_shared<PreparedFlows>(ops);
   auto impl = std::make_shared<Impl>(ops, channel, post_max,
-                                     std::move(callback_executor), options);
+                                     std::move(callback_executor), options, std::move(prepared));
   auto reactor = std::unique_ptr<DmeshReactor>(new DmeshReactor(impl));
   const absl::Status status = impl->Start();
   if (!status.ok()) return status;

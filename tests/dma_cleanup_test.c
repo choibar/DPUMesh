@@ -2,6 +2,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/eventfd.h>
+#include <unistd.h>
 
 /* Real cleanup, queue management and completion callbacks; only the SDK is
  * replaced. A submitted fake task cannot be freed, and an IDLE transition
@@ -62,7 +64,8 @@ struct test_fixture {
     bool complete_on_progress;
     unsigned lend_buffers;  /* buffers[4..] handed to chained submissions */
     unsigned task_count, free_count, progress_count, submit_count, destroy_count, inventory_count;
-    unsigned event_reads; /* doca_pe_request_notification: once before each destroy */
+    int notification_fd;
+    unsigned event_reads;
 };
 static struct test_fixture *fixture;
 
@@ -131,6 +134,7 @@ doca_error_t doca_ctx_stop(struct doca_ctx *ctx)
     assert(ctx == (void *)fixture);
     if (fixture->stop_error) return fixture->stop_error;
     fixture->state = DOCA_CTX_STATE_STOPPING;
+    assert(eventfd_write(fixture->notification_fd, 1) == 0);
     return DOCA_ERROR_IN_PROGRESS;
 }
 uint8_t doca_pe_progress(struct doca_pe *pe)
@@ -148,17 +152,38 @@ uint8_t doca_pe_progress(struct doca_pe *pe)
             dmesh_doca_dpa_dma_task_error_cb((void *)t, task_data, ctx_data);
         else
             dmesh_doca_dpa_dma_task_completed_cb((void *)t, task_data, ctx_data);
+        /* Another completion can arrive while STOPPING is being drained. */
+        assert(eventfd_write(fixture->notification_fd, 1) == 0);
         return 1;
     }
-    if (fixture->free_count == fixture->task_count)
+    if (fixture->free_count == fixture->task_count) {
+        struct pollfd fd = {.fd = fixture->notification_fd, .events = POLLIN};
+        /* IDLE releases the simulated CQ. A queued notification must not
+         * survive that transition, even though destroy has not run yet. */
+        assert(poll(&fd, 1, 0) == 0);
         fixture->state = DOCA_CTX_STATE_IDLE;
+    }
     return 0;
 }
 doca_error_t doca_pe_request_notification(struct doca_pe *pe)
 {
-    /* The idle context's waiting events are read while it still exists. */
-    assert(pe == (void *)&fixture->objs && fixture->state == DOCA_CTX_STATE_IDLE);
-    assert(fixture->event_reads == fixture->destroy_count);
+    (void)pe;
+    assert(0 && "DMA cleanup must not re-arm the PE after context teardown");
+    return DOCA_SUCCESS;
+}
+doca_error_t doca_pe_get_notification_handle(const struct doca_pe *pe,
+                                           doca_notification_handle_t *handle)
+{
+    assert(pe == (void *)&fixture->objs);
+    *handle = fixture->notification_fd;
+    return DOCA_SUCCESS;
+}
+doca_error_t doca_pe_clear_notification(struct doca_pe *pe, doca_notification_handle_t handle)
+{
+    assert(pe == (void *)&fixture->objs);
+    assert(fixture->state != DOCA_CTX_STATE_IDLE);
+    eventfd_t value;
+    assert(eventfd_read((int)handle, &value) == 0);
     ++fixture->event_reads;
     return DOCA_SUCCESS;
 }
@@ -166,7 +191,7 @@ doca_error_t doca_dma_destroy(struct doca_dma *dma)
 {
     assert(dma == (void *)fixture && fixture->state == DOCA_CTX_STATE_IDLE);
     assert(fixture->free_count == fixture->task_count);
-    assert(fixture->event_reads == fixture->destroy_count + 1);
+    assert(fixture->event_reads > 0);
     ++fixture->destroy_count;
     return fixture->destroy_error;
 }
@@ -198,6 +223,8 @@ static struct dmesh_conn *create_fixture(unsigned count)
 {
     fixture = calloc(1, sizeof(*fixture));
     assert(fixture && count <= 3);
+    fixture->notification_fd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+    assert(fixture->notification_fd >= 0);
     struct dmesh_conn *conn = &fixture->objs.conns[0];
     fixture->state = DOCA_CTX_STATE_RUNNING;
     fixture->complete_on_progress = true;
@@ -236,6 +263,7 @@ static void finish_fixture(struct dmesh_conn *conn)
     assert(conn->num_dma_tasks == 0 && conn->num_free_dma_tasks == 0);
     assert(conn->num_submission_dma_tasks == 0);
     assert(cleanup_dma_tasks(conn) == DOCA_SUCCESS);
+    close(fixture->notification_fd);
     free(fixture);
     fixture = NULL;
 }
@@ -243,6 +271,7 @@ static void finish_fixture(struct dmesh_conn *conn)
 static void test_flush_and_dependency_order(void)
 {
     struct dmesh_conn *conn = create_fixture(3);
+    assert(eventfd_write(fixture->notification_fd, 1) == 0);
     fixture->tasks[1].fail_completion = true;
     fixture->tasks[2].entry->in_flight = false;
     fixture->tasks[2].submitted = false;
@@ -251,6 +280,7 @@ static void test_flush_and_dependency_order(void)
     assert(cleanup_dma_tasks(conn) == DOCA_SUCCESS);
     assert(fixture->free_count == 3 && fixture->submit_count == 0);
     assert(fixture->progress_count > 0 && fixture->inventory_count == 1);
+    assert(fixture->event_reads >= 3); /* pre-stop, stop, and task completions */
     for (unsigned i = 0; i < 6; ++i)
         assert(fixture->buffers[i].refs == 0 && fixture->buffers[i].releases == 1);
     finish_fixture(conn);

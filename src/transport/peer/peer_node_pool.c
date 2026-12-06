@@ -3,6 +3,7 @@
 #endif
 #include "peer_node_pool.h"
 #include "peer_control_session.h"
+#include "../common/comch_common.h"
 #include <arpa/inet.h>
 #include <errno.h>
 #include <openssl/crypto.h>
@@ -76,6 +77,9 @@ struct node_peer {
     struct peer_crypto_request request;
     int request_live, submitted, worker_done, worker_status, blocked, destroyed;
     enum command_type waiting, completed;
+    struct peer_lb_remote_cache remote_load;
+    uint64_t local_load_sent;
+    uint32_t failed_sent;
 };
 struct peer_node_pool {
     struct peer_node_pool_config cfg;
@@ -92,6 +96,8 @@ struct peer_node_pool {
     int deployment_valid;
     unsigned required;
     int reported_ready;
+    struct peer_lb_local_snapshot local_load;
+    uint64_t local_load_at;
 };
 
 static uint64_t clock_now(void *unused)
@@ -100,6 +106,16 @@ static uint64_t clock_now(void *unused)
     struct timespec t;
     clock_gettime(CLOCK_MONOTONIC, &t);
     return (uint64_t)t.tv_sec*NS+t.tv_nsec;
+}
+/* Either owner may close these atomic gates; only the worker touches the QP.
+ * A failed H2 parser cannot be restarted over its leftover byte stream. Keep
+ * this lane quarantined until explicit pool retirement, without touching the
+ * peer's control session, crypto association or other lanes. */
+static void quarantine_lane(struct peer_node_pool_worker *w,unsigned slot)
+{
+    atomic_store(&w->failed[slot],1);
+    atomic_store(&w->admission[slot],0);
+    atomic_store(&w->h2_ready[slot],0);
 }
 static int token_equal(struct peer_assoc_token a, struct peer_assoc_token b)
 { return a.manager == b.manager && a.slot == b.slot && a.generation == b.generation; }
@@ -197,8 +213,7 @@ int peer_node_pool_worker_progress(struct peer_node_pool_worker *w)
     for (unsigned i=0;i<POOLS;i++) {
         struct worker_lane *l=&w->lanes[i];
         if (l->connection && w->driver.carrier->faulted(l->connection)) {
-            atomic_store(&w->admission[i],0);
-            l->granted=0; atomic_store(&w->h2_ready[i],0); atomic_store(&w->failed[i],1);
+            quarantine_lane(w,i);
         }
     }
     struct command_queue *cq=&w->commands;
@@ -233,7 +248,8 @@ static struct worker_lane *io_lane(struct peer_node_pool_worker *w,unsigned slot
     int admission=atomic_load_explicit(&w->admission[slot],memory_order_acquire);
     int stopped=atomic_load(&w->stopped);
     uint64_t deadline=atomic_load_explicit(&w->lease_deadline[slot],memory_order_acquire);
-    if (l->instance!=instance || !l->granted || !admission || stopped || now>=deadline) {
+    if (l->instance!=instance || !l->granted || !admission || stopped ||
+        atomic_load(&w->failed[slot]) || now>=deadline) {
         if (atomic_exchange(&w->h2_ready[slot],0))
             fprintf(stderr,"[node pool] LANE_UNAVAILABLE worker=%u slot=%u instance=%llu expected=%llu granted=%d admission=%d stopped=%d now_ns=%llu deadline_ns=%llu expired=%d\n",
                 w->id,slot,(unsigned long long)l->instance,(unsigned long long)instance,
@@ -270,8 +286,10 @@ int peer_node_pool_lane_valid(struct peer_node_pool_worker *w,unsigned slot,uint
 int peer_node_pool_lane_detach(struct peer_node_pool_worker *w,unsigned slot,uint64_t instance)
 {
     if (!w || slot>=POOLS || w->lanes[slot].instance!=instance || !w->lanes[slot].attached) return -ESTALE;
+    fprintf(stderr,"[node pool] LANE_DETACH worker=%u slot=%u instance=%llu ready=%d failed=%d stopped=%d\n",
+        w->id,slot,(unsigned long long)instance,atomic_load(&w->h2_ready[slot]),atomic_load(&w->failed[slot]),atomic_load(&w->stopped));
     w->lanes[slot].attached=w->lanes[slot].granted=0;
-    atomic_store(&w->h2_ready[slot],0); atomic_store(&w->failed[slot],1); return 0;
+    quarantine_lane(w,slot); return 0;
 }
 long peer_node_pool_lane_read(struct peer_node_pool_worker *w,unsigned slot,uint64_t instance,void *out,size_t len)
 {
@@ -293,7 +311,8 @@ long peer_node_pool_lane_write(struct peer_node_pool_worker *w,unsigned slot,uin
 int peer_node_pool_worker_stop(struct peer_node_pool_worker *w)
 {
     if (!w) return 0;
-    atomic_store(&w->stopped,1);
+    if (!atomic_exchange(&w->stopped,1))
+        fprintf(stderr,"[node pool] WORKER_STOP worker=%u\n",w->id);
     peer_node_pool_worker_progress(w);
     for(unsigned i=0;i<POOLS;i++) if(w->lanes[i].instance) return EBUSY;
     return 0;
@@ -559,6 +578,18 @@ static int message(void *ctx,const struct peer_sec_header *h,const uint8_t *body
         peer->remote_params=1; return 0;
     }
     if(!peer->opened || memcmp(h->association,peer->association,16)) return -1;
+    if(h->type==PEER_SEC_NODE_LANE_FAILED) {
+        if(h->epoch!=1 || h->body_len!=4) return -1;
+        uint32_t mask=(uint32_t)peer_write_get(body,4);
+        if(!mask || (mask >> p->cfg.workers)) return -1;
+        for(unsigned w=0;w<p->cfg.workers;w++)
+            if(mask & (1u<<w)) quarantine_lane(&p->worker[w],(unsigned)(peer-p->peers));
+        return 0;
+    }
+    if(h->type==PEER_SEC_WORKER_LOAD) {
+        if(h->epoch!=1 || !peer->remote_params) return -1;
+        return peer_lb_receive(&peer->remote_load,body,h->body_len,p->cfg.workers,p->now)<0?-1:0;
+    }
     if(h->type==PEER_SEC_REVOKE) return peer_association_revoke(p->registry,peer->token);
     if(h->body_len!=32) return -1;
     return peer_association_signal(p->registry,peer->token,h->type,h->epoch,body,p->now)<0?-1:0;
@@ -581,9 +612,19 @@ static struct control *open_control(struct peer_node_pool *p,void *connection,in
     if(peer_control_session_new(&cfg,p->tls,initiator,p->cfg.control,connection,p->now,&c->session)) return NULL;
     return c;
 }
-static void retire(struct peer_node_pool *p,struct node_peer *peer)
+static void retire_at(struct peer_node_pool *p,struct node_peer *peer,unsigned line)
 {
+    if (!peer->retiring) {
+        fprintf(stderr,"[node pool] RETIRE peer=%s instance=%llu caller_line=%u now_ns=%llu opened=%d waiting=%d status=%d\n",
+            peer->node,(unsigned long long)peer->instance,line,(unsigned long long)p->now,peer->opened,peer->waiting,peer->worker_status);
+        for(unsigned w=0;w<p->cfg.workers;w++) {
+            int failed=atomic_load(&p->worker[w].failed[peer-p->peers]);
+            int stopped=atomic_load(&p->worker[w].stopped);
+            if(failed || stopped) fprintf(stderr,"[node pool] RETIRE_WORKER worker=%u failed=%d stopped=%d\n",w,failed,stopped);
+        }
+    }
     peer->retiring=1; peer->valid=0;
+    memset(&peer->remote_load,0,sizeof(peer->remote_load));peer->local_load_sent=0;
     atomic_store_explicit(&p->lease_deadline[peer-p->peers],0,memory_order_release);
     /* Close the producer gate before the worker can consume a queued BLOCK.
      * A delayed completion of an earlier GRANT must not reopen this gate. */
@@ -593,8 +634,18 @@ static void retire(struct peer_node_pool *p,struct node_peer *peer)
     }
     if(peer->opened) peer_association_revoke(p->registry,peer->token);
 }
+/* Retain the first retirement call site even with proxy tracing disabled. */
+#define retire(p, peer) retire_at((p), (peer), __LINE__)
 static void deployment(struct peer_node_pool *p)
 {
+    /* Explicit runtime shutdown is terminal. A quarantined/detached lane may
+     * finish retirement before its siblings; never recreate an association
+     * for a worker whose owner has already stopped. */
+    for(unsigned w=0;w<p->cfg.workers;w++) if(atomic_load(&p->worker[w].stopped)) {
+        p->deployment_valid=0;
+        for(unsigned i=0;i<POOLS;i++) if(p->peers[i].used) retire(p,&p->peers[i]);
+        return;
+    }
     unsigned previous_required=p->required;
     int previous_valid=p->deployment_valid;
     for(unsigned i=0;i<POOLS;i++) p->peers[i].seen=0;
@@ -675,7 +726,8 @@ static void worker_events(struct peer_node_pool *p)
                 if(peer->valid && !peer->retiring && peer_association_admit(p->registry,peer->token,p->now)) {
                     publish_lease(p,peer);
                     for(unsigned i=0;i<p->cfg.workers;i++)
-                        atomic_store_explicit(&p->worker[i].admission[e.slot],1,memory_order_release);
+                        if(!atomic_load(&p->worker[i].failed[e.slot]))
+                            atomic_store_explicit(&p->worker[i].admission[e.slot],1,memory_order_release);
                 }
             } else if(e.type==FORGET && !peer->worker_status) {
                 if(peer->opened) peer_association_release(p->registry,peer->token);
@@ -802,7 +854,7 @@ int peer_node_pool_progress(struct peer_node_pool *p,uint64_t deadline)
         if(!peer->used) continue;
         int failed=p->cfg.crypto.healthy && !p->cfg.crypto.healthy(p->cfg.crypto.ctx);
         for(unsigned w=0;w<p->cfg.workers;w++)
-            failed |= atomic_load(&p->worker[w].stopped) || atomic_load(&p->worker[w].failed[i]);
+            failed |= atomic_load(&p->worker[w].stopped);
         if(failed) retire(p,peer);
         if(peer->retiring) {
             if(peer->opened) {
@@ -830,6 +882,16 @@ int peer_node_pool_progress(struct peer_node_pool *p,uint64_t deadline)
             continue;
         }
         if(!peer_control_session_ready(peer->control->session,p->now)) { retire(p,peer); continue; }
+        if(peer->opened) {
+            uint32_t mask=0;
+            for(unsigned w=0;w<p->cfg.workers;w++)
+                if(atomic_load(&p->worker[w].failed[i])) mask|=1u<<w;
+            if(mask!=peer->failed_sent) {
+                uint8_t body[4];peer_write_put(body,mask,4);
+                if(peer_control_session_send(peer->control->session,PEER_SEC_NODE_LANE_FAILED,
+                    peer->association,1,body,sizeof(body),p->now)==1) peer->failed_sent=mask;
+            }
+        }
         if(!peer->prepared && !peer->waiting && (peer->local==0 || peer->remote_params)) {
             if(peer->local==0 && RAND_bytes(peer->association,16)!=1) { retire(p,peer); continue; }
             uint32_t spi=0;
@@ -878,12 +940,85 @@ int peer_node_pool_progress(struct peer_node_pool *p,uint64_t deadline)
         if(!rc) break;
         peer_association_event_sent(p->registry,&event);
     }
+    /* Only this control owner serializes/sends load snapshots. They use the
+     * existing mTLS association, never a worker's data lane or a new socket. */
+    if(p->local_load.sequence && p->now>=p->local_load_at && p->now-p->local_load_at<p->local_load.period_ns) {
+        uint8_t body[PEER_LB_MAX];size_t bytes;
+        if(!peer_lb_encode(&p->local_load,body,sizeof(body),&bytes)) for(unsigned i=0;i<POOLS;i++) {
+            struct node_peer *peer=&p->peers[i];
+            if(!peer->valid || peer->retiring || !peer->granted || !peer->control ||
+               peer->local_load_sent==p->local_load.sequence) continue;
+            if(peer_control_session_send(peer->control->session,PEER_SEC_WORKER_LOAD,
+                peer->association,1,body,bytes,p->now)==1) peer->local_load_sent=p->local_load.sequence;
+        }
+    }
     int ready=peer_node_pool_transport_ready(p);
     if(ready!=p->reported_ready) {
         fprintf(stderr,"[node pool] TRANSPORT_READY=%d required=%u workers=%u\n",ready,p->required,p->cfg.workers);
         p->reported_ready=ready;
     }
     return 1;
+}
+void peer_node_pool_load_publish(struct peer_node_pool *p,const struct dmesh_worker_load *w,
+                                 size_t count,uint64_t period)
+{
+    if(!p || count!=p->cfg.workers || !period || period>UINT64_MAX/3 || p->local_load.sequence==UINT64_MAX) return;
+    if(!peer_lb_snapshot(&p->local_load,w,count,period,p->local_load.sequence+1)) p->local_load_at=p->cfg.now_ns(p->cfg.now_ctx);
+}
+void peer_node_pool_filter_workers(struct peer_node_pool *p,const struct dmesh_flow_spec *f,
+                                   struct dmesh_worker_load *w,size_t count)
+{
+    if(!p || !f || !w || count!=p->cfg.workers || f->mode!=DMESH_FLOW_MODE_CLIENT) return;
+    struct peer_authority_view *v=peer_authority_acquire(p->cfg.authority);
+    const struct dmesh_topology_tables *t=peer_authority_tables(v);
+    /* An OPEN carries a VIP, not yet an RPC endpoint. Exclude a worker if a
+     * candidate remote node has quarantined that fixed worker lane. Direct
+     * Pod IPs only consider their node; local-only traffic is unaffected. */
+    for(size_t e=0;t && e<t->endpoint_count;e++) {
+        const struct dmesh_gen_endpoint *ep=&t->endpoints[e];
+        const struct dmesh_gen_service *svc=&t->services[ep->service];
+        const struct dmesh_gen_pod *pod=&t->pods[ep->pod];
+        if(svc->port!=f->service_port || (htonl(svc->cluster_ip_be)!=f->service_ip &&
+            htonl(pod->ip_be)!=f->service_ip) || !strcmp(pod->node_name,p->cfg.node)) continue;
+        for(unsigned i=0;i<POOLS;i++) if(p->peers[i].used && !strcmp(p->peers[i].node,pod->node_name)) {
+            for(size_t j=0;j<count;j++)
+                if(atomic_load(&p->worker[j].failed[i])) w[j].eligible=false;
+        }
+    }
+    peer_authority_release(v);
+}
+int peer_node_pool_load_select(struct peer_node_pool *p,const struct dmesh_flow_spec *f,
+                               const struct dmesh_worker_load *w,size_t count,size_t cursor)
+{
+    if(!p || !f || count!=p->cfg.workers || !p->local_load.sequence || !p->deployment_valid) return -2;
+    uint64_t now=p->cfg.now_ns(p->cfg.now_ctx);
+    if(now<p->local_load_at || now-p->local_load_at>=3*p->local_load.period_ns) return -2;
+    struct peer_authority_view *v=peer_authority_acquire(p->cfg.authority);
+    const struct dmesh_topology_tables *t=peer_authority_tables(v);
+    unsigned matched=0;int bad=0;unsigned char used[POOLS]={0};
+    struct peer_lb_remote_snapshot remote={0};
+    /* Service VIP: conservatively consider every possible remote node (H2
+     * endpoint balancing happens after OPEN). Direct Pod IP: only that node.
+     * Never charge unrelated peers; local-only destinations keep local LB. */
+    for(size_t e=0;t && e<t->endpoint_count;e++) {
+        const struct dmesh_gen_endpoint *ep=&t->endpoints[e];
+        const struct dmesh_gen_service *svc=&t->services[ep->service];
+        const struct dmesh_gen_pod *pod=&t->pods[ep->pod];
+        if(svc->port!=f->service_port || (htonl(svc->cluster_ip_be)!=f->service_ip &&
+            htonl(pod->ip_be)!=f->service_ip) || !strcmp(pod->node_name,p->cfg.node)) continue;
+        unsigned i=0;for(;i<POOLS;i++) if(p->peers[i].used && !strcmp(p->peers[i].node,pod->node_name)) break;
+        if(i==POOLS) {bad=1;break;}
+        if(used[i]) continue;
+        used[i]=1;struct node_peer *peer=&p->peers[i];
+        if(!peer->valid || peer->retiring || !peer->client || !peer->granted || !peer->control ||
+            !peer_control_session_ready(peer->control->session,now) ||
+            !peer_lb_fresh(&peer->remote_load,now,p->local_load.period_ns)) {bad=1;break;}
+        peer_lb_merge(&remote,&peer->remote_load.remote_sample,!matched++);
+    }
+    peer_authority_release(v);
+    if(bad || !matched) return -2;
+    return f->migration ? peer_lb_select_migration(w,&remote,count,cursor,f->current_worker)
+                        : peer_lb_select(w,&remote,count,cursor);
 }
 int peer_node_pool_transport_ready(struct peer_node_pool *p)
 {
@@ -893,6 +1028,7 @@ int peer_node_pool_transport_ready(struct peer_node_pool *p)
         if(atomic_load(&p->worker[w].stopped)) return 0;
         unsigned ready=0;
         for(unsigned i=0;i<POOLS;i++) if(p->peers[i].used && p->peers[i].valid && p->peers[i].granted &&
+            !atomic_load(&p->worker[w].failed[i]) &&
             atomic_load_explicit(&p->worker[w].h2_ready[i],memory_order_acquire)) ready++;
         if(ready!=p->required) return 0;
     }

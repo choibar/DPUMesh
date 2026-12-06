@@ -139,6 +139,125 @@ static void stalled_worker_does_not_stall_lease_renewal(void)
     test_time=saved;
     assert(!peer_node_pool_lane_ready(stalled,info.slot,info.instance));
 }
+static void worker_load_exchange(void)
+{
+    struct dmesh_worker_load loads[N][WORKERS]={0};
+    for(unsigned s=0;s<N;s++) {
+        for(unsigned w=0;w<count;w++) loads[s][w]=(struct dmesh_worker_load){.eligible=true,.capacity=64,
+            .flow_instr_ps=s==0?100:0,.worker_instr_valid=true,
+            .worker_instr_ps=s==0?100:(w==0?950:w==1?200:600),
+            .busy_valid=true,.busy_permille=s==0?100:(w==0?950:w==1?200:600)};
+        /* A different peer is hot on worker 1. It must not penalize B-only RPCs. */
+        if(s==2 && count>1) loads[s][1].worker_instr_ps=999;
+        peer_node_pool_load_publish(pools[s],loads[s],count,NS/4);
+    }
+    pump(200);
+    for(unsigned s=0;s<N;s++) for(unsigned j=0;j<N-1;j++) {
+        assert(pools[s]->peers[j].remote_load.remote_sample.remote_sequence==1);
+        assert(pools[s]->peers[j].remote_load.remote_sample.remote_period_ns==NS/4);
+        assert(pools[s]->peers[j].local_load_sent==1);
+        for(unsigned w=0;w<count;w++) assert(!owners[s][w].nic[j].length);
+    }
+    struct dmesh_flow_spec f={.service_ip=htonl(0x0a600001),.service_port=8080};
+    assert(peer_node_pool_load_select(pools[0],&f,loads[0],count,0)==(count>1?1:0));
+    /* The outbound local copy is not replaced by received remote telemetry. */
+    assert(pools[0]->local_load.worker[0].flow_instr_ps==100);
+    assert(pools[0]->local_load.worker[0].worker_instr_ps==100);
+    f.service_ip=htonl(0x0a010102); /* direct B endpoint */
+    assert(peer_node_pool_load_select(pools[0],&f,loads[0],count,0)==(count>1?1:0));
+    f.service_ip=htonl(0x0a600002); /* local-only */
+    assert(peer_node_pool_load_select(pools[0],&f,loads[0],count,0)==-2);
+    f.service_ip=htonl(0x0a600003); /* both B and C; worst remote lane */
+    assert(peer_node_pool_load_select(pools[0],&f,loads[0],count,0)==(count>2?2:0));
+
+    struct node_peer *peer=&pools[0]->peers[0];
+    uint8_t body[PEER_LB_MAX];size_t bytes;
+    assert(!peer_lb_encode(&pools[1]->local_load,body,sizeof(body),&bytes));
+    struct peer_sec_header h={.type=PEER_SEC_WORKER_LOAD,.epoch=1,.body_len=(uint32_t)bytes};
+    memcpy(h.association,peer->association,16);
+    uint64_t received=peer->remote_load.remote_received_ns;
+    assert(!message(peer->control,&h,body));assert(peer->remote_load.remote_received_ns==received);
+    h.association[0]^=1;assert(message(peer->control,&h,body)==-1);h.association[0]^=1;
+    h.epoch=2;assert(message(peer->control,&h,body)==-1);
+    /* Backpressure keeps capacity reserved for lifecycle/lease frames. */
+    unsigned accepted=0;
+    while(peer_control_session_send(peer->control->session,PEER_SEC_WORKER_LOAD,
+        peer->association,1,body,bytes,test_time)==1) {assert(++accepted<=PEER_CONTROL_SESSION_QUEUE_CAP/2);}
+    pump(200);
+    assert(peer_node_pool_transport_ready(pools[0]));
+    assert(peer->remote_load.remote_received_ns==received); /* duplicate reports cannot renew freshness */
+    uint64_t saved=test_time;test_time+=NS;
+    peer_node_pool_load_publish(pools[0],loads[0],count,NS/4);
+    f.service_ip=htonl(0x0a600001);
+    assert(peer_node_pool_load_select(pools[0],&f,loads[0],count,0)==-2);
+    test_time=saved;
+    puts("node pool LB: real control exchange, fixed lane, destination scope, stale fallback, replay and backpressure PASS");
+}
+static void lane_failure_isolation(void)
+{
+    struct peer_node_pool *a=pools[0];
+    struct peer_node_pool_worker *w=&a->worker[0];
+    unsigned slot=0;
+    while(slot<POOLS && (!a->peers[slot].used || strcmp(a->peers[slot].node,"node-b"))) slot++;
+    assert(slot<POOLS);
+    struct node_peer *peer=&a->peers[slot];
+    uint64_t instance=peer->instance;
+    uint64_t lease=atomic_load(&a->lease_deadline[slot]);
+    assert(!peer_node_pool_lane_detach(w,slot,instance)); /* H2 connection exits */
+    assert(peer_node_pool_lane_write(w,slot,instance,"x",1)==-ESTALE);
+    assert(peer_node_pool_lane_attach(w,slot,instance)==-ESTALE);
+    assert(peer_node_pool_lane_ready(w,slot,instance)==-ESTALE);
+    /* Control must transmit quarantine, not REVOKE. Keep renewing leases
+     * beyond their old deadline; no prepare/close/crypto teardown occurs. */
+    for(unsigned step=0;step<600;step++) {test_time+=10000000;pump(1);}
+    assert(peer->instance==instance && peer->valid && peer->granted && !peer->retiring);
+    assert(atomic_load(&a->lease_deadline[slot])>lease);
+    for(unsigned s=0;s<N;s++) for(unsigned j=0;j<N-1;j++) {
+        struct node_peer *p=&pools[s]->peers[j];
+        assert(p->valid && p->granted && !p->retiring);
+        assert(peer_association_admit(pools[s]->registry,p->token,test_time));
+        int quarantined=(s==0 && !strcmp(p->node,"node-b")) ||
+                        (s==1 && !strcmp(p->node,"node-a"));
+        for(unsigned worker=0;worker<count;worker++) {
+            struct peer_node_pool_worker *owner=&pools[s]->worker[worker];
+            assert(owners[s][worker].prepared==N-1 && !owners[s][worker].closed);
+            if(quarantined && worker==0) {
+                assert(atomic_load(&owner->failed[j]));
+                assert(!peer_node_pool_lane_valid(owner,j,p->instance));
+            } else {
+                assert(!atomic_load(&owner->failed[j]));
+                assert(peer_node_pool_lane_valid(owner,j,p->instance));
+                char byte=0;
+                assert(peer_node_pool_lane_write(owner,j,p->instance,"q",1)==1);
+                struct nic *remote=((struct nic *)owner->lanes[j].connection)->remote;
+                assert(read_bytes(remote,&byte,1)==1 && byte=='q');
+            }
+        }
+    }
+    /* Full-readiness remains an honest health signal, not a teardown trigger. */
+    assert(!peer_node_pool_transport_ready(a));
+    assert(peer_node_pool_transport_ready(pools[2]));
+    struct dmesh_worker_load loads[WORKERS]={0};
+    for(unsigned j=0;j<count;j++) loads[j].eligible=true;
+    struct dmesh_flow_spec f={.mode=DMESH_FLOW_MODE_CLIENT,.service_ip=htonl(0x0a600001),.service_port=8080};
+    peer_node_pool_filter_workers(a,&f,loads,count);
+    assert(!loads[0].eligible);
+    for(unsigned j=1;j<count;j++) assert(loads[j].eligible);
+    loads[0].eligible=true;f.service_ip=htonl(0x0a600002);
+    peer_node_pool_filter_workers(a,&f,loads,count);assert(loads[0].eligible);
+    f.service_ip=htonl(0x0a010102); /* direct remote Pod */
+    peer_node_pool_filter_workers(a,&f,loads,count);assert(!loads[0].eligible);
+    /* Validate the control payload; stale association IDs cannot poison a lane. */
+    uint8_t body[4];peer_write_put(body,1,4);
+    struct peer_sec_header h={.type=PEER_SEC_NODE_LANE_FAILED,.epoch=1,.body_len=4};
+    memcpy(h.association,peer->association,16);
+    assert(!message(peer->control,&h,body)); /* idempotent */
+    h.association[0]^=1;assert(message(peer->control,&h,body)==-1);h.association[0]^=1;
+    h.epoch=2;assert(message(peer->control,&h,body)==-1);h.epoch=1;
+    h.body_len=3;assert(message(peer->control,&h,body)==-1);h.body_len=4;
+    peer_write_put(body,1u<<count,4);assert(message(peer->control,&h,body)==-1);
+    puts("node pool: H2 failure quarantines only its bilateral lane; healthy streams/QPs/control survive PASS");
+}
 int main(int argc,char **argv)
 {
     assert(argc<=3);count=argc>1?(unsigned)strtoul(argv[1],NULL,10):16;assert(count && count<=WORKERS);
@@ -245,18 +364,32 @@ int main(int argc,char **argv)
     /* Pod count is independent of the transport resource slope. */
     base[8]='2';
     for(unsigned i=0;i<32;i++)n+=(size_t)sprintf(base+n,"pod=00000000-0000-0000-0000-%012u,node-%c,bench,default,10.1.%u.%u,pod-%u\n",i+1,'a'+i%N,i%N,i+1,i);
+    n+=(size_t)sprintf(base+n,
+        "service=bench/remote,10.96.0.1:8080,11111111-1111-1111-1111-111111111111\n"
+        "endpoint=bench/remote,00000000-0000-0000-0000-000000000002\n"
+        "service=bench/local,10.96.0.2:8080,22222222-2222-2222-2222-222222222222\n"
+        "endpoint=bench/local,00000000-0000-0000-0000-000000000001\n"
+        "service=bench/mixed,10.96.0.3:8080,33333333-3333-3333-3333-333333333333\n"
+        "endpoint=bench/mixed,00000000-0000-0000-0000-000000000002\n"
+        "endpoint=bench/mixed,00000000-0000-0000-0000-000000000003\n");
     memcpy(doc,base,n);bytes=sign_doc(doc,n,signer);
     for(unsigned s=0;s<N;s++)assert(peer_authority_adopt(authorities[s],doc,bytes,keys)==DMESH_TOPOLOGY_ADOPTED);
     pump(100);
     for(unsigned s=0;s<N;s++)for(unsigned w=0;w<count;w++)assert(owners[s][w].prepared==N-1);
+    worker_load_exchange();
+    lane_failure_isolation();
     /* Immediate gate closure on every Wi; readers must detach before QP destroy. */
     for(unsigned s=0;s<N;s++)for(unsigned w=0;w<count;w++)assert(peer_node_pool_worker_stop(&pools[s]->worker[w])==EBUSY);
     pump(100);
+    for(unsigned s=0;s<N;s++)for(unsigned j=0;j<N-1;j++)assert(!pools[s]->peers[j].remote_load.remote_sample.remote_sequence);
     for(unsigned s=0;s<N;s++)for(unsigned w=0;w<count;w++)for(unsigned j=0;j<N-1;j++) {
         struct peer_node_lane_info *i=&info[s][w][j];
         assert(peer_node_pool_lane_write(&pools[s]->worker[w],i->slot,i->instance,"x",1)==-ESTALE);
-        assert(!owners[s][w].closed);
-        assert(!peer_node_pool_lane_detach(&pools[s]->worker[w],i->slot,i->instance));
+        if(pools[s]->worker[w].lanes[i->slot].attached) {
+            assert(((struct nic *)pools[s]->worker[w].lanes[i->slot].connection)->active);
+            assert(!peer_node_pool_lane_detach(&pools[s]->worker[w],i->slot,i->instance));
+        } else assert(atomic_load(&pools[s]->worker[w].failed[i->slot]) ||
+                      !pools[s]->worker[w].lanes[i->slot].instance); /* already FORGET after shutdown */
     }
     pump(500);
     for(unsigned s=0;s<N;s++) {

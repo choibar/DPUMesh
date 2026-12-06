@@ -19,6 +19,13 @@ serves `DPUMESH_PORT` on the Pod IP (or its `DPUMESH_SERVICE` target) and
 attaches its gRPC passive listener to
 the runtime.
 
+On migration PREPARE, the reactor opens a spare native flow and acknowledges it
+only after the DPU's transport READY. The runtime reserves it for the next dial
+of the original service, including a dial on another reactor. The client owns
+the HTTP/2 handshake; the byte-stream adapter injects no protocol bytes. The old
+flow continues serving its RPCs. Failed preparation leaves it untouched, and
+unused spares expire after 10 seconds or close with the runtime.
+
 Build the native library, then configure against the exact gRPC source tree:
 
 ```sh

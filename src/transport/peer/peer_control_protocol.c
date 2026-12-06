@@ -108,7 +108,7 @@ int peer_sec_nonzero(const void *bytes, size_t len)
 
 static int header_valid(const struct peer_sec_header *h)
 {
-    if (!h || h->type < PEER_SEC_HELLO || h->type > PEER_SEC_NODE_PARAMS ||
+    if (!h || h->type < PEER_SEC_HELLO || h->type > PEER_SEC_NODE_LANE_FAILED ||
         h->body_len > PEER_SEC_BODY_MAX || !h->operation)
         return 0;
 

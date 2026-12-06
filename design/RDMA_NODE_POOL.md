@@ -57,7 +57,7 @@ B단계에서 추가한 구성요소는 다음과 같다.
   bounded command/completion queue로 node association을 준비한다. 서명된 topology의 모든 원격
   `node=`를 required peer로 유지하고 `node_pool=source,destination,workers,revision`으로 요청
   방향을 검증한다. 누락·중복·역방향 중복·worker 불일치·revision rollback은 거절한다.
-  TLS dial leader는 작은 node 이름이며 H2 client는 signed source다. 전용 `dmesh-node-h2/1`
+  TLS dial leader는 작은 node 이름이며 H2 client는 signed source다. 전용 `dmesh-node-h2/2`
   ALPN과 HELLO version을 확인하고 node/key/boot/control session·pool revision·방향에 IPsec
   exporter context를 결합한다. receiver가 SPI를 예약하며 기존 association의 양방향 RX/TX
   설치 barrier 뒤에만 QP를 활성화한다. authority 실효 시 worker의 BLOCK 처리를 기다리지 않고
@@ -120,7 +120,13 @@ C단계에서 추가한 구성요소는 다음과 같다.
   Service endpoint일 것을 요구하지 않는다. Host backend pin에는 첫 caller를 보관하지 않는다.
 - [수신 policy adapter](../linkerd2-proxy/linkerd/app/src/node_pool.rs)는 signed Pod 이름과 namespace,
   실제 선택된 Pod endpoint의 수신 포트로 목적지 workload의 policy watch를 고른다.
-  Service VIP·UID 검증과 Service/Pod binding별 policy store 구분은 유지한다.
+  node-H2/2의 `dmesh-dst`는 destination Pod UID·port에 Service UID·IPv4 VIP·Service port를
+  함께 넣는다. 수신 DPU는 signed topology의 Service UID, VIP/port와 선택된 Pod의 endpoint
+  membership을 모두 대조하며 Pod만으로 Service를 추정하지 않는다.
+  Service VIP·UID는 검증된 Service/Pod binding과 policy cache 구분에 유지한다.
+  inbound policy 조회 주소는 실제 Pod IP:targetPort이며, controller의 `PortSpec` 조회에는
+  검증된 Pod 이름·namespace·targetPort를 사용한다. backend DMA 주소도 검증된 Pod endpoint를
+  사용하며 replica를 다시 고르지 않는다.
   실행 순서는 outbound policy → routing/LB → 선택된 Pod inbound policy → Host backend다.
   managed local/remote 요청은 source의 endpoint adapter에서 inbound를 선행 적용하지 않고,
   검증된 목적지 adapter에서 RPC별로 적용한다. 재시도에도 원래 Service VIP binding을 전달한다.
@@ -128,8 +134,9 @@ C단계에서 추가한 구성요소는 다음과 같다.
   기존 `FusedHttpPolicy`의 method/path/header 인가·filter·local rate limit을 적용한다.
   node policy store는 deny 상태로 시작하고 실제 HTTP policy를 기다린다. policy 갱신·controller
   stream 종료는 해당 RPC를 중단하며, backend setup 중에도 grant를 유지하지 않는다.
-- H2 body는 flow control·trailer 검증과 함께 전달한다. RPC/peer admission 128개, Host backend 32개,
-  body 2MiB, RPC/body 처리 구간 30초와 backend setup 5초 상한을 둔다. 취소된 upload는 종료하고 등록 참조는
+- H2 body는 flow control·trailer 검증과 함께 전달한다. 동시 RPC 수에 대한 worker/peer/Pod quota와
+  별도 admission semaphore는 두지 않는다. Host backend 32개, body 2MiB,
+  RPC/body 처리 구간 30초와 backend setup 5초 상한을 둔다. 취소된 upload는 종료하고 등록 참조는
   body/Host I/O가 끝난 뒤 반환한다. ABI descriptor의 64B cacheline 격리는 그대로 유지한다.
 - controller는 optional signed Pod name·Service UID 필드를 추가한다. node mode의 endpoint는
   단일 IPv4/TCP·동일 Service/endpoint port, EndpointSlice owner Service UID·Pod UID/IP/node와
@@ -161,11 +168,12 @@ D단계에서 추가한 구성요소는 다음과 같다.
   생성한 요청·body·backend task도 같은 Wi를 식별한다. Tokio task-local 번호만 사용하면
   자식 task가 기본값 0을 읽어 Wi>0의 RPC를 거절하므로, 전용 shard에서는 thread 등록을 우선한다.
   두 worker의 중첩 spawn과 다른 task-local 번호 주입을 회귀 테스트로 검증한다.
-- worker의 pending peer 명령은 순환 순서로 처리한다. RPC는 worker당 128, peer당 64,
-  source Pod당 16, destination Pod당 16을 동시에 허용한다. 여러 peer가 worker 상한을 공유하고,
-  한 peer/Pod의 포화는 다른 peer/Pod의 남은 용량을 빼앗지 않는다. permit은 body/IO 참조가
-  끝날 때 반환하며, 마지막 RPC 종료 시 peer/Pod 회계 항목도 제거한다. Host backend 상한은
-  worker당 32, body 상한은 2MiB다. 이는 admission 격리이며 대역폭 공정성 실측은 아니다.
+- worker의 pending peer 명령은 순환 순서로 처리한다. 고정 worker/peer/Pod 동시 RPC quota,
+  송수신 admission semaphore 및 node-H2의 고정 concurrent-stream 상한은 제거했다.
+  요청 dispatch queue도 RPC 수를 이유로 거절하지 않는다. 등록 참조와 stream별 상태는
+  body/IO 참조가 끝날 때까지 유지하며, stream ID와 lane instance의 수명 검증은 보존한다.
+  Host backend 상한은 worker당 32, body 상한은 2MiB다. 전송 buffer/credit 및 H2 byte flow
+  control은 유지하며, 이 변경으로 Pod별 자원 격리나 대역폭 공정성을 보장하지 않는다.
 - controller의 `--call-graph-file`은 `source-namespace/service,destination-namespace/service`
   행으로 완전한 호출 graph를 명시한다. Service selector가 일치하는 **모든 배치된 Pod**를
   사용하므로 Ready endpoint 외의 failover/rolling replica도 방향 검사에 포함된다.
@@ -905,18 +913,19 @@ idle이어도 해당 RPC를 자동 분산하지 않는다. 기존 connection sca
 worker·stream을 이동시키거나 재연결을 근거로 결과 불명 요청을 자동 replay하지 않는다.
 RPC별 lane 선택과 cross-worker handoff는 이 기본 mode의 부하 분산 해법에 포함하지 않는다.
 
-H2 owner는 Pod별 ready RPC와 bounded byte/frame quantum으로 DATA를 스케줄링한다. 한 Pod가
-SQ·connection window·pending budget을 독점하지 못하게 Pod/RPC cap을 두고, control 진행 예산을
-확보한다. SETTINGS_MAX_CONCURRENT_STREAMS는 Pod별 quota를 대신하지 않는다.
+H2 owner는 Pod별 ready RPC와 bounded byte/frame quantum으로 DATA를 스케줄링하고 control 진행
+예산을 확보한다. 동시 RPC 수에 대한 별도 Pod/peer quota와 고정 node-H2 stream 상한은 두지 않는다.
+SQ·connection window·buffer credit에 따른 byte 단위 backpressure는 계속 적용된다.
 
 느린 RPC의 stream window를 제한하되 다른 RPC가 connection window를 사용할 수 있게 한다.
 RX parser는 한 backend setup/read 완료를 기다리며 전체 decode를 중단하지 않는다. 이미 받은
 bytes를 보관할 staging/원본 참조 budget이 없으면 connection-level backpressure도 필요하며,
 ordered carrier와 bounded memory에서 모든 workload의 무조건적인 무정체를 보장하지 않는다.
 
-HEADERS/HPACK 처리량, decompressed header 크기, 동시 pending workload/정책 조회·backend 요청, body bytes,
-control queue와 malformed 응답/log까지 cap을 둔다. UID/정책/identity 문자열은 최초 HEADERS에서
-검증하고 hot DATA에서는 held binding을 사용한다.
+decompressed header 크기, body bytes, transport/control queue와 malformed 응답/log의 자원 상한은
+유지한다. pending RPC나 RPC별 정책 조회 수에 별도 quota를 적용하지 않으며 Host backend 채널
+수의 상한은 유지한다. UID/정책/identity 문자열은 최초 HEADERS에서 검증하고 hot DATA에서는
+held binding을 사용한다.
 
 ### 9.3 자원 증가식
 
@@ -1099,7 +1108,7 @@ UID decode·topology/정책 조회·backend setup·첫 RPC 지연도 따로 측�
 | Host backend 첫 요청 | READY/metadata 지연, 중복 요청, slot 부족 | BACKEND_REQUEST→BACKEND_OPEN→READY/publication→첫 bytes→Accept, bounded 실패 |
 | Accept/Read | B0.Read 대기, 새 B1, B1 Accept/Read 지연 | B1은 새 Conn으로만 노출, B0 혼입 없음, pending budget 준수 |
 | DMA lifetime | RX 원본 참조, 송신 CQE 지연, body 부분 소비, 취소/late completion | NIC/DMA/reader 완료 전 buffer 재사용 없음, 연속 prefix만 credit 반환 |
-| 공정성 | bulk+작은 RPC, 느린 backend, UID/header flood | Pod cap, control 진행, bounded memory, 다른 RPC 진행과 p99 측정 |
+| 공정성 | bulk+작은 RPC, 느린 backend, UID/header flood | control 진행, buffer/credit backpressure, 다른 RPC 진행과 p99 측정; Pod별 RPC quota 보장 없음 |
 | 연결 단위 부하 분산 | downstream H2 하나에 RPC 집중, 기존 scale-out·drain/재연결 | active RPC owner 고정, 새 downstream만 새 worker lane 사용, 병목·분산 효과와 자동 replay 부재 확인 |
 | Service endpoint 교체 | 기존 X/N2→기존 Y/N3 | 신규 RPC만 Y, 기존 binding 변경 없음, N2/N3 TLS/QP/H2 유지 |
 | Pod 재생성 | x1/N2 삭제, x2/N3 생성, 동일 IP와 갱신 지연 | old UID binding/backend 차단, 새 등록 확인, fence 전 old mapping 재사용 없음 |

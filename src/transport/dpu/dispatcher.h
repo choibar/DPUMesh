@@ -15,12 +15,19 @@ struct dmesh_dispatcher;
 struct dmesh_worker_mailbox;
 struct local_control_session;
 struct peer_flow_origin;
+struct dmesh_worker_load;
+struct dmesh_flow_spec;
 /* Optional inter-node runtime. Installed before group initialization. Tests
  * and single-node apps do not need to link the RDMA SDK. */
 struct dmesh_dispatch_peer_ops {
     int (*start)(struct local_control_session *, struct objects **, size_t, void **);
     void (*progress)(void *);
     int (*free)(void **);
+    void (*load_publish)(void *, const struct dmesh_worker_load *, size_t, uint64_t period_ns);
+    int (*load_select)(void *, const struct dmesh_flow_spec *, const struct dmesh_worker_load *,
+                       size_t, size_t cursor); /* -2: local-policy fallback */
+    /* Health is independent of statistics freshness and placement policy. */
+    void (*filter_workers)(void *, const struct dmesh_flow_spec *, struct dmesh_worker_load *, size_t);
 };
 int dmesh_dispatcher_set_peer_ops(const struct dmesh_dispatch_peer_ops *);
 

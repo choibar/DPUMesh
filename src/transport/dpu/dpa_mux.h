@@ -17,7 +17,9 @@
  * the ring and sets cmd = OPEN, and the flow runs at once; to leave, the ARM
  * sets cmd = CLOSE and waits until the ring is CLOSED and every copy's
  * message has arrived. A worker's consumer leaves with the worker's last
- * ring of that session, and the thread with the session's last ring.
+ * ring of that session, and the thread with the session's last ring. Each
+ * consumer owns its PE/channel: CQ notifications queued during stop must not
+ * survive that consumer on a shared PE. Worker epoll fans in these channels.
  * Unset or 0 keeps one DPA thread per flow.
  *
  * A copy from a host process that died blocks its thread's producer for good
@@ -33,6 +35,11 @@ struct dmesh_pod_thread;
 int dmesh_dpa_mux_threads(void);
 /* Joins the worker; call once the worker's DPA context and consumer PE exist. */
 doca_error_t dmesh_dpa_mux_init(struct objects *objs);
+/* Worker-owned PE fan-in. Valid after mux_init; progress preserves a single
+ * completion budget and arm keeps the existing event-driven worker model. */
+int dmesh_dpa_mux_fd(const struct objects *objs);
+doca_error_t dmesh_dpa_mux_arm(struct objects *objs);
+uint8_t dmesh_dpa_mux_progress(struct objects *objs);
 /* Gives a flow whose buffers are mapped its ring of its session's thread
  * (started with the session's first flow) and opens it. */
 doca_error_t dmesh_dpa_mux_add(struct dmesh_conn *conn);

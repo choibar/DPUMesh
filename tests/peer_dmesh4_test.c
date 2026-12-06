@@ -125,6 +125,8 @@ static void control_header_versions(void)
         {.type = PEER_SEC_HELLO, .operation = 1},
         {.type = PEER_SEC_PROPOSE, .operation = 2, .session = {1},
          .association = {2}, .epoch = 1},
+        {.type = PEER_SEC_NODE_LANE_FAILED, .operation = 3, .session = {1},
+         .association = {2}, .epoch = 1, .body_len = 4},
     };
     for (unsigned i = 0; i < sizeof(headers) / sizeof(headers[0]); i++) {
         uint8_t encoded[PEER_SEC_HEADER_LEN];
@@ -137,7 +139,7 @@ static void control_header_versions(void)
         assert(!memcmp(out.session, headers[i].session, sizeof(out.session)));
         assert(!memcmp(out.association, headers[i].association, sizeof(out.association)));
 
-        const unsigned rejected[] = {2, PEER_SEC_VERSION + 1};
+        const unsigned rejected[] = {2, 3, 4, PEER_SEC_VERSION + 1};
         for (unsigned j = 0; j < sizeof(rejected) / sizeof(rejected[0]); j++) {
             encoded[5] = rejected[j];
             assert(peer_sec_header_decode(encoded, sizeof(encoded), &out) == -1);

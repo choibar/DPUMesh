@@ -71,12 +71,15 @@ static void receive(struct doca_comch_consumer_task_post_recv *recv,
         memcpy(&m, data, sizeof(m));
         valid = dpa_rdma_notify_valid(&m, bytes, worker, workers, workers);
     }
-    if (!valid)
+    if (!valid) {
+        if (!o->failed) fprintf(stderr,"[peer DPA] INVALID_MESSAGE worker=%u bytes=%u\n",worker,bytes);
         o->failed = 1;
+    }
 
     if (doca_task_submit(task) == DOCA_SUCCESS)
         o->posted++;
     else {
+        if (!o->failed) fprintf(stderr,"[peer DPA] RESUBMIT_FAILED worker=%u\n",worker);
         o->failed = 1;
         doca_task_free(task);
     }
@@ -88,8 +91,11 @@ static void receive_error(struct doca_comch_consumer_task_post_recv *recv,
     (void)task_data;
     struct peer_dpa_owner *o = ctx_data.ptr;
     o->posted--;
-    if (!o->stopping)
+    if (!o->stopping) {
+        if (!o->failed) fprintf(stderr,"[peer DPA] RECEIVE_ERROR worker=%u status=%s\n",o->runtime.owner_worker,
+            doca_error_get_descr(doca_task_get_status(doca_comch_consumer_task_post_recv_as_task(recv))));
         o->failed = 1;
+    }
     doca_task_free(doca_comch_consumer_task_post_recv_as_task(recv));
 }
 

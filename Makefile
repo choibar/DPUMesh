@@ -78,6 +78,18 @@ test-native-headers:
 test-peer-node-pool:
 	cd linkerd2-proxy && cargo test -p dmesh-node-pool --locked
 
+# Local mock-only migration/failure isolation; no SSH or DOCA device access.
+.PHONY: test-peer-migration
+test-peer-migration: $(addprefix $(TESTDIR)/,peer_node_pool_multi_test peer_node_pool_test dispatch_request_test peer_dmesh4_test)
+	$(TESTDIR)/peer_node_pool_test
+	$(TESTDIR)/peer_node_pool_test --quarantine
+	$(TESTDIR)/peer_node_pool_multi_test 1
+	$(TESTDIR)/peer_node_pool_multi_test 4
+	$(TESTDIR)/peer_node_pool_multi_test 16
+	$(TESTDIR)/dispatch_request_test
+	$(TESTDIR)/peer_dmesh4_test
+	cd linkerd2-proxy && cargo test -p linkerd-proxy-http --lib --locked --offline migration_drains_rpc_without_closing_shared_h2
+
 # Requires the DOCA SDK and prebuilt src/transport/build archives; opens no device.
 test-peer-node-backend:
 	cd linkerd2-proxy && cargo test -p dmesh-doca --lib --locked
@@ -135,8 +147,8 @@ $(TESTDIR)/backend_dispatch_test: tests/backend_dispatch_test.c $(TRANSPORT)/dpu
 $(TESTDIR)/dispatch_request_test: tests/dispatch_request_test.c $(TRANSPORT)/dpu/dispatcher.c $(TRANSPORT)/dpu/placement.c $(TRANSPORT_HDRS) $(PEER_AUTH_SRCS) | $(TESTDIR)
 	$(CC) $(HOST_CFLAGS) -ffunction-sections -fdata-sections $< $(TRANSPORT)/dpu/placement.c $(PEER_AUTH_SRCS) -Wl,--gc-sections -pthread $(DOCA_LIBS) -o $@
 
-$(TESTDIR)/placement_instr_test: tests/placement_instr_test.c $(TRANSPORT)/dpu/dispatcher.c $(TRANSPORT)/dpu/placement.c $(TRANSPORT_HDRS) $(PEER_AUTH_SRCS) | $(TESTDIR)
-	$(CC) $(HOST_CFLAGS) -ffunction-sections -fdata-sections $< $(TRANSPORT)/dpu/placement.c $(PEER_AUTH_SRCS) -Wl,--gc-sections -pthread $(DOCA_LIBS) -o $@
+$(TESTDIR)/placement_instr_test: tests/placement_instr_test.c $(TRANSPORT)/dpu/dispatcher.c $(TRANSPORT)/dpu/placement.c $(TRANSPORT)/peer/peer_load_balance.c $(TRANSPORT_HDRS) $(PEER_AUTH_SRCS) | $(TESTDIR)
+	$(CC) $(HOST_CFLAGS) -ffunction-sections -fdata-sections $< $(TRANSPORT)/dpu/placement.c $(TRANSPORT)/peer/peer_load_balance.c $(PEER_AUTH_SRCS) -Wl,--gc-sections -pthread $(DOCA_LIBS) -o $@
 
 $(TESTDIR)/dma_cleanup_test: tests/dma_cleanup_test.c $(TRANSPORT)/dpu/dma.c $(TRANSPORT_HDRS) | $(TESTDIR)
 	$(CC) $(HOST_CFLAGS) -ffunction-sections -fdata-sections $< -Wl,--gc-sections $(DOCA_LIBS) -o $@
@@ -204,8 +216,8 @@ $(TESTDIR)/peer_connection_test: tests/peer_connection_test.c $(TRANSPORT)/peer/
 $(TESTDIR)/peer_dmesh4_test: tests/peer_dmesh4_test.c $(TRANSPORT)/peer/peer_channel.c $(TRANSPORT)/peer/peer_pair_protocol.c $(TRANSPORT)/peer/peer_control_protocol.c $(TRANSPORT_HDRS) | $(TESTDIR)
 	$(CC) $(HOST_CFLAGS) -ffunction-sections -fdata-sections $< $(TRANSPORT)/peer/peer_pair_protocol.c $(TRANSPORT)/peer/peer_control_protocol.c -Wl,--gc-sections -lcrypto -o $@
 
-$(TESTDIR)/peer_node_pool_test: tests/peer_node_pool_test.c $(PEER_AUTH_SRCS) $(addprefix $(TRANSPORT)/peer/,peer_tls.c peer_control_protocol.c peer_control_session.c peer_association.c) $(TRANSPORT_HDRS) $(TRANSPORT)/peer/peer_node_pool.c $(TRANSPORT)/peer/peer_carrier_tcp.c | $(TESTDIR)
-	$(CC) $(HOST_CFLAGS) -Werror $< $(PEER_AUTH_SRCS) $(addprefix $(TRANSPORT)/peer/,peer_tls.c peer_control_protocol.c peer_control_session.c peer_association.c) -pthread -lssl -lcrypto -o $@
+$(TESTDIR)/peer_node_pool_test: tests/peer_node_pool_test.c $(PEER_AUTH_SRCS) $(addprefix $(TRANSPORT)/peer/,peer_tls.c peer_control_protocol.c peer_control_session.c peer_association.c peer_load_balance.c) $(TRANSPORT_HDRS) $(TRANSPORT)/peer/peer_node_pool.c $(TRANSPORT)/peer/peer_carrier_tcp.c | $(TESTDIR)
+	$(CC) $(HOST_CFLAGS) -Werror $< $(PEER_AUTH_SRCS) $(addprefix $(TRANSPORT)/peer/,peer_tls.c peer_control_protocol.c peer_control_session.c peer_association.c peer_load_balance.c) -pthread -lssl -lcrypto -o $@
 
 $(TESTDIR)/peer_authority_test: tests/peer_authority_test.c $(PEER_AUTH_SRCS) $(wildcard $(TRANSPORT)/peer/*.h) | $(TESTDIR)
 	$(CC) $(HOST_CFLAGS) $(filter %.c,$^) -pthread -lssl -lcrypto -o $@
@@ -216,5 +228,21 @@ $(TESTDIR)/peer_function_test: tests/peer_function_test.c $(PEER_AUTH_SRCS) $(wi
 $(TESTDIR)/peer_channel_retire_test: tests/peer_channel_retire_test.c $(TRANSPORT)/peer/peer_channel.c $(TRANSPORT_HDRS) | $(TESTDIR)
 	$(CC) $(HOST_CFLAGS) -ffunction-sections -fdata-sections $(filter %.c,$^) -Wl,--gc-sections -o $@
 
-$(TESTDIR)/peer_node_pool_multi_test: tests/peer_node_pool_multi_test.c $(PEER_AUTH_SRCS) $(addprefix $(TRANSPORT)/peer/,peer_tls.c peer_control_protocol.c peer_control_session.c peer_association.c) $(TRANSPORT_HDRS) $(TRANSPORT)/peer/peer_node_pool.c $(TRANSPORT)/peer/peer_carrier_tcp.c | $(TESTDIR)
-	$(CC) $(HOST_CFLAGS) -Werror $< $(PEER_AUTH_SRCS) $(addprefix $(TRANSPORT)/peer/,peer_tls.c peer_control_protocol.c peer_control_session.c peer_association.c) -pthread -lssl -lcrypto -o $@
+$(TESTDIR)/peer_node_pool_multi_test: tests/peer_node_pool_multi_test.c $(PEER_AUTH_SRCS) $(addprefix $(TRANSPORT)/peer/,peer_tls.c peer_control_protocol.c peer_control_session.c peer_association.c peer_load_balance.c) $(TRANSPORT_HDRS) $(TRANSPORT)/peer/peer_node_pool.c $(TRANSPORT)/peer/peer_carrier_tcp.c | $(TESTDIR)
+	$(CC) $(HOST_CFLAGS) -Werror $< $(PEER_AUTH_SRCS) $(addprefix $(TRANSPORT)/peer/,peer_tls.c peer_control_protocol.c peer_control_session.c peer_association.c peer_load_balance.c) -pthread -lssl -lcrypto -o $@
+
+# Local mock-only regression suite: signed topology/mTLS over loopback, fake
+# NIC/crypto/worker measurements. Never contacts experiment nodes.
+.PHONY: test-peer-load-balance
+test-peer-load-balance: $(addprefix $(TESTDIR)/,placement_instr_test peer_node_pool_test peer_node_pool_multi_test backend_dispatch_test dispatch_request_test peer_dmesh4_test)
+	$(TESTDIR)/placement_instr_test
+	$(TESTDIR)/peer_node_pool_test
+	$(TESTDIR)/peer_node_pool_test --quarantine
+	$(TESTDIR)/peer_node_pool_multi_test 1
+	$(TESTDIR)/peer_node_pool_multi_test 4
+	$(TESTDIR)/peer_node_pool_multi_test 15
+	$(TESTDIR)/peer_node_pool_multi_test 16
+	$(TESTDIR)/peer_node_pool_multi_test 16 --mismatch
+	$(TESTDIR)/backend_dispatch_test
+	$(TESTDIR)/dispatch_request_test
+	$(TESTDIR)/peer_dmesh4_test

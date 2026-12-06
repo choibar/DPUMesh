@@ -4,7 +4,8 @@
 /* Byte streams over DPUMesh for language bindings: the C ABI of the C++
  * adapter's reactor. A runtime owns the process's DPUMesh channel, its reactor
  * threads (DPUMESH_REACTORS, default one), each the only poller of its QPs,
- * and one callback thread. A stream is one native QP carrying one HTTP/2
+ * and one callback thread. A control thread prepares migration spares without
+ * blocking the source reactor. A stream is one native QP carrying one HTTP/2
  * connection's bytes.
  *
  * Threads. Stream callbacks run on the reactor thread; connect and accept

@@ -6,12 +6,15 @@
 #ifdef DOCA_ARCH_DPU
 
 #include <pthread.h>
+#include <assert.h>
 #include <sched.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <sys/epoll.h>
+#include <unistd.h>
 #include <doca_buf_array.h>
 #include <doca_comch_consumer.h>
 #include <doca_comch_msgq.h>
@@ -45,11 +48,14 @@ extern doca_dpa_func_t mux_kick_rpc;
  * first ring of that session, destroyed with its last. */
 struct pod_consumer {
     struct dmesh_pod_thread *pod;
-    struct objects *objs;               /* its consumer PE drives the consumer */
+    struct objects *objs;
+    struct doca_pe *pe;                 /* private: dies with this consumer */
     struct doca_comch_consumer *consumer;
     uint32_t id;
     unsigned rings;
     bool stopping;
+    struct doca_task *retired[DMESH_MUX_FIFO];
+    unsigned retired_count;
     uint64_t stale_msgs, bad_msgs, recv_errors;
 };
 
@@ -89,6 +95,14 @@ struct dmesh_mux {
     uint64_t next_watch_ns;             /* 0 until the first thread started */
     int watch_next;
     struct dmesh_pod_thread t[MUX_MAX_THREADS];
+};
+
+/* Owned exclusively by the ARM worker. The stable epoll fd fans in the
+ * shared DMA PE and each mux consumer's private notification channel. */
+struct dmesh_mux_worker {
+    int fd;
+    unsigned next;
+    struct pod_consumer *cons[MUX_MAX_THREADS];
 };
 
 static struct dmesh_mux registry = {.lock = PTHREAD_MUTEX_INITIALIZER};
@@ -174,6 +188,19 @@ static void pod_received(struct pod_consumer *c, const struct dmesh_mux_msg *msg
     dmesh_doca_conn_received(conn, msg->pos, msg->length, 1);
 }
 
+/* Return flushed tasks outside the callback. This does NOT keep the CQ
+ * alive: DOCA may destroy it inside progress when the context reaches IDLE.
+ * The private PE ensures its stale notification is never dispatched again. */
+static void pod_recv_release(struct pod_consumer *c, struct doca_task *task)
+{
+    if (c->stopping) {
+        assert(c->retired_count < DMESH_MUX_FIFO);
+        c->retired[c->retired_count++] = task;
+    } else {
+        doca_task_free(task);
+    }
+}
+
 static void pod_recv_cb(struct doca_comch_consumer_task_post_recv *task, union doca_data task_user_data,
                         union doca_data ctx_user_data)
 {
@@ -187,7 +214,7 @@ static void pod_recv_cb(struct doca_comch_consumer_task_post_recv *task, union d
     if (c->stopping || doca_task_submit(t) != DOCA_SUCCESS) {
         if (!c->stopping)
             c->recv_errors++;
-        doca_task_free(t);
+        pod_recv_release(c, t);
     }
 }
 
@@ -199,27 +226,30 @@ static void pod_recv_error_cb(struct doca_comch_consumer_task_post_recv *task, u
     (void)task_user_data;
     if (!c->stopping)
         c->recv_errors++;
-    doca_task_free(doca_comch_consumer_task_post_recv_as_task(task));
+    pod_recv_release(c, doca_comch_consumer_task_post_recv_as_task(task));
 }
 
-/* Stops ctx; with a PE, progresses it until idle (a consumer flushes its
- * receives through its PE). The PE's events are read around the stop
- * (dmesh_pe_take_events): the consumer ends at idle and must leave none. */
-static doca_error_t ctx_stop_checked(struct doca_ctx *ctx, struct doca_pe *pe)
+/* Stop a private PE without reading/re-arming its notification channel.
+ * A Comch CQ can disappear inside progress at IDLE, before an already queued
+ * DevX event is read. Destroying this PE with the consumer discards that event
+ * instead of letting the next worker arm dispatch a dangling CQ cookie. */
+static doca_error_t ctx_stop_checked(struct doca_ctx *ctx, struct doca_pe *pe,
+                                    struct pod_consumer *consumer)
 {
     enum doca_ctx_states state;
     doca_error_t result = doca_ctx_get_state(ctx, &state);
 
-    if (result != DOCA_SUCCESS || state == DOCA_CTX_STATE_IDLE)
+    if (result != DOCA_SUCCESS)
         return result;
-    if (state != DOCA_CTX_STATE_STOPPING) {
-        dmesh_pe_take_events(pe, 0);
+    if (state != DOCA_CTX_STATE_IDLE && state != DOCA_CTX_STATE_STOPPING) {
         result = DMESH_DPA_CALL(doca_ctx_stop(ctx));
         if (result != DOCA_SUCCESS && result != DOCA_ERROR_IN_PROGRESS)
             return result;
-        dmesh_pe_take_events(pe, 1);
     }
     for (unsigned spins = 0; spins < 100000; ++spins) {
+        if (consumer != NULL)
+            while (consumer->retired_count != 0)
+                doca_task_free(consumer->retired[--consumer->retired_count]);
         result = doca_ctx_get_state(ctx, &state);
         if (result != DOCA_SUCCESS || state == DOCA_CTX_STATE_IDLE)
             return result;
@@ -229,7 +259,27 @@ static doca_error_t ctx_stop_checked(struct doca_ctx *ctx, struct doca_pe *pe)
     return DOCA_ERROR_TIME_OUT;
 }
 
-/* On the worker's own thread: a consumer on its consumer PE, with a receive
+static doca_error_t mux_pe_create(struct pod_consumer *c)
+{
+    struct dmesh_mux_worker *w = c->objs->mux_worker;
+    doca_notification_handle_t handle;
+    doca_error_t result = doca_pe_create(&c->pe);
+    if (result != DOCA_SUCCESS)
+        return result;
+    /* Publish immediately so partial creation also has a cleanup owner. */
+    w->cons[c->pod->idx] = c;
+    result = doca_pe_set_event_mode(c->pe, DOCA_PE_EVENT_MODE_PROGRESS_ALL);
+    if (result == DOCA_SUCCESS)
+        result = doca_pe_get_notification_handle(c->pe, &handle);
+    if (result == DOCA_SUCCESS) {
+        struct epoll_event event = {.events = EPOLLIN, .data.fd = (int)handle};
+        if (epoll_ctl(w->fd, EPOLL_CTL_ADD, (int)handle, &event) != 0)
+            result = DOCA_ERROR_OPERATING_SYSTEM;
+    }
+    return result;
+}
+
+/* On the worker's own thread: a consumer on its private PE, with a receive
  * posted for every copy the thread can have in flight. */
 static doca_error_t consumer_create(struct dmesh_pod_thread *p, struct objects *objs)
 {
@@ -241,7 +291,9 @@ static doca_error_t consumer_create(struct dmesh_pod_thread *p, struct objects *
     c->pod = p;
     c->objs = objs;
     c->stopping = false;
-    result = DMESH_DPA_CALL(doca_comch_msgq_consumer_create(p->msgq, &c->consumer));
+    result = mux_pe_create(c);
+    if (result == DOCA_SUCCESS)
+        result = DMESH_DPA_CALL(doca_comch_msgq_consumer_create(p->msgq, &c->consumer));
     if (result != DOCA_SUCCESS)
         return result;
     ctx = doca_comch_consumer_as_ctx(c->consumer);
@@ -249,7 +301,7 @@ static doca_error_t consumer_create(struct dmesh_pod_thread *p, struct objects *
     if (result == DOCA_SUCCESS)
         result = doca_ctx_set_user_data(ctx, data);
     if (result == DOCA_SUCCESS)
-        result = doca_pe_connect_ctx(objs->consumer_pe, ctx);
+        result = doca_pe_connect_ctx(c->pe, ctx);
     if (result == DOCA_SUCCESS)
         result = doca_comch_consumer_task_post_recv_set_conf(c->consumer, pod_recv_cb, pod_recv_error_cb,
                                                              DMESH_MUX_FIFO);
@@ -278,15 +330,24 @@ static doca_error_t consumer_destroy(struct pod_consumer *c)
 {
     doca_error_t result;
 
-    if (c->consumer == NULL)
-        return DOCA_SUCCESS;
     c->stopping = true;
-    result = ctx_stop_checked(doca_comch_consumer_as_ctx(c->consumer), c->objs->consumer_pe);
-    if (result == DOCA_SUCCESS)
-        result = DMESH_DPA_CALL(doca_comch_consumer_destroy(c->consumer));
-    if (result != DOCA_SUCCESS)
-        return result;
-    c->consumer = NULL;
+    if (c->consumer != NULL) {
+        result = ctx_stop_checked(doca_comch_consumer_as_ctx(c->consumer), c->pe, c);
+        if (result == DOCA_SUCCESS)
+            result = DMESH_DPA_CALL(doca_comch_consumer_destroy(c->consumer));
+        if (result != DOCA_SUCCESS)
+            return result;
+        c->consumer = NULL;
+    }
+    if (c->pe != NULL) {
+        result = doca_pe_destroy(c->pe);
+        if (result != DOCA_SUCCESS)
+            return result;
+        /* Closing the channel removes it from epoll automatically. Never
+         * clear it after IDLE, including on a retried destroy. */
+        c->pe = NULL;
+        c->objs->mux_worker->cons[c->pod->idx] = NULL;
+    }
     return DOCA_SUCCESS;
 }
 
@@ -300,7 +361,7 @@ static doca_error_t pod_retire(struct dmesh_pod_thread *p)
 
     p->retiring = true;
     for (unsigned w = 0; w < registry.workers; w++)
-        if (p->cons[w].consumer != NULL)
+        if (p->cons[w].consumer != NULL || p->cons[w].pe != NULL)
             return DOCA_ERROR_IN_USE;
     if (th->running && !th->quiesced) {
         uint64_t deadline = now_ns() + MUX_STOP_NS;
@@ -324,7 +385,7 @@ static doca_error_t pod_retire(struct dmesh_pod_thread *p)
         p->notify = NULL;
     }
     if (p->producer != NULL) {
-        if ((result = ctx_stop_checked(doca_comch_producer_as_ctx(p->producer), NULL)) != DOCA_SUCCESS ||
+        if ((result = ctx_stop_checked(doca_comch_producer_as_ctx(p->producer), NULL, NULL)) != DOCA_SUCCESS ||
             (result = DMESH_DPA_CALL(doca_comch_producer_destroy(p->producer))) != DOCA_SUCCESS)
             return result;
         p->producer = NULL;
@@ -585,7 +646,7 @@ static doca_error_t mux_release(struct objects *objs)
 
         if (!p->used)
             continue;
-        if (p->cons[worker_of(objs)].consumer != NULL)
+        if (p->cons[worker_of(objs)].consumer != NULL || p->cons[worker_of(objs)].pe != NULL)
             result = DOCA_ERROR_IN_USE;
         else if (p->retiring)
             result = pod_retire(p);
@@ -593,6 +654,9 @@ static doca_error_t mux_release(struct objects *objs)
     pthread_mutex_unlock(&registry.lock);
     if (result != DOCA_SUCCESS)
         return result;
+    close(objs->mux_worker->fd);
+    free(objs->mux_worker);
+    objs->mux_worker = NULL;
     objs->mux = NULL;
     objs->release_mux = NULL;
     return DOCA_SUCCESS;
@@ -604,6 +668,19 @@ doca_error_t dmesh_dpa_mux_init(struct objects *objs)
         return DOCA_SUCCESS;
     if (objs->dpa_pool == NULL || objs->dpa_pool->dpa == NULL || objs->consumer_pe == NULL)
         return DOCA_ERROR_BAD_STATE;
+    struct dmesh_mux_worker *worker = calloc(1, sizeof(*worker));
+    doca_notification_handle_t handle = 0;
+    if (worker == NULL)
+        return DOCA_ERROR_NO_MEMORY;
+    doca_error_t result = doca_pe_get_notification_handle(objs->consumer_pe, &handle);
+    worker->fd = result == DOCA_SUCCESS ? epoll_create1(EPOLL_CLOEXEC) : -1;
+    struct epoll_event event = {.events = EPOLLIN, .data.fd = (int)handle};
+    if (worker->fd < 0 || epoll_ctl(worker->fd, EPOLL_CTL_ADD, (int)handle, &event) != 0) {
+        if (worker->fd >= 0) close(worker->fd);
+        free(worker);
+        return result != DOCA_SUCCESS ? result : DOCA_ERROR_OPERATING_SYSTEM;
+    }
+    objs->mux_worker = worker;
     pthread_mutex_lock(&registry.lock);
     if (registry.workers == 0) {
         const char *stall = getenv("DMESH_DPA_MUX_STALL_MS");
@@ -620,6 +697,39 @@ doca_error_t dmesh_dpa_mux_init(struct objects *objs)
     DOCA_LOG_INFO("DPA mux: %d threads on worker %d, one per host session, shared by the process's %u workers",
                   dmesh_dpa_mux_threads(), objs->worker_idx, registry.workers);
     return DOCA_SUCCESS;
+}
+
+int dmesh_dpa_mux_fd(const struct objects *objs)
+{
+    return objs->mux_worker->fd;
+}
+
+doca_error_t dmesh_dpa_mux_arm(struct objects *objs)
+{
+    doca_error_t result = doca_pe_request_notification(objs->consumer_pe);
+    for (unsigned i = 0; result == DOCA_SUCCESS && i < MUX_MAX_THREADS; ++i) {
+        struct pod_consumer *c = objs->mux_worker->cons[i];
+        if (c != NULL && !c->stopping)
+            result = doca_pe_request_notification(c->pe);
+    }
+    return result;
+}
+
+uint8_t dmesh_dpa_mux_progress(struct objects *objs)
+{
+    struct dmesh_mux_worker *w = objs->mux_worker;
+    /* One completion per call, round-robin across PEs, preserving the driver's
+     * bounded drain budget and preventing a busy pod from starving others. */
+    for (unsigned n = 0; n <= MUX_MAX_THREADS; ++n) {
+        unsigned i = w->next;
+        w->next = (i + 1) % (MUX_MAX_THREADS + 1);
+        struct pod_consumer *c = i != 0 ? w->cons[i - 1] : NULL;
+        struct doca_pe *pe = i == 0 ? objs->consumer_pe :
+                            c != NULL && !c->stopping ? c->pe : NULL;
+        if (pe != NULL && doca_pe_progress(pe) != 0)
+            return 1;
+    }
+    return 0;
 }
 
 doca_error_t dmesh_dpa_mux_add(struct dmesh_conn *conn)
@@ -656,6 +766,8 @@ doca_error_t dmesh_dpa_mux_add(struct dmesh_conn *conn)
         goto out;
     }
     c = &p->cons[worker_of(objs)];
+    if (c->stopping && (result = consumer_destroy(c)) != DOCA_SUCCESS)
+        goto out;
     if (c->consumer == NULL && (result = consumer_create(p, objs)) != DOCA_SUCCESS) {
         (void)consumer_destroy(c);
         if (p->rings_used == 0)
@@ -933,6 +1045,9 @@ void dmesh_dpa_mux_watch(struct objects *objs)
 #else /* !DOCA_ARCH_DPU */
 
 int dmesh_dpa_mux_threads(void) { return 0; }
+int dmesh_dpa_mux_fd(const struct objects *objs) { (void)objs; return -1; }
+doca_error_t dmesh_dpa_mux_arm(struct objects *objs) { (void)objs; return DOCA_ERROR_NOT_SUPPORTED; }
+uint8_t dmesh_dpa_mux_progress(struct objects *objs) { (void)objs; return 0; }
 doca_error_t dmesh_dpa_mux_init(struct objects *objs) { (void)objs; return DOCA_SUCCESS; }
 doca_error_t dmesh_dpa_mux_add(struct dmesh_conn *conn) { (void)conn; return DOCA_ERROR_NOT_SUPPORTED; }
 doca_error_t dmesh_dpa_mux_del_step(struct dmesh_conn *conn) { (void)conn; return DOCA_SUCCESS; }

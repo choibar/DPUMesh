@@ -93,8 +93,8 @@ int dmesh_native_disconnect(struct dmesh_native_transport *, uint16_t port);
 enum { DMESH_REQ_PREPARE = 1, DMESH_REQ_SCALE = 2 };
 int dmesh_native_take_request(struct dmesh_native_transport *, uint16_t port, int *kind,
                               uint32_t *ip, uint16_t *dst_port, uint32_t *count, uint32_t *token);
-/* Answers on a client port's flow: it is a ready spare (its server's first
- * bytes are in), and how many clients took a SCALE. */
+/* Answers on a client port's flow: it is a ready spare (native READY received,
+ * reserved for reconnect), and how many clients took a SCALE. */
 int dmesh_native_spare_ready(struct dmesh_native_transport *, uint16_t port);
 int dmesh_native_scale_ack(struct dmesh_native_transport *, uint16_t port, uint32_t token, uint32_t applied);
 #endif

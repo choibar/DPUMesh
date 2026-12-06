@@ -213,7 +213,13 @@ pair's channel. The opt-in node-H2 mode above shares node lanes across Pod
 pairs and uses node-scoped IPsec; its Host/VIP/request adapter is described
 in `design/RDMA_NODE_POOL.md`.
 
-The script enables `DMESH_PEER_REGISTRATION=1` and `DMESH_SHARDED=1`. It keeps
+The script enables `DMESH_PEER_REGISTRATION=1`, `DMESH_SHARDED=1`, and
+`DMESH_FUNCTIONS=host-sf` by default. Host-SF Pods need DRA ResourceClaims,
+the node DRA driver, and `--functions` on the controller; see
+[`bench/sf-identity`](../sf-identity/README.md) for provisioning. An explicit
+`DMESH_FUNCTIONS=''` disables the SF endpoints for the legacy host-agent
+fixture (`pods.py` below). A comma-separated vhca list selects specific SFs.
+The script keeps
 worker-private tracing by default and uses `warn,linkerd=info,hickory=error` unless explicitly
 overridden. Host partial-tail batching is the native 500us default.
 Do not start a second crypto owner on a NIC already owned by one.

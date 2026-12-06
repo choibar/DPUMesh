@@ -9,8 +9,17 @@ export LD_LIBRARY_PATH="$root/lib:/usr/local/lib/dpumesh:${LD_LIBRARY_PATH:-}"
 : "${DPUMESH_PEER_RDMA_DEVICE:?verbs device}"
 : "${DPUMESH_PEER_GID_INDEX:?RoCE GID index}"
 export DMESH_PEER_REGISTRATION=1 DMESH_SHARDED=1
+# Serve dedicated host SFs by default. An explicit empty value keeps the
+# legacy host-agent/PF fixture available; a vhca list selects specific SFs.
+export DMESH_FUNCTIONS=${DMESH_FUNCTIONS-host-sf}
 export DMESH_NUM_WORKERS=${DMESH_NUM_WORKERS:-1}
 export DMESH_BUSY_POLL=${DMESH_BUSY_POLL:-0}
+# Instruction-rate placement needs per-flow accounting; diagnostic output is
+# independent. The OB harness also enables/restores ARM user PMU access.
+export DMESH_FLOW_PLACEMENT=${DMESH_FLOW_PLACEMENT:-least-instr}
+export DMESH_FLOW_STATS=${DMESH_FLOW_STATS:-1}
+# Flow-stat and migration timers use dispatcher defaults unless explicitly set.
+export DMESH_FLOWSTAT_LOG=${DMESH_FLOWSTAT_LOG:-0}
 export DPUMESH_CLUSTER_ID=${DPUMESH_CLUSTER_ID:-dpumesh-test}
 export DPUMESH_TOPOLOGY_FILE=${DPUMESH_TOPOLOGY_FILE:-/etc/dpumesh/feeds/topology.v1}
 export DPUMESH_CONTROLLER_KEY_DIR=${DPUMESH_CONTROLLER_KEY_DIR:-/etc/dpumesh/controller.pub.keys}

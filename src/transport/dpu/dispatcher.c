@@ -8,6 +8,7 @@
 #include <errno.h>
 #include <limits.h>
 #include <poll.h>
+#include <sched.h>
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdio.h>
@@ -22,6 +23,8 @@
 /* Only control messages cross these queues. In particular no DMA descriptor,
  * payload, data completion or credit update visits the dispatcher. */
 #define QUEUE_SIZE 128u
+#define MIGRATE_SOURCE_BUSY_MIN_PERMILLE_DEFAULT 800u
+#define MIGRATE_BUSY_DIFF_MIN_PERMILLE_DEFAULT 150u
 enum command { OPEN = 100, CLOSE, LOST, RETIRED, BACKEND_DEMAND, DRAIN, SHUTDOWN };
 struct message {
     struct dmesh_flow_key key;
@@ -47,6 +50,8 @@ struct dmesh_worker_mailbox {
     struct objects *objs;       /* the worker's objects: its slots' flow_stats */
     _Atomic int tid;            /* the worker thread, for its busy time */
     uint64_t busy_ticks;        /* its CPU ticks at the last flow-stat sample */
+    int busy_tid;
+    bool busy_sampled, instr_sampled;
     /* DMESH_WORKER_INSTR=1: a counter of the thread's retired instructions
      * (instr_tid's), and its value at the last sample. */
     int instr_fd, instr_tid;
@@ -80,6 +85,7 @@ struct assignment {
      * that replaces it; the spare remembers the flow it replaces. */
     bool awaiting_spare, replaces;
     uint64_t spare_deadline_ms;
+    uint32_t spare_worker;
     size_t replaced;
     struct dmesh_flow_key replaced_key;
 };
@@ -120,13 +126,12 @@ struct dmesh_dispatcher {
     struct assignment *flows; /* worker-local slot reservation table */
     struct pollfd *pollfds;
     struct dmesh_placement_policy policy;
-    /* DMESH_MIGRATE_PERIOD_MS: drain every client flow that has been ready on
-     * its worker this long and steer its reconnect to the next worker (a
-     * mechanism test; the policy deciding when/where comes later).
+    /* DMESH_MIGRATE_PERIOD_MS: minimum ready age before a client flow can
+     * drain and reconnect to a worker passing the CPU and load-benefit gates.
      * DMESH_MIGRATE_MAX caps the total (0 = unlimited). */
     uint64_t migrate_period_ms, steer_ms;
+    unsigned migrate_source_busy_min_permille, migrate_busy_diff_min_permille;
     unsigned long migrate_max, migrations;
-    bool migrate_spare;         /* DMESH_MIGRATE_SPARE=1: PREPARE first */
     struct steer steers[DMESH_MAX_CONNECTIONS];
     /* DMESH_SCALE_AFTER_MS: once a client flow has been ready this long, ask
      * its session's clients of that destination for DMESH_SCALE_COUNT
@@ -263,6 +268,26 @@ static uint64_t env_u64(const char *name, uint64_t fallback)
     char *end = NULL;
     unsigned long long v = env && *env ? strtoull(env, &end, 10) : 0;
     return env && *env && end && !*end ? (uint64_t)v : fallback;
+}
+static unsigned env_permille(const char *name, unsigned fallback)
+{
+    const char *env = getenv(name);
+    if (!env || !*env) return fallback;
+    char *end = NULL;
+    errno = 0;
+    unsigned long value = strtoul(env, &end, 10);
+    if (*env < '0' || *env > '9' || errno || end == env || *end || value > 1000) {
+        fprintf(stderr, "[dispatcher] %s must be an integer in 0..1000; using %u\n", name, fallback);
+        return fallback;
+    }
+    return (unsigned)value;
+}
+static void migration_cpu_configure(struct dmesh_dispatcher *d)
+{
+    d->migrate_source_busy_min_permille = env_permille("DMESH_MIGRATE_SOURCE_BUSY_MIN_PERMILLE",
+                                                    MIGRATE_SOURCE_BUSY_MIN_PERMILLE_DEFAULT);
+    d->migrate_busy_diff_min_permille = env_permille("DMESH_MIGRATE_BUSY_DIFF_MIN_PERMILLE",
+                                                  MIGRATE_BUSY_DIFF_MIN_PERMILLE_DEFAULT);
 }
 static void wake(int fd)
 {
@@ -646,20 +671,20 @@ static uint64_t monotonic_ns(void)
     return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
 }
 
-/* A thread's user + system CPU in clock ticks, or 0 when unreadable. */
+/* A thread's user + system CPU in clock ticks, or UINT64_MAX when unreadable. */
 static uint64_t thread_ticks(int tid)
 {
     char path[64], line[512];
     snprintf(path, sizeof(path), "/proc/self/task/%d/stat", tid);
     FILE *f = fopen(path, "r");
-    if (!f) return 0;
+    if (!f) return UINT64_MAX;
     char *ok = fgets(line, sizeof(line), f);
     fclose(f);
     char *p = ok ? strrchr(line, ')') : NULL;
     unsigned long utime = 0, stime = 0;
     /* After "pid (comm)": state, then fields 4..13, then utime and stime. */
     if (!p || sscanf(p + 1, " %*c %*d %*d %*d %*d %*d %*u %*u %*u %*u %*u %lu %lu",
-                     &utime, &stime) != 2) return 0;
+                     &utime, &stime) != 2) return UINT64_MAX;
     return (uint64_t)utime + stime;
 }
 
@@ -672,10 +697,12 @@ static void worker_instr_sample(struct dmesh_dispatcher *d, size_t w, int tid, u
 {
     struct dmesh_worker_mailbox *m = &d->workers[w];
     d->loads[w].worker_instr_ps = 0;
+    d->loads[w].worker_instr_valid = false;
     if (tid != m->instr_tid) {
         if (m->instr_fd >= 0) close(m->instr_fd);
         m->instr_fd = -1;
         m->instr_tid = tid;
+        m->instr_sampled = false;
         if (!tid) return;
         struct perf_event_attr attr = {.type = PERF_TYPE_RAW, .size = sizeof(attr),
                                        .config = 0x08 /* INST_RETIRED */, .exclude_hv = 1};
@@ -685,10 +712,16 @@ static void worker_instr_sample(struct dmesh_dispatcher *d, size_t w, int tid, u
         m->instr_prev = 0;
     }
     uint64_t v;
-    if (m->instr_fd < 0 || read(m->instr_fd, &v, sizeof(v)) != (ssize_t)sizeof(v)) return;
-    if (period && m->instr_prev && v >= m->instr_prev)
+    if (m->instr_fd < 0 || read(m->instr_fd, &v, sizeof(v)) != (ssize_t)sizeof(v)) {
+        m->instr_sampled = false;
+        return;
+    }
+    if (period && m->instr_sampled && v >= m->instr_prev) {
         d->loads[w].worker_instr_ps = (v - m->instr_prev) * 1000000000ull / period;
+        d->loads[w].worker_instr_valid = true;
+    }
     m->instr_prev = v;
+    m->instr_sampled = true;
 }
 
 /* Samples every ready client flow's statistics and each worker's busy time,
@@ -750,11 +783,16 @@ static void flowstat_due(struct dmesh_dispatcher *d)
     long hz = sysconf(_SC_CLK_TCK);
     for (size_t w = 0; w < d->count; ++w) {
         int tid = atomic_load(&d->workers[w].tid);
-        uint64_t ticks = tid ? thread_ticks(tid) : 0;
-        if (period && hz > 0 && ticks >= d->workers[w].busy_ticks && d->workers[w].busy_ticks)
+        uint64_t ticks = tid ? thread_ticks(tid) : UINT64_MAX;
+        d->loads[w].busy_valid = period && hz > 0 && ticks != UINT64_MAX &&
+            d->workers[w].busy_sampled && d->workers[w].busy_tid == tid && ticks >= d->workers[w].busy_ticks;
+        if (d->loads[w].busy_valid)
             d->loads[w].busy_permille = (unsigned)((ticks - d->workers[w].busy_ticks) *
                 1000000000000ull / (uint64_t)hz / period);
+        else d->loads[w].busy_permille = 0;
         d->workers[w].busy_ticks = ticks;
+        d->workers[w].busy_sampled = ticks != UINT64_MAX;
+        d->workers[w].busy_tid = tid;
         if (d->worker_instr) worker_instr_sample(d, w, tid, period);
         if (d->flowstat_log && period)
             fprintf(stderr, "[dispatcher] workerstat worker=%zu flows=%u rps=%u flow_cpu_permille=%u busy_permille=%u flow_instr_ps=%llu worker_instr_ps=%llu unix_ns=%llu\n",
@@ -763,26 +801,68 @@ static void flowstat_due(struct dmesh_dispatcher *d)
                     (unsigned long long)d->loads[w].worker_instr_ps,
                     (unsigned long long)realtime_ns());
     }
+    pending_instr(d);
+    if (d->peer_ops && d->peer_ops->load_publish && d->flowstat_ms <= UINT64_MAX/3000000ull)
+        d->peer_ops->load_publish(d->peer_node,d->loads,d->count,d->flowstat_ms*1000000ull);
+}
+
+static int select_worker(struct dmesh_dispatcher *d,const struct dmesh_flow_spec *f,size_t cursor)
+{
+    if (d->flowstat_ms && d->policy.select==dmesh_placement_least_instructions.select &&
+        d->peer_ops && d->peer_ops->load_select) {
+        int selected=d->peer_ops->load_select(d->peer_node,f,d->loads,d->count,cursor);
+        if (selected!=-2) return selected;
+    }
+    int selected = d->policy.select(f,d->loads,d->count,cursor,d->policy.context);
+    if (f->migration && selected >= 0) {
+        if (f->current_worker >= d->count || (size_t)selected >= d->count) return -1;
+        const struct dmesh_worker_load *current = &d->loads[f->current_worker];
+        const struct dmesh_worker_load *target = &d->loads[selected];
+        uint64_t current_load = current->flow_instr_ps + current->pending_instr_ps;
+        uint64_t target_load = target->flow_instr_ps + target->pending_instr_ps;
+        /* Assigned-flow/cursor tie breaks are useful for new OPENs, but are
+         * not a load reduction that justifies draining an existing flow. */
+        if (target_load >= current_load) return -1;
+    }
+    return selected;
+}
+static void filter_peer_workers(struct dmesh_dispatcher *d,const struct dmesh_flow_spec *f)
+{
+    if(d->peer_ops && d->peer_ops->filter_workers)
+        d->peer_ops->filter_workers(d->peer_node,f,d->loads,d->count);
 }
 
 /* Where migrating flow a goes: the placement policy's choice among the
  * workers other than its own, under the same svc-to-svc pair rule an OPEN
  * sees, with flows not yet measured and migrations not yet reconnected
- * counted (pending_instr). -1 when no other worker can take it. */
+ * counted (pending_instr). The current worker remains the load baseline even
+ * though it is not a destination. Require measured source thread CPU to reach
+ * migrate_source_busy_min_permille (default 800), and source minus target CPU
+ * to reach migrate_busy_diff_min_permille (default 150), then apply the existing
+ * load-benefit policy. Unknown CPU samples cannot authorize migration. */
 static int migration_target(struct dmesh_dispatcher *d, const struct assignment *a)
 {
     size_t from = a->location.worker;
+    if (from >= d->count || !d->loads[from].busy_valid ||
+        d->loads[from].busy_permille < d->migrate_source_busy_min_permille)
+        return -1;
+    unsigned source_busy = d->loads[from].busy_permille;
     for (size_t w = 0; w < d->count; ++w)
         d->loads[w].eligible = w != from && atomic_load(&d->workers[w].ready) &&
-                               !atomic_load(&d->workers[w].departed);
+                               !atomic_load(&d->workers[w].departed) &&
+                               d->loads[w].busy_valid &&
+                               d->loads[w].busy_permille <= source_busy &&
+                               source_busy - d->loads[w].busy_permille >= d->migrate_busy_diff_min_permille;
     pending_instr(d);
-    pair_restrict(d, a->pair);
     struct dmesh_flow_spec spec = {
         .session_id = a->key.session_id, .session_epoch = a->key.session_epoch,
         .flow_id = a->key.flow_id, .generation = a->key.generation, .mode = a->mode,
         .service_ip = a->dst_ip, .service_port = a->dst_port,
+        .migration = true, .current_worker = (uint32_t)from,
     };
-    int to = d->policy.select(&spec, d->loads, d->count, (from + 1) % d->count, d->policy.context);
+    filter_peer_workers(d,&spec);
+    pair_restrict(d, a->pair);
+    int to = select_worker(d,&spec,(from+1)%d->count);
     if (d->flowstat_log) {
         /* Each worker as eligible:measured+pending instructions per second. */
         char loads[1024];
@@ -799,9 +879,27 @@ static int migration_target(struct dmesh_dispatcher *d, const struct assignment 
     return to >= 0 && (size_t)to != from ? to : -1;
 }
 
-/* Drain each client flow ready for migrate_period_ms; steer its reconnect to
- * migration_target(). The old flow keeps its worker and slot until the host
- * closes it, so no live state ever changes owner. */
+/* Abort preparation without touching the source connection. Invalidate every
+ * outstanding replacement so a late READY cannot complete a subsequent try. */
+static void migration_abort(struct dmesh_dispatcher *d, size_t index, uint64_t now)
+{
+    struct assignment *old = &d->flows[index];
+    for (unsigned j = 0; j < DMESH_MAX_CONNECTIONS; ++j) {
+        struct steer *st = &d->steers[j];
+        if (st->session && st->replaced == index && same_key(&st->replaced_key, &old->key))
+            memset(st, 0, sizeof(*st));
+    }
+    for (size_t j = 0; j < d->count * DMESH_MAX_CONNECTIONS; ++j) {
+        struct assignment *a = &d->flows[j];
+        if (a->replaces && a->replaced == index && same_key(&a->replaced_key, &old->key))
+            a->replaces = false;
+    }
+    old->awaiting_spare = old->draining = old->drain_pending = false;
+    old->ready_ms = now; /* Pace retries, including unsupported Host bindings. */
+}
+
+/* Prepare a target flow before draining the source. The old flow keeps its
+ * worker and slot until the host closes it; no live state changes owner. */
 static void migrate_due(struct dmesh_dispatcher *d)
 {
     if (!d->migrate_period_ms || d->count < 2) return;
@@ -809,9 +907,7 @@ static void migrate_due(struct dmesh_dispatcher *d)
     for (size_t i = 0; i < d->count * DMESH_MAX_CONNECTIONS; ++i) {
         struct assignment *a = &d->flows[i];
         if (a->used && a->awaiting_spare && now >= a->spare_deadline_ms) {
-            /* No SPARE_READY in time: degrade to the GOAWAY-only path. */
-            a->awaiting_spare = false;
-            a->drain_pending = true;
+            migration_abort(d, i, now);
             fprintf(stderr, "[dispatcher] spare-timeout flow=%u/%u unix_ns=%llu\n",
                     a->key.flow_id, a->key.generation, (unsigned long long)realtime_ns());
         }
@@ -825,6 +921,15 @@ static void migrate_due(struct dmesh_dispatcher *d)
             now - a->ready_ms < d->migrate_period_ms)
             continue;
         size_t from = a->location.worker;
+        /* PREPARE/OPEN are matched by session and destination. Serialize that
+         * key so another preparation cannot consume this flow's steer. */
+        bool preparing = false;
+        for (size_t j = 0; j < d->count * DMESH_MAX_CONNECTIONS; ++j) {
+            const struct assignment *other = &d->flows[j];
+            preparing |= other->used && other->awaiting_spare && other->session == a->session &&
+                other->dst_ip == a->dst_ip && other->dst_port == a->dst_port;
+        }
+        if (preparing) continue;
         struct steer *st = NULL;
         for (unsigned j = 0; j < DMESH_MAX_CONNECTIONS && !st; ++j)
             if (!d->steers[j].session || now >= d->steers[j].expires_ms) st = &d->steers[j];
@@ -835,20 +940,16 @@ static void migrate_due(struct dmesh_dispatcher *d)
         uint64_t cost = a->stat_valid ? (uint64_t)a->rps * a->instr_per_req : d->flow_instr_mean;
         *st = (struct steer){.session = a->session, .session_epoch = a->session->epoch,
             .expires_ms = now + d->steer_ms, .dst_ip = a->dst_ip, .dst_port = a->dst_port,
-            .worker = (uint32_t)to, .replaces = d->migrate_spare, .replaced = i,
+            .worker = (uint32_t)to, .replaces = true, .replaced = i,
             .replaced_key = a->key, .instr_ps = cost};
         a->draining = true;
-        if (d->migrate_spare) {
-            if (dmesh_session_send(a->control, a->session, DMESH_SESSION_PREPARE, a->key.flow_id,
-                                   a->key.generation, NULL, 0, 0) == DOCA_SUCCESS) {
-                a->awaiting_spare = true;
-                a->spare_deadline_ms = now + d->steer_ms;
-            } else {
-                st->replaces = false;
-                a->drain_pending = true;
-            }
-        } else {
-            a->drain_pending = true;
+        a->spare_worker = (uint32_t)to;
+        a->awaiting_spare = true;
+        a->spare_deadline_ms = now + d->steer_ms;
+        if (dmesh_session_send(a->control, a->session, DMESH_SESSION_PREPARE, a->key.flow_id,
+                               a->key.generation, NULL, 0, 0) != DOCA_SUCCESS) {
+            migration_abort(d, i, now);
+            continue;
         }
         ++d->migrations;
         fprintf(stderr, "[dispatcher] migrate session=%lu/%lu flow=%u/%u from=%zu slot=%u to=%zu n=%lu unix_ns=%llu\n",
@@ -921,10 +1022,28 @@ void dmesh_dispatcher_request(struct objects *o, struct dmesh_session *s,
         return;
     }
     if (h->type == DMESH_SESSION_SPARE_READY) {
-        if (!a || a->key.generation != h->generation || !a->replaces) return;
-        a->replaces = false;
+        if (!a || a->key.generation != h->generation || !a->replaces || !a->ready ||
+            a->close_pending || a->lost_pending || a->draining || s->closing) return;
         struct assignment *old = &d->flows[a->replaced];
-        if (old->used && same_key(&old->key, &a->replaced_key) && old->awaiting_spare) {
+        uint64_t now = membership_now_ms();
+        if (old->used && same_key(&old->key, &a->replaced_key) && old->awaiting_spare &&
+            !old->close_pending && !old->lost_pending) {
+            if (now >= old->spare_deadline_ms || a->location.worker != old->spare_worker) {
+                migration_abort(d, a->replaced, now);
+                return;
+            }
+            struct dmesh_flow_spec spec = {.session_id = old->key.session_id,
+                .session_epoch = old->key.session_epoch, .mode = old->mode,
+                .service_ip = old->dst_ip, .service_port = old->dst_port};
+            for (size_t w = 0; w < d->count; ++w) d->loads[w].eligible = true;
+            filter_peer_workers(d, &spec);
+            if (!d->loads[a->location.worker].eligible ||
+                !atomic_load(&d->workers[a->location.worker].ready) ||
+                atomic_load(&d->workers[a->location.worker].departed)) {
+                migration_abort(d, a->replaced, now);
+                return;
+            }
+            a->replaces = false;
             old->awaiting_spare = false;
             old->drain_pending = true;
             fprintf(stderr, "[dispatcher] spare-ready flow=%u/%u owner=%u replaces=%u/%u unix_ns=%llu\n",
@@ -1002,12 +1121,16 @@ void dmesh_dispatcher_request(struct objects *o, struct dmesh_session *s,
     uint64_t pair = backend ? 0 : pair_key(&metadata.flow);
     for (size_t i = 0; i < d->count; ++i)
         d->loads[i].eligible = atomic_load(&d->workers[i].ready) && !atomic_load(&d->workers[i].departed);
-    if (!backend) pending_instr(d);
+    if (!backend) {
+        pending_instr(d);
+        filter_peer_workers(d,&spec);
+    }
     unsigned pair_fewest = backend ? 0 : pair_restrict(d, pair);
     int owner = backend ? (int)requested_worker :
-        d->policy.select(&spec, d->loads, d->count, d->cursor, d->policy.context);
+        select_worker(d,&spec,d->cursor);
     for (size_t i = 0; i < d->count; ++i)   /* the steer below sees every worker */
         d->loads[i].eligible = atomic_load(&d->workers[i].ready) && !atomic_load(&d->workers[i].departed);
+    if (!backend) filter_peer_workers(d,&spec); /* A saved steer may predate lane failure. */
     struct steer steer = {0};
     int steered = !backend && take_steer(d, s, metadata.flow.dst_ip, metadata.flow.dst_port, &steer) ?
         (int)steer.worker : -1;
@@ -1016,6 +1139,12 @@ void dmesh_dispatcher_request(struct objects *o, struct dmesh_session *s,
         owner = steered;
     else
         steered = -1;
+    if (!backend && steered < 0 && steer.replaces &&
+        steer.replaced < d->count * DMESH_MAX_CONNECTIONS) {
+        struct assignment *old = &d->flows[steer.replaced];
+        if (old->used && same_key(&old->key, &steer.replaced_key) && old->awaiting_spare)
+            migration_abort(d, steer.replaced, membership_now_ms());
+    }
     if (owner < 0 || (size_t)owner >= d->count || !d->loads[owner].eligible ||
         d->loads[owner].assigned >= DMESH_MAX_CONNECTIONS) {
         reply_error(o, s, h, ENOSPC); return;
@@ -1388,6 +1517,10 @@ static void *dispatch_main(void *arg)
 {
     struct dmesh_dispatcher *d = arg;
     pthread_setname_np(pthread_self(), "dmesh-control");
+    const char *pool_mode=getenv("DPUMESH_PEER_POOL");
+    if(pool_mode && !strcmp(pool_mode,"node-h2"))
+        fprintf(stderr,"[dispatcher] peer-control cpu=%d load_period_ms=%llu\n",
+            sched_getcpu(),(unsigned long long)d->flowstat_ms);
     struct pollfd *fds = d->pollfds;
     while (atomic_load(&d->remaining)) {
         clear(d->fd);
@@ -1457,6 +1590,20 @@ static void *dispatch_main(void *arg)
     return NULL;
 }
 
+static int control_thread_attr(pthread_attr_t *attr)
+{
+    const char *mode=getenv("DPUMESH_PEER_POOL");
+    if(!mode || strcmp(mode,"node-h2")) return 0;
+    const char *value=getenv("DMESH_CONTROL_CPU");
+    unsigned long core=0;char *end;
+    if(value) {
+        errno=0;core=strtoul(value,&end,10);
+        if(errno || end==value || *end || core>=CPU_SETSIZE) return EINVAL;
+    }
+    cpu_set_t set;CPU_ZERO(&set);CPU_SET(core,&set);
+    return pthread_attr_setaffinity_np(attr,sizeof(set),&set);
+}
+
 doca_error_t dmesh_dispatcher_start(struct objects **controls, struct objects **workers,
                                   size_t count, struct dmesh_dispatcher **out)
 {
@@ -1501,11 +1648,12 @@ doca_error_t dmesh_dispatcher_start_functions(struct objects **controls, struct 
     d->migrate_period_ms = env_u64("DMESH_MIGRATE_PERIOD_MS", 0);
     d->migrate_max = (unsigned long)env_u64("DMESH_MIGRATE_MAX", 0);
     d->steer_ms = env_u64("DMESH_MIGRATE_STEER_MS", 5000);
-    d->migrate_spare = env_u64("DMESH_MIGRATE_SPARE", 0) != 0;
+    migration_cpu_configure(d);
     if (d->migrate_period_ms)
-        fprintf(stderr, "[dispatcher] migration period=%llums max=%lu steer=%llums spare=%d\n",
+        fprintf(stderr, "[dispatcher] migration period=%llums max=%lu steer=%llums spare=%d source_busy_min_permille=%u busy_diff_min_permille=%u\n",
                 (unsigned long long)d->migrate_period_ms, d->migrate_max,
-                (unsigned long long)d->steer_ms, d->migrate_spare);
+                (unsigned long long)d->steer_ms, 1,
+                d->migrate_source_busy_min_permille, d->migrate_busy_diff_min_permille);
     d->flowstat_ms = env_u64("DMESH_FLOWSTAT_MS", 1000);
     d->flowstat_log = env_u64("DMESH_FLOWSTAT_LOG", 0) != 0;
     d->worker_instr = env_u64("DMESH_WORKER_INSTR", 0) != 0;
@@ -1565,7 +1713,15 @@ doca_error_t dmesh_dispatcher_start_functions(struct objects **controls, struct 
         if (d->peer_node) return DOCA_ERROR_INITIALIZATION;
         goto fail_initialized;
     }
-    if (pthread_create(&d->thread, NULL, dispatch_main, d) != 0) {
+    pthread_attr_t attr;
+    int thread_error=pthread_attr_init(&attr);
+    if(!thread_error) {
+        thread_error=control_thread_attr(&attr);
+        if(!thread_error) thread_error=pthread_create(&d->thread,&attr,dispatch_main,d);
+        pthread_attr_destroy(&attr);
+    }
+    if (thread_error) {
+        fprintf(stderr,"[dispatcher] control thread/CPU setup failed: %s\n",strerror(thread_error));
         for (size_t i = 0; i < count; ++i) { controls[i]->dispatcher = NULL; workers[i]->mailbox = NULL; }
         for (size_t i = 0; i < function_count; ++i) functions[i]->dispatcher = NULL;
         if (d->peer_node) return DOCA_ERROR_INITIALIZATION;

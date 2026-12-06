@@ -53,10 +53,18 @@ all client threads; 100% corresponds to one fully occupied CPU. Its sampling
 interval is reported separately as `client_cpu_sample_seconds`.
 
 Every RPC has a deadline (`-rpc-timeout`, default 5 seconds). Any RPC failure,
-payload mismatch, reconnect, or native close failure invalidates the run and
+payload mismatch, reconnect (by default), or native close failure invalidates the run and
 causes a nonzero exit. The client closes every connection and the shared native
 channel before emitting the final result. SIGTERM/SIGINT gracefully stops the
 server, observes native connection close errors, and releases its channel.
+
+For a flow-migration functional check, pass `-allow-reconnects`. Migration uses
+GOAWAY and a new native stream on the selected worker, so the usual one-dial
+assertion is inappropriate for this mode. The default remains strict. RPC
+errors, payload mismatches and teardown failures still fail the run; JSON
+records `allow_reconnects`, `native_dials` and `reconnects`. Confirm migration
+events and DPU health separately; this option does not prove that every
+reconnect was caused by migration.
 
 Measured single-ARM-core results for both reverse modes and 1–4 connections:
 [2026-09-25 benchmark report](../../../../../bench-results/2026-09-25_grpc-go-64b-1core.md).

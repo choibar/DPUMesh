@@ -1078,11 +1078,21 @@ cleanup_dma_tasks(struct dmesh_conn *conn)
         if (result != DOCA_SUCCESS)
             return result;
         if (state != DOCA_CTX_STATE_IDLE && state != DOCA_CTX_STATE_STOPPING) {
+            /* The PE may be armed by the event-driven worker. Consume CQ
+             * notifications while the DMA context still owns its CQ: the
+             * STOPPING -> IDLE transition can release that CQ, before
+             * doca_dma_destroy(). Re-arming after IDLE is too late. */
+            if (conn->objs != NULL)
+                dmesh_pe_take_events(conn->objs->consumer_pe, 0);
             result = doca_ctx_stop(ctx);
             if (result != DOCA_SUCCESS && result != DOCA_ERROR_IN_PROGRESS)
                 return result;
+            if (conn->objs != NULL)
+                dmesh_pe_take_events(conn->objs->consumer_pe, 1);
         }
         for (unsigned poll = 0;; ++poll) {
+            if (conn->objs != NULL)
+                dmesh_pe_take_events(conn->objs->consumer_pe, 0);
             result = dma_reap_idle_tasks(conn, &in_flight);
             if (result != DOCA_SUCCESS)
                 return result;
@@ -1100,8 +1110,6 @@ cleanup_dma_tasks(struct dmesh_conn *conn)
                 return DOCA_ERROR_BAD_STATE;
             (void)doca_pe_progress(conn->objs->consumer_pe);
         }
-        if (conn->objs != NULL)
-            dmesh_pe_read_events(conn->objs->consumer_pe);
         result = doca_dma_destroy(conn->dma_ctx);
         if (result != DOCA_SUCCESS)
             return result;

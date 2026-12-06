@@ -52,6 +52,7 @@ void Settle(int fd) {
 
 class LoopbackDmeshApiOps final : public DmeshApiOps {
  public:
+  int SpareReady(dmesh_qp_t*) override { errno = ENOTSUP; return -1; }
   LoopbackDmeshApiOps()
       : post_max_(EnvInt("DPUMESH_LOOPBACK_POST_MAX", 8064)),
         window_(static_cast<size_t>(EnvInt("DPUMESH_LOOPBACK_WINDOW", 64))),
