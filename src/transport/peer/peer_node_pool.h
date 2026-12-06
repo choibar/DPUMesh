@@ -5,7 +5,7 @@
 #include "peer_pair_transport.h"
 #include "peer_load_balance.h"
 
-/* One raw QP/H2 per (worker, required node). Control functions run
+/* One or two raw QP/H2 lanes per (worker, required node). Control functions run
  * on the dispatcher; worker functions run on Wi only. Only bounded copied
  * commands/completions cross those owners. No Pod registration creates a QP. */
 struct peer_node_pool;
@@ -18,6 +18,8 @@ struct peer_node_pool_config {
     const uint8_t *seed;
     uint8_t boot[16];
     unsigned workers;
+    bool p2c;
+    unsigned p2c_alpha_bps;
     uint16_t mtu;
     const struct peer_carrier_ops *control;
     void *control_ctx;
@@ -32,6 +34,7 @@ struct peer_node_lane_info {
     uint16_t worker, workers;
     uint8_t client;
     char peer[DMESH_K8S_NAME_MAX], node[DMESH_K8S_NAME_MAX], cluster[PEER_SEC_CLUSTER_MAX];
+    uint16_t remote_worker;
 };
 /* Ownership of control/driver transfers on success only. */
 int peer_node_pool_new(const struct peer_node_pool_config *, struct peer_node_pool **);
@@ -48,6 +51,7 @@ int peer_node_pool_worker_stop(struct peer_node_pool_worker *);
 int peer_node_pool_worker_fd(struct peer_node_pool_worker *);
 int peer_node_pool_lane_next(struct peer_node_pool_worker *, unsigned *cursor,
                              struct peer_node_lane_info *);
+int peer_node_pool_prefer_sub(struct peer_node_pool_worker *, unsigned slot, uint64_t instance);
 int peer_node_pool_lane_attach(struct peer_node_pool_worker *, unsigned slot, uint64_t instance);
 int peer_node_pool_lane_ready(struct peer_node_pool_worker *, unsigned slot, uint64_t instance);
 int peer_node_pool_lane_detach(struct peer_node_pool_worker *, unsigned slot, uint64_t instance);
@@ -81,8 +85,7 @@ int peer_node_pool_rpc_source(struct peer_node_pool_worker *, unsigned, uint64_t
     const struct peer_flow_origin *, uint32_t original_ip, uint16_t original_port,
     uint32_t endpoint_ip, uint16_t endpoint_port, struct peer_node_rpc *);
 int peer_node_pool_rpc_destination(struct peer_node_pool_worker *, unsigned, uint64_t,
-    const char *source_uid, const char *destination_uid, uint16_t port,
-    const char *service_uid, uint32_t vip, uint16_t vip_port, struct peer_node_rpc *);
+    const char *source_uid, const char *destination_uid, uint16_t port, struct peer_node_rpc *);
 int peer_node_pool_rpc_active(const struct peer_node_rpc *);
 /* Zero means revoked/no authority. Check on every cached validation hit;
  * registration revocation does not require a topology generation change. */

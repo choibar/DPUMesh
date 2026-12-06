@@ -183,7 +183,7 @@ static inline void peer_write_tx_ring_fenced(struct peer_write_tx_ring *r)
      * Preserve the last CQ-certified end for teardown diagnostics. */
 }
 
-#define WIM_CARRIER_CONNECTIONS PEER_RDMA_LANES
+#define WIM_CARRIER_CONNECTIONS WIM_LANES
 /* One ARM bootstrap buffer; the DPA owns the notification receive queue. */
 #define WIM_CARRIER_RQ 1u
 _Static_assert(WIM_CARRIER_CONNECTIONS <= DMESH_LIVE_SLOTS_MAX, "live connection list capacity");

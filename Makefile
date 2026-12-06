@@ -216,8 +216,8 @@ $(TESTDIR)/peer_connection_test: tests/peer_connection_test.c $(TRANSPORT)/peer/
 $(TESTDIR)/peer_dmesh4_test: tests/peer_dmesh4_test.c $(TRANSPORT)/peer/peer_channel.c $(TRANSPORT)/peer/peer_pair_protocol.c $(TRANSPORT)/peer/peer_control_protocol.c $(TRANSPORT_HDRS) | $(TESTDIR)
 	$(CC) $(HOST_CFLAGS) -ffunction-sections -fdata-sections $< $(TRANSPORT)/peer/peer_pair_protocol.c $(TRANSPORT)/peer/peer_control_protocol.c -Wl,--gc-sections -lcrypto -o $@
 
-$(TESTDIR)/peer_node_pool_test: tests/peer_node_pool_test.c $(PEER_AUTH_SRCS) $(addprefix $(TRANSPORT)/peer/,peer_tls.c peer_control_protocol.c peer_control_session.c peer_association.c peer_load_balance.c) $(TRANSPORT_HDRS) $(TRANSPORT)/peer/peer_node_pool.c $(TRANSPORT)/peer/peer_carrier_tcp.c | $(TESTDIR)
-	$(CC) $(HOST_CFLAGS) -Werror $< $(PEER_AUTH_SRCS) $(addprefix $(TRANSPORT)/peer/,peer_tls.c peer_control_protocol.c peer_control_session.c peer_association.c peer_load_balance.c) -pthread -lssl -lcrypto -o $@
+$(TESTDIR)/peer_node_pool_test: tests/peer_node_pool_test.c $(PEER_AUTH_SRCS) $(addprefix $(TRANSPORT)/peer/,peer_tls.c peer_control_protocol.c peer_control_session.c peer_association.c peer_load_balance.c peer_p2c.c) $(TRANSPORT_HDRS) $(TRANSPORT)/peer/peer_node_pool.c $(TRANSPORT)/peer/peer_carrier_tcp.c | $(TESTDIR)
+	$(CC) $(HOST_CFLAGS) -Werror $< $(PEER_AUTH_SRCS) $(addprefix $(TRANSPORT)/peer/,peer_tls.c peer_control_protocol.c peer_control_session.c peer_association.c peer_load_balance.c peer_p2c.c) -pthread -lssl -lcrypto -o $@
 
 $(TESTDIR)/peer_authority_test: tests/peer_authority_test.c $(PEER_AUTH_SRCS) $(wildcard $(TRANSPORT)/peer/*.h) | $(TESTDIR)
 	$(CC) $(HOST_CFLAGS) $(filter %.c,$^) -pthread -lssl -lcrypto -o $@
@@ -228,8 +228,8 @@ $(TESTDIR)/peer_function_test: tests/peer_function_test.c $(PEER_AUTH_SRCS) $(wi
 $(TESTDIR)/peer_channel_retire_test: tests/peer_channel_retire_test.c $(TRANSPORT)/peer/peer_channel.c $(TRANSPORT_HDRS) | $(TESTDIR)
 	$(CC) $(HOST_CFLAGS) -ffunction-sections -fdata-sections $(filter %.c,$^) -Wl,--gc-sections -o $@
 
-$(TESTDIR)/peer_node_pool_multi_test: tests/peer_node_pool_multi_test.c $(PEER_AUTH_SRCS) $(addprefix $(TRANSPORT)/peer/,peer_tls.c peer_control_protocol.c peer_control_session.c peer_association.c peer_load_balance.c) $(TRANSPORT_HDRS) $(TRANSPORT)/peer/peer_node_pool.c $(TRANSPORT)/peer/peer_carrier_tcp.c | $(TESTDIR)
-	$(CC) $(HOST_CFLAGS) -Werror $< $(PEER_AUTH_SRCS) $(addprefix $(TRANSPORT)/peer/,peer_tls.c peer_control_protocol.c peer_control_session.c peer_association.c peer_load_balance.c) -pthread -lssl -lcrypto -o $@
+$(TESTDIR)/peer_node_pool_multi_test: tests/peer_node_pool_multi_test.c $(PEER_AUTH_SRCS) $(addprefix $(TRANSPORT)/peer/,peer_tls.c peer_control_protocol.c peer_control_session.c peer_association.c peer_load_balance.c peer_p2c.c) $(TRANSPORT_HDRS) $(TRANSPORT)/peer/peer_node_pool.c $(TRANSPORT)/peer/peer_carrier_tcp.c | $(TESTDIR)
+	$(CC) $(HOST_CFLAGS) -Werror $< $(PEER_AUTH_SRCS) $(addprefix $(TRANSPORT)/peer/,peer_tls.c peer_control_protocol.c peer_control_session.c peer_association.c peer_load_balance.c peer_p2c.c) -pthread -lssl -lcrypto -o $@
 
 # Local mock-only regression suite: signed topology/mTLS over loopback, fake
 # NIC/crypto/worker measurements. Never contacts experiment nodes.

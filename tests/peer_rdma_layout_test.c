@@ -39,7 +39,7 @@ static uint64_t now_ns(void *ctx) { (void)ctx; return 123; }
 
 static void layout(void)
 {
-    assert(WIM_LANES == PEER_RDMA_CLUSTER_NODES - 1);
+    assert(WIM_LANES == (PEER_RDMA_CLUSTER_NODES - 1) * PEER_NODE_QPS_PER_PEER);
     assert(PEER_DPA_WORK_LANES == WIM_LANES);
     assert(sizeof(((struct wim_device *)0)->lane) == WIM_LANES * sizeof(struct wim_lane));
     assert(sizeof(((struct wim_shared *)0)->status) == WIM_LANES * sizeof(struct wim_status));

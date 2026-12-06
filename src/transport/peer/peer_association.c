@@ -1,4 +1,5 @@
 #include "peer_association.h"
+#include "peer_p2c.h"
 #include "peer_tls.h"
 #include <stdlib.h>
 #include <string.h>
@@ -197,7 +198,8 @@ int peer_association_open(struct peer_associations *m,
         return -1;
 
     uint8_t material[20], lane_bytes[PEER_SEC_LANE_LEN];
-    if (b->node_h2_version && count != b->workers)
+    if (b->node_h2_version && count != b->workers &&
+        (b->workers < 2 || count != 2u * b->workers))
         return -1;
     if (association_derive(tls, b, local, local, material))
         return -1;
@@ -208,13 +210,15 @@ int peer_association_open(struct peer_associations *m,
     for (unsigned i = 0; i < count; i++) {
         if (peer_sec_lane_encode(&lanes[i], lane_bytes))
             return -1;
-        if (b->node_h2_version && (lanes[i].worker[0] != i || lanes[i].worker[1] != i))
+        if (b->node_h2_version && (lanes[i].worker[0] != peer_lane_owner(i, b->workers, b->request_source == 0) ||
+            lanes[i].worker[1] != peer_lane_owner(i, b->workers, b->request_source == 1)))
             return -1;
         if (i && lanes[i - 1].id >= lanes[i].id)
             return -1;
 
         for (unsigned j = 0; j < i; j++)
-            if (lanes[i].worker[local] == lanes[j].worker[local] ||
+            if ((!b->node_h2_version && lanes[i].worker[local] == lanes[j].worker[local]) ||
+                (b->node_h2_version && lanes[i].qpn[1-local] == lanes[j].qpn[1-local]) ||
                 lanes[i].qpn[local] == lanes[j].qpn[local])
                 return -1;
     }

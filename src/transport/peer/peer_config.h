@@ -18,8 +18,8 @@
 #define DMESH_DAEMON_INCARNATION_SIZE 16u
 
 /* Cluster size includes this node. Each worker owns one RDMA engine with
- * one QP slot per remote node. The current authenticated transport admits
- * one pair per peer; these budgets do not implement Pod-pair multiplexing.
+ * up to two node-H2 QP slots per remote node. Pod-pair admission reserves
+ * one slot per peer.
  * Host H2D DMA thread/flow capacities are independent. */
 #ifndef PEER_RDMA_CLUSTER_NODES
 #define PEER_RDMA_CLUSTER_NODES 4u
@@ -27,9 +27,11 @@
 #ifndef PEER_RDMA_MAX_WORKERS
 #define PEER_RDMA_MAX_WORKERS 16u
 #endif
-#define PEER_RDMA_QPS_PER_PEER 1u
+#define PEER_RDMA_QPS_PER_PEER 1u /* Pod-pair admission */
+#define PEER_NODE_QPS_PER_PEER 2u
 #define PEER_RDMA_PEERS (PEER_RDMA_CLUSTER_NODES - 1u)
 #define PEER_RDMA_LANES (PEER_RDMA_PEERS * PEER_RDMA_QPS_PER_PEER)
+#define PEER_NODE_LANES_MAX (PEER_RDMA_PEERS * PEER_NODE_QPS_PER_PEER)
 _Static_assert(PEER_RDMA_CLUSTER_NODES >= 2 && PEER_RDMA_CLUSTER_NODES <= 129,
                "D2D cluster budget must contain 2..129 nodes");
 _Static_assert(PEER_RDMA_MAX_WORKERS > 0 && PEER_RDMA_MAX_WORKERS <= 16,
@@ -40,7 +42,7 @@ _Static_assert(PEER_RDMA_MAX_WORKERS > 0 && PEER_RDMA_MAX_WORKERS <= 16,
 #define PEER_RDMA_QUEUE_DEPTH(n) \
     ((n) <= 2u ? 2u : (n) >= 65536u ? 65536u : \
      (1u << (32u - __builtin_clz((unsigned)(n) - 1u))))
-#define PEER_RDMA_QPN_BUCKETS PEER_RDMA_QUEUE_DEPTH(2u * PEER_RDMA_LANES)
+#define PEER_RDMA_QPN_BUCKETS PEER_RDMA_QUEUE_DEPTH(2u * PEER_NODE_LANES_MAX)
 
 /* One descriptor FIFO per ARM/DPA context, shared by its QPs. Match the
  * native Host forward ring (common/ring.h); independent of NIC queue depths. */
@@ -95,7 +97,7 @@ _Static_assert(PEER_RDMA_MAX_WORKERS > 0 && PEER_RDMA_MAX_WORKERS <= 16,
 #define DMESH_PEER_SLOT_SET_CAP DMESH_PEER_TX_SLOTS
 #define DMESH_LIVE_SLOTS_MAX 256u
 
-#define PEER_ASSOC_LANES_MAX 16u
+#define PEER_ASSOC_LANES_MAX (16u * PEER_NODE_QPS_PER_PEER)
 #define PEER_MANAGER_SESSIONS_MAX 64u
 #define PEER_MANAGER_NOTICE_CAP 64u
 #define PEER_CONTROL_SESSION_QUEUE_CAP 8u
@@ -137,7 +139,7 @@ _Static_assert(PEER_RDMA_MAX_WORKERS > 0 && PEER_RDMA_MAX_WORKERS <= 16,
 #define DPA_RDMA_CONTEXTS 16u
 #define PEER_DPA_NOTIFY_CREDITS 128u
 #define PEER_DPA_WORK_CAP PEER_RDMA_DESC_RING_CAP
-#define PEER_DPA_WORK_LANES PEER_RDMA_LANES
+#define PEER_DPA_WORK_LANES PEER_NODE_LANES_MAX
 
 /* Context request budget and per-QP visit bound.
  * A pass can touch at most REQUEST_BATCH QPs; no deferred NIC commit survives
@@ -147,7 +149,7 @@ _Static_assert(PEER_RDMA_MAX_WORKERS > 0 && PEER_RDMA_MAX_WORKERS <= 16,
 
 /* WRITE queue capacities, separate from frame lifetime. Each fence records
  * a signalled batch. Preserve the per-QP CQ budgets and round for lanes. */
-#define WIM_LANES PEER_RDMA_LANES
+#define WIM_LANES PEER_NODE_LANES_MAX
 #define WIM_QPN_BUCKETS PEER_RDMA_QPN_BUCKETS
 #define WIM_RING PEER_RDMA_DESC_RING_CAP
 #define WIM_SQ 4096u

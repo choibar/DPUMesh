@@ -134,13 +134,17 @@ enum peer_write_state {
     PEER_WRITE_DEAD
 };
 
-/* 2 kind bits + 23 epoch bits + 7 connection bits + 32 counter/slot bits. */
-#define PEER_WRITE_EPOCH_MAX 0x7fffffu
-#define PEER_WRITE_INDEX_MASK 0x7fu
+/* Local completion ID: kind (2), epoch, connection index, counter (32).
+ * A 129-node build can own 256 QPs per worker in node-H2 mode. */
+#define PEER_WRITE_INDEX_BITS (WIM_LANES <= 128u ? 7u : 8u)
+#define PEER_WRITE_INDEX_MASK ((1u << PEER_WRITE_INDEX_BITS) - 1u)
+#define PEER_WRITE_EPOCH_SHIFT (32u + PEER_WRITE_INDEX_BITS)
+#define PEER_WRITE_EPOCH_MAX ((1u << (30u - PEER_WRITE_INDEX_BITS)) - 1u)
+_Static_assert(WIM_LANES <= PEER_WRITE_INDEX_MASK + 1u, "completion ID lane capacity");
 static inline uint64_t peer_write_wr_id(unsigned kind, uint32_t epoch,
                                         uint32_t index, uint32_t low)
 {
-    return (uint64_t)kind << 62 | (uint64_t)epoch << 39 | (uint64_t)index << 32 | low;
+    return (uint64_t)kind << 62 | (uint64_t)epoch << PEER_WRITE_EPOCH_SHIFT | (uint64_t)index << 32 | low;
 }
 static inline unsigned peer_write_wr_index(uint64_t id)
 {
@@ -148,7 +152,7 @@ static inline unsigned peer_write_wr_index(uint64_t id)
 }
 static inline uint32_t peer_write_wr_epoch(uint64_t id)
 {
-    return (uint32_t)(id >> 39) & PEER_WRITE_EPOCH_MAX;
+    return (uint32_t)(id >> PEER_WRITE_EPOCH_SHIFT) & PEER_WRITE_EPOCH_MAX;
 }
 static inline unsigned peer_write_wr_kind(uint64_t id)
 {
@@ -181,7 +185,7 @@ enum peer_write_format {
     PEER_WRITE_PAIR_FRAMES = 0,
     PEER_WRITE_NODE_H2 = 1,
 };
-#define PEER_NODE_H2_VERSION 2u
+#define PEER_NODE_H2_VERSION 3u
 static inline int peer_write_capacity_in_range(uint32_t capacity)
 {
     return capacity >= PEER_DATA_FRAME_BYTES && capacity <= PEER_WRITE_RING_MAX &&

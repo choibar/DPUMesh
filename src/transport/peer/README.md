@@ -12,7 +12,32 @@ Host backend 연결을 활성화한다. C단계의 `node_pool_http.rs`와 app `n
 source Host origin·VIP discovery를 공유 H2에 연결하고 RPC마다 실제 Linkerd policy를 적용한다.
 이 경로에서는 B fixture를 끈다. [진행 상태와 검증](../../../design/RDMA_NODE_POOL.md)을 참고한다.
 
-## Inter-node worker load balancing
+## Node-H2 worker 매핑 설정
+
+양쪽 DPU proxy에서 `DPUMESH_PEER_POOL=node-h2`와 동일한 `DPUMESH_PEER_MAPPING`을 설정한다.
+`fixed`(기본값)는 worker *i*를 상대 *i*에 연결한다.
+`p2c`는 송신 worker *i*에서 상대 *i*와 *(i+1) % N*에 각각 QP/H2 한 개를 미리 연결한다.
+N은 양 노드에서 동일한 worker 수(2..16)다. N=15면 node pair에 QP/H2 연결 30개를 사용한다.
+매핑을 바꿀 때는 두 proxy를 재시작한다. 최초 업데이트에는 변경된 lane 용량으로
+ARM runtime, peer DPA 코드, crypto owner, Linkerd를 함께 빌드한다.
+
+- Linkerd가 정한 endpoint에 새 RPC를 보낼 때마다 두 lane 중 하나를 추첨한다.
+  Primary와 sub의 부하가 각각 A, B이고 합이 양수이면 sub 선택 확률은
+  `(1 - α) / 2 + α × A / (A + B)`다. 송신 proxy가 시작할 때
+  `DPUMESH_PEER_P2C_ALPHA`(0~1, 기본값 0.35)를 읽는다. 부하가 7:3이면
+  기본값에서 sub 선택 확률은 57%다. α=0이면 50%, α=1이면 70%다.
+  진행 중인 RPC는 원래 lane에서 완료한다.
+  두 worker 모두 PMU 값이 있으면 `remote_worker_instr_ps + remote_pending_instr_ps`를,
+  그렇지 않고 양쪽 CPU 표본이 있으면 `remote_busy_permille`을 부하로 사용한다.
+  P2C에서 `DMESH_WORKER_INSTR`의 기본값은 1이다. 표본 집계에는 기존 `DMESH_FLOWSTAT_MS`를 쓴다.
+  유효한 부하가 같으면 둘 다 0인 경우를 포함해 50:50으로 나눈다. 비교 가능한 최신 표본이
+  없으면 primary를 우선한다. 한 lane만 사용 가능하면 해당 lane을 사용한다.
+  Migration의 원격 부하 점수에는 같은 선택 확률로 가중 평균한 값을 사용한다.
+- 새 client flow는 기존 capacity와 pair eligibility를 만족하는 worker를 stride 2로 찾는다.
+  15 worker를 1부터 표기하면 1, 3, …, 15, 2, 4, …, 14 순으로 반복한다.
+  짝수 개일 때도 양쪽 순서를 모두 방문한다. Backend OPEN은 요청된 worker에 배정하며 migration은 기존 부하 감소 조건을 적용한다.
+
+## 고정 매핑의 Inter-node worker load balancing
 
 [peer_load_balance.c](peer_load_balance.c)는 worker load의 wire codec, freshness,
 양쪽 worker 부하 비교를 담당한다. Dispatcher의 기존 `least-instr` OPEN 및

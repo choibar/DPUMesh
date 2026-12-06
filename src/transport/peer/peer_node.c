@@ -3,6 +3,7 @@
 #include "peer_dpa_owner.h"
 #include "peer_manager.h"
 #include "peer_node_pool.h"
+#include "peer_p2c.h"
 #include "peer_node_carrier.h"
 #include "peer_write_imm_dpa.h"
 #include "../common/dpa_runtime.h"
@@ -153,6 +154,16 @@ int peer_node_new(struct local_control_session *local_control, struct doca_dev *
     const char *crypto = getenv("DPUMESH_PEER_CRYPTO");
     const char *pool_mode = getenv("DPUMESH_PEER_POOL");
     int node_pool = pool_mode && !strcmp(pool_mode, "node-h2");
+    int p2c = peer_p2c_mode();
+    if (p2c < 0 || (p2c && (!node_pool || count < 2))) {
+        fprintf(stderr, "[peer node] DPUMESH_PEER_MAPPING accepts fixed or p2c; p2c requires node-h2 and at least two workers\n");
+        return EINVAL;
+    }
+    unsigned alpha_bps = 0;
+    if (p2c && peer_p2c_read_alpha(&alpha_bps)) {
+        fprintf(stderr, "[peer node] DPUMESH_PEER_P2C_ALPHA must be a number between 0 and 1\n");
+        return EINVAL;
+    }
     unsigned gid, mtu, first_eu;
     if (!local_control || !count || count > MAX_WORKERS || !devices || !listener ||
         (pool_mode && *pool_mode && !node_pool) ||
@@ -221,8 +232,8 @@ int peer_node_new(struct local_control_session *local_control, struct doca_dev *
     if (RAND_bytes(cfg.boot, sizeof(cfg.boot)) != 1 ||
         peer_carrier_tcp_new(ip, port, &cfg.carrier, &cfg.carrier_ctx, error, sizeof(error))) goto done;
     if (node_pool) {
-        struct peer_node_pool_config pool_cfg = {.authority=n->authority,.seed=seed,.workers=count,
-            .mtu=mtu,.control=cfg.carrier,.control_ctx=cfg.carrier_ctx,
+        struct peer_node_pool_config pool_cfg = {.authority=n->authority,.seed=seed,.workers=count,.p2c=p2c,
+            .p2c_alpha_bps=alpha_bps,.mtu=mtu,.control=cfg.carrier,.control_ctx=cfg.carrier_ctx,
             .crypto=cfg.crypto};
         memcpy(pool_cfg.drivers,n->raw_driver,sizeof(pool_cfg.drivers));
         strcpy(pool_cfg.node,node); strcpy(pool_cfg.cluster,cluster); memcpy(pool_cfg.boot,cfg.boot,16);
@@ -247,7 +258,7 @@ int peer_node_new(struct local_control_session *local_control, struct doca_dev *
     route_node = n;
     pthread_mutex_unlock(&route_lock);
     if (node_pool)
-        fprintf(stderr,"[peer node] backend=rdma-write-imm+dpa admission=node-pool codec=node-h2/2 workers=%u rdma_engines=%u qps_per_peer_worker=1 h2_per_lane=1 prewarm=required-peers\n",count,count);
+        fprintf(stderr,"[peer node] backend=rdma-write-imm+dpa admission=node-pool codec=node-h2/3 workers=%u rdma_engines=%u qps_per_peer_worker=%u h2_per_lane=1 prewarm=required-peers\n",count,count,1u+p2c);
     else fprintf(stderr, "[peer node] backend=rdma-write-imm+dpa workers=%u rdma_engines=%u "
             "peer_budget=%u qps_per_peer=%u qps_per_worker=%u qp_budget=%u "
             "admission=pod-pair codec=dmesh4/1 header_bytes=4 "

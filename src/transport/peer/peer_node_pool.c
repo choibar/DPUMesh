@@ -2,6 +2,7 @@
 #define _GNU_SOURCE
 #endif
 #include "peer_node_pool.h"
+#include "peer_p2c.h"
 #include "peer_control_session.h"
 #include "../common/comch_common.h"
 #include <arpa/inet.h>
@@ -18,16 +19,17 @@
 #define QUEUE 32u
 #define WORKERS PEER_RDMA_MAX_WORKERS
 #define NS 1000000000ull
+_Static_assert(PEER_ASSOC_LANES_MAX <= 32, "node lane failure bitmap capacity");
 enum command_type { PREPARE = 1, ENABLE, GRANT, BLOCK, DESTROY, FORGET };
 struct command {
-    unsigned slot;
+    unsigned slot, wire_lane;
     uint64_t instance;
     enum command_type type;
     struct peer_node_lane_info info;
     struct peer_verbs_endpoint endpoint;
 };
 struct completion {
-    unsigned slot, worker;
+    unsigned slot, worker, wire_lane;
     uint64_t instance;
     enum command_type type;
     int status;
@@ -43,17 +45,19 @@ struct worker_lane {
 };
 struct peer_node_pool_worker {
     struct peer_pair_driver driver;
-    struct worker_lane lanes[POOLS];
+    struct worker_lane lanes[PEER_NODE_LANES_MAX];
     struct command_queue commands;
     struct event_queue events;
-    struct command pending[POOLS];
-    int pending_valid[POOLS];
-    _Atomic int stopped, h2_ready[POOLS], failed[POOLS], admission[POOLS];
+    struct command pending[PEER_NODE_LANES_MAX];
+    int pending_valid[PEER_NODE_LANES_MAX];
+    _Atomic int stopped, h2_ready[PEER_NODE_LANES_MAX], failed[PEER_NODE_LANES_MAX], admission[PEER_NODE_LANES_MAX];
     const _Atomic uint64_t *lease_deadline;
     uint64_t (*now_ns)(void *);
     void *now_ctx;
     struct peer_authority *authority;
-    unsigned id, cursor;
+    unsigned id, cursor, slots;
+    unsigned p2c_rng; /* After initialization only the owning worker draws. */
+    _Atomic uint64_t p2c_policy[POOLS];
 };
 struct control {
     struct peer_node_pool *pool;
@@ -70,8 +74,8 @@ struct node_peer {
     uint32_t ip, spi[2];
     uint16_t port;
     struct control *control;
-    struct peer_verbs_endpoint endpoint[WORKERS];
-    struct peer_sec_lane lane[WORKERS];
+    struct peer_verbs_endpoint endpoint[PEER_ASSOC_LANES_MAX];
+    struct peer_sec_lane lane[PEER_ASSOC_LANES_MAX];
     unsigned remaining;
     struct peer_assoc_token token;
     struct peer_crypto_request request;
@@ -94,11 +98,19 @@ struct peer_node_pool {
     uint8_t key[32];
     uint64_t generation, authority_generation, now, deadline;
     int deployment_valid;
-    unsigned required;
+    unsigned required, lane_count;
     int reported_ready;
     struct peer_lb_local_snapshot local_load;
     uint64_t local_load_at;
 };
+
+/* Wire indices are identical on both nodes. Slots are local to one worker:
+ * primary slots retain the fixed mapping layout, secondary slots follow. */
+static unsigned lane_slot(const struct peer_node_pool *p, const struct node_peer *peer,
+                          unsigned wire_lane)
+{
+    return (unsigned)(peer - p->peers) + POOLS * (wire_lane / p->cfg.workers);
+}
 
 static uint64_t clock_now(void *unused)
 {
@@ -134,27 +146,30 @@ static void publish_lease(struct peer_node_pool *p, struct node_peer *peer)
     if(atomic_load_explicit(published,memory_order_relaxed)!=deadline)
         atomic_store_explicit(published,deadline,memory_order_release);
 }
-/* Publish one command to every owner only when all bounded mailboxes fit.
- * The dispatcher advances the association only after every Wi acknowledges. */
+/* Reserve enough mailbox space for every lane on every owner. Only the
+ * dispatcher produces these commands; workers only free queue capacity.
+ * The association advances after every lane acknowledges the same command. */
 static int submit(struct peer_node_pool *p, struct node_peer *peer, enum command_type type)
 {
     if (peer->waiting) return 0;
     for (unsigned i=0;i<p->cfg.workers;i++) {
         struct command_queue *q=&p->worker[i].commands;
         if (atomic_load_explicit(&q->tail,memory_order_relaxed)-
-            atomic_load_explicit(&q->head,memory_order_acquire)==QUEUE) return 0;
+            atomic_load_explicit(&q->head,memory_order_acquire)>QUEUE-(1u+p->cfg.p2c)) return 0;
     }
-    unsigned slot=(unsigned)(peer-p->peers);
-    peer->waiting=type; peer->remaining=p->cfg.workers;
+    peer->waiting=type; peer->remaining=p->lane_count;
     peer->command_at=p->now;
     peer->worker_done=peer->worker_status=0;
-    for (unsigned i=0;i<p->cfg.workers;i++) {
-        struct command_queue *q=&p->worker[i].commands;
+    for (unsigned i=0;i<p->lane_count;i++) {
+        unsigned owner=peer->lane[i].worker[peer->local];
+        unsigned slot=lane_slot(p,peer,i);
+        struct command_queue *q=&p->worker[owner].commands;
         unsigned tail=atomic_load_explicit(&q->tail,memory_order_relaxed);
-        struct command c={.slot=slot,.instance=peer->instance,.type=type,
+        struct command c={.slot=slot,.wire_lane=i,.instance=peer->instance,.type=type,
             .endpoint=peer->endpoint[i]};
         c.info=(struct peer_node_lane_info){.slot=slot,.instance=peer->instance,
-            .revision=peer->revision,.worker=i,.workers=p->cfg.workers,.client=(uint8_t)peer->client};
+            .revision=peer->revision,.worker=owner,.workers=p->cfg.workers,
+            .remote_worker=peer->lane[i].worker[1-peer->local],.client=(uint8_t)peer->client};
         strcpy(c.info.node,p->cfg.node); strcpy(c.info.peer,peer->node); strcpy(c.info.cluster,p->cfg.cluster);
         if (type==ENABLE) {
             const struct peer_sec_lane *lane=&peer->lane[i];
@@ -171,7 +186,7 @@ static int worker_command(struct peer_node_pool_worker *w, const struct command 
                           struct completion *e)
 {
     struct worker_lane *lane=&w->lanes[c->slot];
-    *e=(struct completion){.slot=c->slot,.instance=c->instance,.type=c->type,.worker=w->id};
+    *e=(struct completion){.slot=c->slot,.instance=c->instance,.type=c->type,.worker=w->id,.wire_lane=c->wire_lane};
     if (c->type==PREPARE) {
         if (lane->instance || atomic_load(&w->stopped)) return -1;
         lane->instance=c->instance; lane->info=c->info;
@@ -210,7 +225,7 @@ int peer_node_pool_worker_progress(struct peer_node_pool_worker *w)
     if (!w) return 0;
     int accepted=0;
     int moved=w->driver.carrier->progress(w->driver.ctx,NULL,0,&accepted);
-    for (unsigned i=0;i<POOLS;i++) {
+    for (unsigned i=0;i<w->slots;i++) {
         struct worker_lane *l=&w->lanes[i];
         if (l->connection && w->driver.carrier->faulted(l->connection)) {
             quarantine_lane(w,i);
@@ -224,8 +239,8 @@ int peer_node_pool_worker_progress(struct peer_node_pool_worker *w)
         w->pending[c.slot]=c; w->pending_valid[c.slot]=1; head++;
     }
     atomic_store_explicit(&cq->head,head,memory_order_release);
-    for (unsigned visit=0;visit<POOLS;visit++) {
-        unsigned slot=w->cursor++%POOLS;
+    for (unsigned visit=0;visit<w->slots;visit++) {
+        unsigned slot=w->cursor++%w->slots;
         struct event_queue *eq=&w->events;
         unsigned tail=atomic_load_explicit(&eq->tail,memory_order_relaxed);
         if (tail-atomic_load_explicit(&eq->head,memory_order_acquire)==QUEUE) break;
@@ -242,12 +257,12 @@ int peer_node_pool_worker_progress(struct peer_node_pool_worker *w)
 }
 static struct worker_lane *io_lane(struct peer_node_pool_worker *w,unsigned slot,uint64_t instance)
 {
-    if (!w || slot>=POOLS) return NULL;
+    if (!w || slot>=w->slots) return NULL;
     struct worker_lane *l=&w->lanes[slot];
     uint64_t now=w->now_ns(w->now_ctx);
     int admission=atomic_load_explicit(&w->admission[slot],memory_order_acquire);
     int stopped=atomic_load(&w->stopped);
-    uint64_t deadline=atomic_load_explicit(&w->lease_deadline[slot],memory_order_acquire);
+    uint64_t deadline=atomic_load_explicit(&w->lease_deadline[slot%POOLS],memory_order_acquire);
     if (l->instance!=instance || !l->granted || !admission || stopped ||
         atomic_load(&w->failed[slot]) || now>=deadline) {
         if (atomic_exchange(&w->h2_ready[slot],0))
@@ -262,12 +277,20 @@ static struct worker_lane *io_lane(struct peer_node_pool_worker *w,unsigned slot
 int peer_node_pool_lane_next(struct peer_node_pool_worker *w,unsigned *cursor,struct peer_node_lane_info *out)
 {
     if (!w || !cursor || !out) return -EINVAL;
-    while (*cursor<POOLS) {
+    while (*cursor<w->slots) {
         unsigned slot=(*cursor)++;
         struct worker_lane *l=io_lane(w,slot,w->lanes[slot].instance);
         if (l && !l->claimed) { *out=l->info; return 1; }
     }
     return 0;
+}
+/* The control owner publishes weight and expiry in one word. Only the
+ * owning Rust worker consumes the PRNG state, once per candidate pair. */
+int peer_node_pool_prefer_sub(struct peer_node_pool_worker *w,unsigned slot,uint64_t instance)
+{
+    if (!w || slot>=w->slots || w->lanes[slot].instance!=instance) return 0;
+    uint64_t policy=atomic_load_explicit(&w->p2c_policy[slot%POOLS],memory_order_acquire);
+    return peer_p2c_draw_sub(policy,w->now_ns(w->now_ctx),&w->p2c_rng);
 }
 int peer_node_pool_lane_attach(struct peer_node_pool_worker *w,unsigned slot,uint64_t instance)
 {
@@ -285,7 +308,7 @@ int peer_node_pool_lane_valid(struct peer_node_pool_worker *w,unsigned slot,uint
 { struct worker_lane *l=io_lane(w,slot,instance); return l && l->attached; }
 int peer_node_pool_lane_detach(struct peer_node_pool_worker *w,unsigned slot,uint64_t instance)
 {
-    if (!w || slot>=POOLS || w->lanes[slot].instance!=instance || !w->lanes[slot].attached) return -ESTALE;
+    if (!w || slot>=w->slots || w->lanes[slot].instance!=instance || !w->lanes[slot].attached) return -ESTALE;
     fprintf(stderr,"[node pool] LANE_DETACH worker=%u slot=%u instance=%llu ready=%d failed=%d stopped=%d\n",
         w->id,slot,(unsigned long long)instance,atomic_load(&w->h2_ready[slot]),atomic_load(&w->failed[slot]),atomic_load(&w->stopped));
     w->lanes[slot].attached=w->lanes[slot].granted=0;
@@ -314,7 +337,7 @@ int peer_node_pool_worker_stop(struct peer_node_pool_worker *w)
     if (!atomic_exchange(&w->stopped,1))
         fprintf(stderr,"[node pool] WORKER_STOP worker=%u\n",w->id);
     peer_node_pool_worker_progress(w);
-    for(unsigned i=0;i<POOLS;i++) if(w->lanes[i].instance) return EBUSY;
+    for(unsigned i=0;i<w->slots;i++) if(w->lanes[i].instance) return EBUSY;
     return 0;
 }
 int peer_node_pool_worker_fd(struct peer_node_pool_worker *w)
@@ -342,11 +365,11 @@ static const struct dmesh_gen_service *rpc_service(const struct peer_authority_v
     const struct dmesh_gen_service *found=NULL;
     for(size_t i=0;t && i<t->service_count;i++) {
         const struct dmesh_gen_service *s=&t->services[i];
-        if(s->port==port && s->uid[0] && (!vip || (htonl(s->cluster_ip_be)==vip && s->port==vip_port)) &&
+        if(s->port==port && (!vip || (htonl(s->cluster_ip_be)==vip && s->port==vip_port)) &&
             peer_authority_pod_in_service(v,uid,s->key)) {
-            /* A direct endpoint with multiple Service memberships is ambiguous.
-             * Never infer the caller's Service by table order. */
-            if(found) return NULL;
+            /* The node-H2 header identifies a Pod and port. Two Services
+             * sharing that endpoint cannot be distinguished on the wire. */
+            if(found || !s->uid[0]) return NULL;
             found=s;
         }
     }
@@ -395,27 +418,25 @@ int peer_node_pool_rpc_source(struct peer_node_pool_worker *w,unsigned slot,uint
         !strcmp(r.identity.pod_uid,src->uid) && r.peer.generation==origin->generation &&
         r.peer.slot==origin->channel_slot && !strcmp(origin->namespace_name,src->namespace_name) &&
         !strcmp(origin->service_account,src->service_account)) {
-        uint32_t vip=original_ip==endpoint_ip && original_port==endpoint_port?0:original_ip;
-        const struct dmesh_gen_service *s=rpc_service(v,dst->uid,endpoint_port,vip,original_port);
-        if(original_ip && original_port && s) {
+        const struct dmesh_gen_service *s=rpc_service(v,dst->uid,endpoint_port,0,0);
+        if(s && original_ip && original_port==s->port &&
+            (original_ip==endpoint_ip || original_ip==htonl(s->cluster_ip_be))) {
             rc=rpc_pin(w,lane,v,src,dst,s,endpoint_port,1,out);
         }
     }
     peer_authority_release(v); return rc;
 }
 int peer_node_pool_rpc_destination(struct peer_node_pool_worker *w,unsigned slot,uint64_t instance,
-    const char *source_uid,const char *destination_uid,uint16_t port,
-    const char *service_uid,uint32_t vip,uint16_t vip_port,struct peer_node_rpc *out)
+    const char *source_uid,const char *destination_uid,uint16_t port,struct peer_node_rpc *out)
 {
     if(!out) return EINVAL;
     memset(out,0,sizeof(*out));
     struct worker_lane *lane=io_lane(w,slot,instance);
-    if(!lane || !lane->attached || lane->info.client || !source_uid || !destination_uid || !port ||
-        !service_uid || !*service_uid || !vip || !vip_port) return EACCES;
+    if(!lane || !lane->attached || lane->info.client || !source_uid || !destination_uid || !port) return EACCES;
     struct peer_authority_view *v=peer_authority_acquire(w->authority);
     const struct dmesh_gen_pod *src=peer_authority_pod(v,source_uid),*dst=peer_authority_pod(v,destination_uid);
-    const struct dmesh_gen_service *s=rpc_service(v,destination_uid,port,vip,vip_port);
-    int rc=s && !strcmp(s->uid,service_uid) ? rpc_pin(w,lane,v,src,dst,s,port,0,out):EACCES;
+    const struct dmesh_gen_service *s=rpc_service(v,destination_uid,port,0,0);
+    int rc=rpc_pin(w,lane,v,src,dst,s,port,0,out);
     peer_authority_release(v); return rc;
 }
 uint64_t peer_node_pool_rpc_authority_generation(const struct peer_node_rpc *r)
@@ -433,12 +454,12 @@ uint64_t peer_node_pool_rpc_validate(const struct peer_node_rpc *r)
     if(r->outgoing==2) {
         active=rpc_workload_matches(&r->destination,peer_authority_pod(v,r->destination.uid));
     } else {
-        const struct dmesh_gen_service *s=peer_authority_service(v,r->service_key);
+        const struct dmesh_gen_service *s=rpc_service(v,r->destination.uid,r->port,
+            r->outgoing==3?r->vip:0,r->vip_port);
         active=rpc_workload_matches(&r->source,peer_authority_pod(v,r->source.uid)) &&
             rpc_workload_matches(&r->destination,peer_authority_pod(v,r->destination.uid)) &&
-            s && !strcmp(s->uid,r->service_uid) && s->port==r->port &&
-            r->vip && htonl(s->cluster_ip_be)==r->vip && s->port==r->vip_port &&
-            peer_authority_pod_in_service(v,r->destination.uid,r->service_key);
+            s && !strcmp(s->key,r->service_key) && !strcmp(s->uid,r->service_uid) &&
+            r->vip && htonl(s->cluster_ip_be)==r->vip && s->port==r->vip_port;
     }
     uint64_t generation=active && tables && peer_node_pool_rpc_authority_generation(r) ? tables->version:0;
     peer_authority_release(v); return generation;
@@ -555,12 +576,17 @@ static int message(void *ctx,const struct peer_sec_header *h,const uint8_t *body
     if (!peer || !peer->valid || (peer->control && peer->control!=c)) return -1;
     peer->control=c;
     if(h->type==PEER_SEC_NODE_PARAMS) {
+        if(h->body_len>=18 && peer_write_get(body+12,2)!=p->lane_count) {
+            fprintf(stderr,"[node pool] peer=%s lane count mismatch: local=%u remote=%u\n",
+                peer->node,p->lane_count,(unsigned)peer_write_get(body+12,2));
+            return -1;
+        }
         if(h->epoch!=1 || h->body_len<18 || peer->remote_params || peer->opened ||
             peer_write_get(body,8)!=peer->revision || peer_write_get(body+8,2)!=p->cfg.workers ||
             peer_write_get(body+10,2)!=(peer->client?peer->local:1-peer->local) ||
-            peer_write_get(body+12,2)!=p->cfg.workers || peer_write_get(body+14,4)<256) return -1;
+            peer_write_get(body+14,4)<256) return -1;
         struct peer_sec_lane_params half;
-        if(peer_sec_lane_params_decode(body+18,h->body_len-18,0,&half) || half.lane_count!=p->cfg.workers ||
+        if(peer_sec_lane_params_decode(body+18,h->body_len-18,0,&half) || half.lane_count!=p->lane_count ||
             half.mtu!=p->cfg.mtu ||
             memcmp(half.association,h->association,16)) return -1;
         /* Only the TLS dial leader chooses the association. H2 roles are
@@ -570,7 +596,7 @@ static int message(void *ctx,const struct peer_sec_header *h,const uint8_t *body
         } else memcpy(peer->association,h->association,16);
         peer->spi[peer->local]=(uint32_t)peer_write_get(body+14,4);
         unsigned r=1-peer->local;
-        for(unsigned i=0;i<p->cfg.workers;i++) {
+        for(unsigned i=0;i<p->lane_count;i++) {
             if(half.lane[i].id!=i+1 || half.lane[i].generation!=1) return -1;
             peer->lane[i].qpn[r]=half.lane[i].qpn; peer->lane[i].psn[r]=half.lane[i].psn;
             memcpy(peer->lane[i].gid[r],half.lane[i].gid,16); peer->lane[i].native[r]=half.lane[i].native;
@@ -581,14 +607,24 @@ static int message(void *ctx,const struct peer_sec_header *h,const uint8_t *body
     if(h->type==PEER_SEC_NODE_LANE_FAILED) {
         if(h->epoch!=1 || h->body_len!=4) return -1;
         uint32_t mask=(uint32_t)peer_write_get(body,4);
-        if(!mask || (mask >> p->cfg.workers)) return -1;
-        for(unsigned w=0;w<p->cfg.workers;w++)
-            if(mask & (1u<<w)) quarantine_lane(&p->worker[w],(unsigned)(peer-p->peers));
+        if(!mask || (p->lane_count < 32 && (mask >> p->lane_count))) return -1;
+        for(unsigned i=0;i<p->lane_count;i++) {
+            unsigned owner=peer->lane[i].worker[peer->local];
+            if(mask & (UINT32_C(1)<<i)) quarantine_lane(&p->worker[owner],lane_slot(p,peer,i));
+        }
         return 0;
     }
     if(h->type==PEER_SEC_WORKER_LOAD) {
         if(h->epoch!=1 || !peer->remote_params) return -1;
-        return peer_lb_receive(&peer->remote_load,body,h->body_len,p->cfg.workers,p->now)<0?-1:0;
+        int rc=peer_lb_receive(&peer->remote_load,body,h->body_len,p->cfg.workers,p->now);
+        if(rc>0 && p->cfg.p2c && peer->client) {
+            for(unsigned w=0;w<p->cfg.workers;w++) {
+                uint64_t policy=peer_p2c_policy(&peer->remote_load,w,p->now,p->local_load.period_ns,
+                                                p->cfg.p2c_alpha_bps);
+                atomic_store_explicit(&p->worker[w].p2c_policy[peer-p->peers],policy,memory_order_release);
+            }
+        }
+        return rc<0?-1:0;
     }
     if(h->type==PEER_SEC_REVOKE) return peer_association_revoke(p->registry,peer->token);
     if(h->body_len!=32) return -1;
@@ -617,8 +653,9 @@ static void retire_at(struct peer_node_pool *p,struct node_peer *peer,unsigned l
     if (!peer->retiring) {
         fprintf(stderr,"[node pool] RETIRE peer=%s instance=%llu caller_line=%u now_ns=%llu opened=%d waiting=%d status=%d\n",
             peer->node,(unsigned long long)peer->instance,line,(unsigned long long)p->now,peer->opened,peer->waiting,peer->worker_status);
-        for(unsigned w=0;w<p->cfg.workers;w++) {
-            int failed=atomic_load(&p->worker[w].failed[peer-p->peers]);
+        for(unsigned i=0;i<p->lane_count;i++) {
+            unsigned w=peer->lane[i].worker[peer->local];
+            int failed=atomic_load(&p->worker[w].failed[lane_slot(p,peer,i)]);
             int stopped=atomic_load(&p->worker[w].stopped);
             if(failed || stopped) fprintf(stderr,"[node pool] RETIRE_WORKER worker=%u failed=%d stopped=%d\n",w,failed,stopped);
         }
@@ -628,9 +665,12 @@ static void retire_at(struct peer_node_pool *p,struct node_peer *peer,unsigned l
     atomic_store_explicit(&p->lease_deadline[peer-p->peers],0,memory_order_release);
     /* Close the producer gate before the worker can consume a queued BLOCK.
      * A delayed completion of an earlier GRANT must not reopen this gate. */
-    for(unsigned i=0;i<p->cfg.workers;i++) {
-        atomic_store_explicit(&p->worker[i].admission[peer-p->peers],0,memory_order_release);
-        atomic_store(&p->worker[i].h2_ready[peer-p->peers],0);
+    for(unsigned i=0;i<p->lane_count;i++) {
+        struct peer_node_pool_worker *w=&p->worker[peer->lane[i].worker[peer->local]];
+        unsigned slot=lane_slot(p,peer,i);
+        atomic_store_explicit(&w->admission[slot],0,memory_order_release);
+        atomic_store(&w->h2_ready[slot],0);
+        atomic_store(&w->p2c_policy[peer-p->peers],0);
     }
     if(peer->opened) peer_association_revoke(p->registry,peer->token);
 }
@@ -685,8 +725,12 @@ static void deployment(struct peer_node_pool *p)
                 .instance=++p->generation,.local=strcmp(p->cfg.node,node->name)>0,
                 .ip=node->rdma_ip_be,.port=node->rdma_port,.created=p->now};
             strcpy(peer->node,node->name); memcpy(peer->key,node->dpu_static_public_key,32);
-            for(unsigned i=0;i<p->cfg.workers;i++)
-                peer->lane[i]=(struct peer_sec_lane){.id=i+1,.generation=1,.worker={i,i},.mtu=p->cfg.mtu};
+            for(unsigned i=0;i<p->lane_count;i++) {
+                struct peer_sec_lane *lane=&peer->lane[i];
+                *lane=(struct peer_sec_lane){.id=i+1,.generation=1,.mtu=p->cfg.mtu};
+                lane->worker[peer->local]=peer_lane_owner(i,p->cfg.workers,client);
+                lane->worker[1-peer->local]=peer_lane_owner(i,p->cfg.workers,!client);
+            }
         }
         peer->seen=1;
     }
@@ -703,13 +747,14 @@ static void worker_events(struct peer_node_pool *p)
         unsigned head=atomic_load_explicit(&q->head,memory_order_relaxed);
         while(head!=atomic_load_explicit(&q->tail,memory_order_acquire)) {
             struct completion e=q->entries[head%QUEUE]; head++;
-            struct node_peer *peer=&p->peers[e.slot];
+            struct node_peer *peer=&p->peers[e.slot%POOLS];
             if(!peer->used || e.instance!=peer->instance || e.type!=peer->waiting || e.worker!=owner) continue;
             if(e.status) peer->worker_status=e.status;
-            if(e.type==PREPARE) peer->endpoint[owner]=e.endpoint;
+            if(e.type==PREPARE) peer->endpoint[e.wire_lane]=e.endpoint;
             if(e.type==ENABLE && !e.status)
-                fprintf(stderr,"[node pool] RDMA_BOOTSTRAP_READY peer=%s worker=%u qpn=%u instance=%llu\n",
-                    peer->node,owner,peer->endpoint[owner].qpn,(unsigned long long)peer->instance);
+                fprintf(stderr,"[node pool] RDMA_BOOTSTRAP_READY peer=%s worker=%u qpn=%u instance=%llu remote_worker=%u lane=%u\n",
+                    peer->node,owner,peer->endpoint[e.wire_lane].qpn,(unsigned long long)peer->instance,
+                    peer->lane[e.wire_lane].worker[1-peer->local],e.wire_lane);
             if(--peer->remaining) continue;
             if(p->now-peer->command_at>NS/2 || peer->worker_status)
                 fprintf(stderr,"[node pool] WORKER_COMMAND_DONE peer=%s command=%u status=%d elapsed_ns=%llu now_ns=%llu authority_deadline_ns=%llu control_deadline_ns=%llu\n",
@@ -725,9 +770,12 @@ static void worker_events(struct peer_node_pool *p)
                 peer->granted=1;
                 if(peer->valid && !peer->retiring && peer_association_admit(p->registry,peer->token,p->now)) {
                     publish_lease(p,peer);
-                    for(unsigned i=0;i<p->cfg.workers;i++)
-                        if(!atomic_load(&p->worker[i].failed[e.slot]))
-                            atomic_store_explicit(&p->worker[i].admission[e.slot],1,memory_order_release);
+                    for(unsigned i=0;i<p->lane_count;i++) {
+                        struct peer_node_pool_worker *w=&p->worker[peer->lane[i].worker[peer->local]];
+                        unsigned slot=lane_slot(p,peer,i);
+                        if(!atomic_load(&w->failed[slot]))
+                            atomic_store_explicit(&w->admission[slot],1,memory_order_release);
+                    }
                 }
             } else if(e.type==FORGET && !peer->worker_status) {
                 if(peer->opened) peer_association_release(p->registry,peer->token);
@@ -743,10 +791,10 @@ static int params(struct peer_node_pool *p,struct node_peer *peer)
     uint8_t bytes[PEER_SEC_BODY_MAX]; size_t len;
     peer_write_put(bytes,peer->revision,8); peer_write_put(bytes+8,p->cfg.workers,2);
     peer_write_put(bytes+10,peer->client?peer->local:1-peer->local,2);
-    peer_write_put(bytes+12,p->cfg.workers,2); peer_write_put(bytes+14,peer->spi[1-peer->local],4);
-    struct peer_sec_lane_params half={.mtu=p->cfg.mtu,.lane_count=p->cfg.workers};
+    peer_write_put(bytes+12,p->lane_count,2); peer_write_put(bytes+14,peer->spi[1-peer->local],4);
+    struct peer_sec_lane_params half={.mtu=p->cfg.mtu,.lane_count=p->lane_count};
     memcpy(half.association,peer->association,16);
-    for(unsigned i=0;i<p->cfg.workers;i++) {
+    for(unsigned i=0;i<p->lane_count;i++) {
         half.lane[i]=(struct peer_sec_half_lane){.id=i+1,.generation=1,.qpn=peer->endpoint[i].qpn,
             .psn=peer->endpoint[i].psn,.native=peer->endpoint[i].native};
         memcpy(half.lane[i].gid,peer->endpoint[i].gid,16);
@@ -767,7 +815,7 @@ static int open_association(struct peer_node_pool *p,struct node_peer *peer)
     strcpy(l->node,p->cfg.node); memcpy(l->public_key,p->key,32); memcpy(l->boot,p->cfg.boot,16);
     strcpy(r->node,remote->node); memcpy(r->public_key,remote->public_key,32); memcpy(r->boot,remote->boot,16);
     unsigned i=peer->local;
-    for(unsigned w=0;w<p->cfg.workers;w++) {
+    for(unsigned w=0;w<p->lane_count;w++) {
         peer->lane[w].qpn[i]=peer->endpoint[w].qpn; peer->lane[w].psn[i]=peer->endpoint[w].psn;
         memcpy(peer->lane[w].gid[i],peer->endpoint[w].gid,16); peer->lane[w].native[i]=peer->endpoint[w].native;
     }
@@ -775,7 +823,7 @@ static int open_association(struct peer_node_pool *p,struct node_peer *peer)
         peer_control_session_lease_deadline(peer->control->session)};
     if(!peer_control_session_binding_valid(peer->control->session,&b,i,p->now)) return -1;
     int rc=peer_association_open(p->registry,peer_control_session_tls(peer->control->session,p->now),
-        &b,i,peer->lane,p->cfg.workers,deadlines,p->now,&peer->token);
+        &b,i,peer->lane,p->lane_count,deadlines,p->now,&peer->token);
     if(!rc) peer->opened=1;
     return rc;
 }
@@ -884,8 +932,10 @@ int peer_node_pool_progress(struct peer_node_pool *p,uint64_t deadline)
         if(!peer_control_session_ready(peer->control->session,p->now)) { retire(p,peer); continue; }
         if(peer->opened) {
             uint32_t mask=0;
-            for(unsigned w=0;w<p->cfg.workers;w++)
-                if(atomic_load(&p->worker[w].failed[i])) mask|=1u<<w;
+            for(unsigned lane=0;lane<p->lane_count;lane++) {
+                unsigned w=peer->lane[lane].worker[peer->local];
+                if(atomic_load(&p->worker[w].failed[lane_slot(p,peer,lane)])) mask|=UINT32_C(1)<<lane;
+            }
             if(mask!=peer->failed_sent) {
                 uint8_t body[4];peer_write_put(body,mask,4);
                 if(peer_control_session_send(peer->control->session,PEER_SEC_NODE_LANE_FAILED,
@@ -972,8 +1022,7 @@ void peer_node_pool_filter_workers(struct peer_node_pool *p,const struct dmesh_f
     struct peer_authority_view *v=peer_authority_acquire(p->cfg.authority);
     const struct dmesh_topology_tables *t=peer_authority_tables(v);
     /* An OPEN carries a VIP, not yet an RPC endpoint. Exclude a worker if a
-     * candidate remote node has quarantined that fixed worker lane. Direct
-     * Pod IPs only consider their node; local-only traffic is unaffected. */
+     * candidate remote node has quarantined all its mapped lanes. */
     for(size_t e=0;t && e<t->endpoint_count;e++) {
         const struct dmesh_gen_endpoint *ep=&t->endpoints[e];
         const struct dmesh_gen_service *svc=&t->services[ep->service];
@@ -982,7 +1031,9 @@ void peer_node_pool_filter_workers(struct peer_node_pool *p,const struct dmesh_f
             htonl(pod->ip_be)!=f->service_ip) || !strcmp(pod->node_name,p->cfg.node)) continue;
         for(unsigned i=0;i<POOLS;i++) if(p->peers[i].used && !strcmp(p->peers[i].node,pod->node_name)) {
             for(size_t j=0;j<count;j++)
-                if(atomic_load(&p->worker[j].failed[i])) w[j].eligible=false;
+                if(atomic_load(&p->worker[j].failed[i]) &&
+                   (!p->cfg.p2c || atomic_load(&p->worker[j].failed[i+POOLS])))
+                    w[j].eligible=false;
         }
     }
     peer_authority_release(v);
@@ -990,7 +1041,7 @@ void peer_node_pool_filter_workers(struct peer_node_pool *p,const struct dmesh_f
 int peer_node_pool_load_select(struct peer_node_pool *p,const struct dmesh_flow_spec *f,
                                const struct dmesh_worker_load *w,size_t count,size_t cursor)
 {
-    if(!p || !f || count!=p->cfg.workers || !p->local_load.sequence || !p->deployment_valid) return -2;
+    if(!p || !f || (p->cfg.p2c && !f->migration) || count!=p->cfg.workers || !p->local_load.sequence || !p->deployment_valid) return -2;
     uint64_t now=p->cfg.now_ns(p->cfg.now_ctx);
     if(now<p->local_load_at || now-p->local_load_at>=3*p->local_load.period_ns) return -2;
     struct peer_authority_view *v=peer_authority_acquire(p->cfg.authority);
@@ -1013,7 +1064,25 @@ int peer_node_pool_load_select(struct peer_node_pool *p,const struct dmesh_flow_
         if(!peer->valid || peer->retiring || !peer->client || !peer->granted || !peer->control ||
             !peer_control_session_ready(peer->control->session,now) ||
             !peer_lb_fresh(&peer->remote_load,now,p->local_load.period_ns)) {bad=1;break;}
-        peer_lb_merge(&remote,&peer->remote_load.remote_sample,!matched++);
+        const struct peer_lb_remote_snapshot *sample=&peer->remote_load.remote_sample;
+        struct peer_lb_remote_snapshot mapped;
+        if(p->cfg.p2c) {
+            /* Use the surviving lane or the RPC-weighted mean when both
+             * lanes are available, including for the current owner. */
+            mapped=*sample;
+            for(unsigned w=0;w<count;w++) {
+                int main_failed=atomic_load(&p->worker[w].failed[i]);
+                int sub_failed=atomic_load(&p->worker[w].failed[i+POOLS]);
+                const struct peer_lb_remote_worker *sub=&sample->remote_worker[(w+1)%count];
+                if(main_failed && sub_failed) mapped.remote_worker[w].remote_valid=0;
+                else if(main_failed) mapped.remote_worker[w]=*sub;
+                else if(!sub_failed)
+                    mapped.remote_worker[w]=peer_p2c_expected_load(&sample->remote_worker[w],sub,
+                                                                   p->cfg.p2c_alpha_bps);
+            }
+            sample=&mapped;
+        }
+        peer_lb_merge(&remote,sample,!matched++);
     }
     peer_authority_release(v);
     if(bad || !matched) return -2;
@@ -1027,10 +1096,12 @@ int peer_node_pool_transport_ready(struct peer_node_pool *p)
     for(unsigned w=0;w<p->cfg.workers;w++) {
         if(atomic_load(&p->worker[w].stopped)) return 0;
         unsigned ready=0;
-        for(unsigned i=0;i<POOLS;i++) if(p->peers[i].used && p->peers[i].valid && p->peers[i].granted &&
-            !atomic_load(&p->worker[w].failed[i]) &&
-            atomic_load_explicit(&p->worker[w].h2_ready[i],memory_order_acquire)) ready++;
-        if(ready!=p->required) return 0;
+        for(unsigned slot=0;slot<p->worker[w].slots;slot++) {
+            struct node_peer *peer=&p->peers[slot%POOLS];
+            if(peer->used && peer->valid && peer->granted && !atomic_load(&p->worker[w].failed[slot]) &&
+                atomic_load_explicit(&p->worker[w].h2_ready[slot],memory_order_acquire)) ready++;
+        }
+        if(ready!=p->required*(1u+p->cfg.p2c)) return 0;
     }
     return 1;
 }
@@ -1038,7 +1109,9 @@ int peer_node_pool_new(const struct peer_node_pool_config *cfg,struct peer_node_
 {
     if(!out) return EINVAL;
     *out=NULL;
-    if(!cfg || !cfg->workers || cfg->workers>WORKERS || !cfg->authority || !cfg->seed || !cfg->control ||
+    if(!cfg || !cfg->workers || cfg->workers>WORKERS ||
+        (cfg->p2c && (cfg->workers<2 || cfg->p2c_alpha_bps>PEER_P2C_FULL_WEIGHT)) ||
+        !cfg->authority || !cfg->seed || !cfg->control ||
         !cfg->control_ctx || !cfg->node[0] || !memchr(cfg->node,0,sizeof(cfg->node)) ||
         !cfg->cluster[0] || !memchr(cfg->cluster,0,sizeof(cfg->cluster)) ||
         !peer_sec_nonzero(cfg->boot,16) || !peer_crypto_adapter_valid(&cfg->crypto) ||
@@ -1054,13 +1127,18 @@ int peer_node_pool_new(const struct peer_node_pool_config *cfg,struct peer_node_
     struct peer_node_pool *p=calloc(1,sizeof(*p));
     if(!p) return ENOMEM;
     p->cfg=*cfg; p->cfg.seed=NULL;
+    p->lane_count=cfg->workers*(1u+cfg->p2c);
     if(!p->cfg.now_ns) p->cfg.now_ns=clock_now;
+    /* boot is random per process. Give each worker its own sequence so
+     * workers receiving the same telemetry do not draw in lockstep. */
+    unsigned boot_seed=(unsigned)peer_write_get(cfg->boot,4);
     for(unsigned i=0;i<cfg->workers;i++) {
+        p->worker[i].p2c_rng=boot_seed+i;
         p->worker[i].driver=cfg->drivers[i]; p->worker[i].now_ns=p->cfg.now_ns;
         p->worker[i].now_ctx=cfg->now_ctx; p->worker[i].authority=cfg->authority; p->worker[i].id=i;
-        p->worker[i].lease_deadline=p->lease_deadline;
+        p->worker[i].lease_deadline=p->lease_deadline; p->worker[i].slots=POOLS*(1u+cfg->p2c);
     }
-    struct peer_assoc_limits limits={.pairs=POOLS,.lanes=POOLS*cfg->workers,.sas=2*POOLS,
+    struct peer_assoc_limits limits={.pairs=POOLS,.lanes=POOLS*p->lane_count,.sas=2*POOLS,
         .setup_timeout_ns=30*NS,.overlap_ns=2*NS};
     if(peer_tls_ctx_new(cfg->seed,cfg->node,&p->tls,NULL,0) || peer_tls_ctx_node_h2(p->tls) ||
         peer_associations_new(&limits,&p->registry)) {

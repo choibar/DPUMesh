@@ -886,7 +886,7 @@ int peer_wim_poll(struct peer_wim *t, int max, struct ibv_wc *out)
             c->error_reported = 1;
 
             /* Preserve all source holds until QP destroy on any fault. */
-            out[n++] = (struct ibv_wc){.wr_id = (uint64_t)c->generation << 39 | (uint64_t)i << 32,
+            out[n++] = (struct ibv_wc){.wr_id = peer_write_wr_id(0, c->generation, i, 0),
                                        .qp_num = c->qpn,
                                        .status = IBV_WC_GENERAL_ERR};
             continue;

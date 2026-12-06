@@ -388,7 +388,7 @@ static void registration_get(struct cursor *c, struct dmesh_peer_registration *r
 
 static int lane_ids_valid(unsigned count, const uint64_t *ids, const uint64_t *generations)
 {
-    if (!count || count > PEER_SEC_LANES_MAX)
+    if (!count || count > PEER_ASSOC_LANES_MAX)
         return 0;
 
     for (unsigned i = 0; i < count; i++) {
@@ -508,7 +508,7 @@ int peer_sec_propose_decode(const void *buf, size_t len, struct peer_sec_propose
 
 static int lane_params_valid(const struct peer_sec_lane_params *p, int accept)
 {
-    uint64_t ids[PEER_SEC_LANES_MAX], generations[PEER_SEC_LANES_MAX];
+    uint64_t ids[PEER_ASSOC_LANES_MAX], generations[PEER_ASSOC_LANES_MAX];
     if (!p || !peer_sec_nonzero(p->association, 16) || !mtu_valid(p->mtu))
         return 0;
 
@@ -518,7 +518,7 @@ static int lane_params_valid(const struct peer_sec_lane_params *p, int accept)
     } else if (p->rx_spi || peer_sec_nonzero(&p->registration, sizeof(p->registration)))
         return 0;
 
-    for (unsigned i = 0; i < p->lane_count && i < PEER_SEC_LANES_MAX; i++) {
+    for (unsigned i = 0; i < p->lane_count && i < PEER_ASSOC_LANES_MAX; i++) {
         const struct peer_sec_half_lane *l = &p->lane[i];
         ids[i] = l->id;
         generations[i] = l->generation;
@@ -608,7 +608,7 @@ int peer_sec_lane_params_decode(const void *buf,
 
     p.mtu = (uint16_t)take_number(&c, 2);
     p.lane_count = (uint16_t)take_number(&c, 2);
-    if (c.bad || p.lane_count > PEER_SEC_LANES_MAX)
+    if (c.bad || p.lane_count > PEER_ASSOC_LANES_MAX)
         return -1;
 
     for (unsigned i = 0; i < p.lane_count; i++) {

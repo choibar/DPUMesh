@@ -1233,7 +1233,7 @@ int peer_pair_transport_new_driver(const struct peer_pair_transport_config *cfg,
 
     *out = NULL;
 
-    if (!cfg || cfg->worker >= PEER_ASSOC_LANES_MAX || !cfg->connections ||
+    if (!cfg || cfg->worker >= PEER_SEC_LANES_MAX || !cfg->connections ||
         cfg->connections > DMESH_CHANNEL_MAX || !cfg->setup_timeout_ns || !cfg->dma_fenced || !d ||
         !d->ctx || !peer_carrier_ops_valid(d->carrier) || (!d->prepare && !d->prepare_pair) ||
         !d->activate || !d->send_drained || !d->close || !d->carrier->progress || !d->carrier->send_msg ||

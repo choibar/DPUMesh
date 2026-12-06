@@ -20,7 +20,7 @@
  * the same failed H2 lane without revoking the other lanes' association. */
 #define PEER_SEC_VERSION 5u
 #define PEER_SEC_HEADER_LEN 64u
-#define PEER_SEC_BODY_MAX 16384u
+#define PEER_SEC_BODY_MAX 32768u /* 32 complete native QP exports */
 #define PEER_SEC_FRAME_MAX (PEER_SEC_HEADER_LEN + PEER_SEC_BODY_MAX)
 #define PEER_SEC_NAME_MAX 254u
 #define PEER_SEC_UID_MAX 128u
@@ -80,7 +80,7 @@ struct peer_sec_hello {
     uint8_t boot[16];
     uint8_t nonce[16];
     uint16_t workers;
-    uint16_t node_h2_version; /* zero: pair mode; PEER_NODE_H2_VERSION: node-H2/Service headers */
+    uint16_t node_h2_version; /* zero: pair mode; PEER_NODE_H2_VERSION: node-H2 endpoint headers */
 };
 
 struct peer_sec_endpoint {
@@ -151,7 +151,7 @@ struct peer_sec_lane_params {
     uint32_t rx_spi;                             /* ACCEPT only */
     struct dmesh_peer_registration registration; /* ACCEPT only */
     uint16_t mtu, lane_count;
-    struct peer_sec_half_lane lane[PEER_SEC_LANES_MAX];
+    struct peer_sec_half_lane lane[PEER_ASSOC_LANES_MAX];
 };
 
 enum peer_sec_error {

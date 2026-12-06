@@ -126,7 +126,7 @@ static void function_rpc_contract(struct peer_node_pool *p[2], struct peer_autho
     assert(!peer_node_pool_rpc_source(&p[1]->worker[0],info[1].slot,info[1].instance,
         &origin,vip,8080,endpoint,8080,&tx));
     assert(!peer_node_pool_rpc_destination(&p[0]->worker[0],info[0].slot,info[0].instance,
-        rpc_src,rpc_dst,8080,rpc_service_uid,vip,8080,&rx));
+        rpc_src,rpc_dst,8080,&rx));
     assert(!peer_node_pool_rpc_backend(&rx,&backend));
     for(unsigned s=0;s<2;s++) peer_authority_retire_sealed(authority[s]);
     assert(peer_node_pool_rpc_validate(&tx) && peer_node_pool_rpc_validate(&rx));
@@ -171,44 +171,36 @@ static void rpc_contract(struct peer_node_pool *p[2],struct peer_authority *auth
     struct peer_node_rpc tx,rx,backend,local,local_backend;
     struct peer_node_pool_worker *src=&p[1]->worker[0],*dst=&p[0]->worker[0];
     uint32_t endpoint=htonl(0x0a010001),vip=htonl(0x0a600001);
-    assert(peer_node_pool_rpc_destination(dst,info[0].slot,info[0].instance,rpc_src,rpc_dst,8080,rpc_service_uid,vip,8080,&rx)==EACCES);
+    assert(peer_node_pool_rpc_destination(dst,info[0].slot,info[0].instance,rpc_src,rpc_dst,8080,&rx)==EACCES);
     struct peer_flow_origin origin=register_rpc(authority[1],1,rpc_src,"10.1.0.2",101,5);
     (void)register_rpc(authority[0],0,rpc_dst,"10.1.0.1",100,6);
     assert(!peer_node_pool_rpc_source(src,info[1].slot,info[1].instance,&origin,vip,8080,endpoint,8080,&tx));
     assert(!strcmp(tx.source.uid,rpc_src) && !strcmp(tx.destination.uid,rpc_dst));
-    assert(!peer_node_pool_rpc_destination(dst,info[0].slot,info[0].instance,rpc_src,rpc_dst,8080,rpc_service_uid,vip,8080,&rx));
+    assert(!peer_node_pool_rpc_destination(dst,info[0].slot,info[0].instance,rpc_src,rpc_dst,8080,&rx));
     assert(!peer_node_pool_rpc_backend(&rx,&backend) && !backend.source.uid[0]);
     assert(peer_node_pool_rpc_active(&tx) && peer_node_pool_rpc_active(&rx) && peer_node_pool_rpc_active(&backend));
     assert(peer_node_pool_rpc_authority_generation(&tx)==2 && peer_node_pool_rpc_validate(&tx)==2);
     assert(!strcmp(rx.destination.name,"backend"));
     assert(rx.vip==vip && rx.vip_port==8080 && !strcmp(rx.service_uid,rpc_service_uid));
     struct peer_node_rpc rejected;
-    /* Destination policy must use the exact caller-selected Service, never
-     * guess a Service from the destination Pod or accept application metadata. */
-    assert(peer_node_pool_rpc_destination(dst,info[0].slot,info[0].instance,rpc_src,rpc_dst,8080,
-        rpc_service_uid,htonl(0x0a600002),8080,&rejected)==EACCES);
-    assert(peer_node_pool_rpc_destination(dst,info[0].slot,info[0].instance,rpc_src,rpc_dst,8080,
-        rpc_new,vip,8080,&rejected)==EACCES);
-    assert(peer_node_pool_rpc_destination(dst,info[0].slot,info[0].instance,rpc_src,rpc_dst,8080,
-        rpc_service_uid,vip,80,&rejected)==EACCES);
-    assert(peer_node_pool_rpc_destination(dst,info[0].slot,info[0].instance,rpc_src,rpc_dst,8080,
-        rpc_service_uid,0,8080,&rejected)==EACCES);
-    /* Two Services share the same backend. VIP disambiguates them; an
-     * endpoint-only call must not choose the first membership in the table. */
+    assert(peer_node_pool_rpc_destination(dst,info[0].slot,info[0].instance,
+        rpc_src,rpc_dst,80,&rejected)==EACCES);
+    /* Each port identifies a distinct Service on the same registered Pod. */
     struct peer_node_rpc alias;
-    assert(!peer_node_pool_rpc_destination(dst,info[0].slot,info[0].instance,rpc_src,rpc_dst,8080,
-        "66666666-6666-6666-6666-666666666666",htonl(0x0a600002),8080,&alias));
-    assert(!strcmp(alias.service_key,"bench/server-alias") && alias.vip!=rx.vip);
+    assert(!peer_node_pool_rpc_destination(dst,info[0].slot,info[0].instance,
+        rpc_src,rpc_dst,9090,&alias));
+    assert(!strcmp(alias.service_key,"bench/server-alias") && alias.vip==htonl(0x0a600002) &&
+        alias.vip_port==9090 && alias.session==rx.session);
     peer_node_pool_rpc_release(&alias);
     assert(peer_node_pool_rpc_source(src,info[1].slot,info[1].instance,&origin,
-        endpoint,8080,endpoint,8080,&rejected)==EACCES);
+        htonl(0x0a600002),8080,endpoint,8080,&rejected)==EACCES);
     assert(peer_node_pool_rpc_source(src,info[1].slot,info[1].instance,&origin,vip,80,endpoint,8080,&rejected)==EACCES);
     assert(peer_node_pool_rpc_source(src,info[1].slot,info[1].instance,&origin,vip,8080,endpoint,9090,&rejected)==EACCES);
     struct peer_flow_origin forged=origin;strcpy(forged.pod_uid,rpc_dst);
     assert(peer_node_pool_rpc_source(src,info[1].slot,info[1].instance,&forged,vip,8080,endpoint,8080,&rejected)==EACCES);
     forged=origin;forged.generation++;
     assert(peer_node_pool_rpc_source(src,info[1].slot,info[1].instance,&forged,vip,8080,endpoint,8080,&rejected)==EACCES);
-    assert(peer_node_pool_rpc_destination(dst,info[0].slot,info[0].instance,rpc_dst,rpc_dst,8080,rpc_service_uid,vip,8080,&rejected)==EACCES);
+    assert(peer_node_pool_rpc_destination(dst,info[0].slot,info[0].instance,rpc_dst,rpc_dst,8080,&rejected)==EACCES);
     struct peer_flow_origin local_origin=register_rpc(authority[0],0,rpc_local,"10.1.0.3",102,7);
     /* Intra-node routing has no RDMA lane to supply an owner. It must still
      * preserve the caller Wi, including when Wi is not zero. */
@@ -255,11 +247,11 @@ static void rpc_contract(struct peer_node_pool *p[2],struct peer_authority *auth
     for(unsigned s=0;s<2;s++) assert(peer_authority_adopt(authority[s],doc,bytes,keys)==DMESH_TOPOLOGY_ADOPTED);
     (void)register_rpc(authority[0],0,rpc_new,"10.1.0.1",200,8);
     assert(!peer_node_pool_rpc_active(&tx) && !peer_node_pool_rpc_active(&rx) && !peer_node_pool_rpc_active(&backend));
-    assert(peer_node_pool_rpc_destination(dst,info[0].slot,info[0].instance,rpc_src,rpc_dst,8080,rpc_service_uid,vip,8080,&rejected)==EACCES);
+    assert(peer_node_pool_rpc_destination(dst,info[0].slot,info[0].instance,rpc_src,rpc_dst,8080,&rejected)==EACCES);
     struct peer_node_rpc new_tx,new_rx;
     assert(!peer_node_pool_rpc_source(src,info[1].slot,info[1].instance,&origin,vip,8080,endpoint,8080,&new_tx));
     assert(!strcmp(new_tx.destination.uid,rpc_new));
-    assert(!peer_node_pool_rpc_destination(dst,info[0].slot,info[0].instance,rpc_src,rpc_new,8080,rpc_service_uid,vip,8080,&new_rx));
+    assert(!peer_node_pool_rpc_destination(dst,info[0].slot,info[0].instance,rpc_src,rpc_new,8080,&new_rx));
     assert(new_rx.session==200 && new_rx.generation==8 && rx.session==100);
     peer_authority_retire_session(authority[1],101,1);assert(!peer_node_pool_rpc_active(&new_tx));
     struct peer_node_rpc *pins[]={&tx,&rx,&backend,&new_tx,&new_rx};
@@ -335,7 +327,7 @@ int main(int argc,char **argv)
         "pod=%s,node-a,bench,default,10.1.0.3,local-caller\n"
         "service=bench/server,10.96.0.1:8080,55555555-5555-5555-5555-555555555555\n"
         "endpoint=bench/server,%s\n"
-        "service=bench/server-alias,10.96.0.2:8080,66666666-6666-6666-6666-666666666666\n"
+        "service=bench/server-alias,10.96.0.2:9090,66666666-6666-6666-6666-666666666666\n"
         "endpoint=bench/server-alias,%s\n",rpc_src,rpc_dst,rpc_local,rpc_dst,rpc_dst);
     n+=(size_t)sprintf(base+n,"function=node-b,305,%s,caller,-\n"
         "function=node-a,306,%s,backend,server\n",rpc_src,rpc_dst);

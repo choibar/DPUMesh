@@ -4,6 +4,7 @@
 #include "object.h"
 #include "../peer/local_control_session.h"
 #include "../peer/peer_identity.h"
+#include "../peer/peer_p2c.h"
 #include <arpa/inet.h>
 #include <errno.h>
 #include <limits.h>
@@ -116,6 +117,7 @@ struct dmesh_dispatcher {
     const struct dmesh_dispatch_peer_ops *peer_ops;
     void *peer_node;
     size_t count, cursor;
+    bool p2c;
     uint32_t next_backend_token;
     /* controls[0, count) pair with the workers; controls[count,
      * control_count) serve dedicated host functions' representors. */
@@ -808,6 +810,8 @@ static void flowstat_due(struct dmesh_dispatcher *d)
 
 static int select_worker(struct dmesh_dispatcher *d,const struct dmesh_flow_spec *f,size_t cursor)
 {
+    if (d->p2c && !f->migration)
+        return peer_stride_select(d->loads, d->count, cursor);
     if (d->flowstat_ms && d->policy.select==dmesh_placement_least_instructions.select &&
         d->peer_ops && d->peer_ops->load_select) {
         int selected=d->peer_ops->load_select(d->peer_node,f,d->loads,d->count,cursor);
@@ -1169,7 +1173,7 @@ void dmesh_dispatcher_request(struct objects *o, struct dmesh_session *s,
     }
     ++d->loads[owner].assigned;
     ++d->loads[owner].opening;
-    if (!backend) d->cursor = ((size_t)owner + 1) % d->count;
+    if (!backend) d->cursor = d->p2c ? peer_stride_next(owner, d->count) : ((size_t)owner + 1) % d->count;
     if (!backend) backend_follow(d, (size_t)owner);
     s->generation[idx] = h->generation;
     s->closed[idx] = false;
@@ -1656,7 +1660,10 @@ doca_error_t dmesh_dispatcher_start_functions(struct objects **controls, struct 
                 d->migrate_source_busy_min_permille, d->migrate_busy_diff_min_permille);
     d->flowstat_ms = env_u64("DMESH_FLOWSTAT_MS", 1000);
     d->flowstat_log = env_u64("DMESH_FLOWSTAT_LOG", 0) != 0;
-    d->worker_instr = env_u64("DMESH_WORKER_INSTR", 0) != 0;
+    const char *peer_device = getenv("DPUMESH_PEER_RDMA_DEVICE");
+    const char *peer_pool = getenv("DPUMESH_PEER_POOL");
+    d->p2c = peer_device && *peer_device && peer_pool && !strcmp(peer_pool, "node-h2") && peer_p2c_mode() == 1;
+    d->worker_instr = env_u64("DMESH_WORKER_INSTR", d->p2c) != 0;
     d->scale_after_ms = env_u64("DMESH_SCALE_AFTER_MS", 0);
     d->scale_in_after_ms = env_u64("DMESH_SCALE_IN_AFTER_MS", 0);
     d->scale_count = (unsigned)env_u64("DMESH_SCALE_COUNT", 2);
@@ -1703,7 +1710,6 @@ doca_error_t dmesh_dispatcher_start_functions(struct objects **controls, struct 
     }
     for (size_t i = 0; i < function_count; ++i) functions[i]->dispatcher = d;
     d->peer_ops = configured_peer_ops;
-    const char *peer_device = getenv("DPUMESH_PEER_RDMA_DEVICE");
     if ((peer_device && *peer_device && !d->peer_ops) ||
         (d->peer_ops && d->peer_ops->start(d->local_control, workers, count, &d->peer_node))) {
         for (size_t i = 0; i < count; ++i) { controls[i]->dispatcher = NULL; workers[i]->mailbox = NULL; }
