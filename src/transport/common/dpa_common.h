@@ -243,6 +243,10 @@ struct dpa_mux_ctx {
 	uint64_t fifo_us[DMESH_MUX_FIFO];  /* __dpa_thread_time() at submission */
 	struct dpa_mux_ring_cfg cfg[DMESH_MUX_RINGS];
 	uint64_t released[DMESH_MUX_RINGS]; /* DPA: each ring's last release read */
+	/* ARM, set before run. DMESH_MUX_TAILS=each (a measurement of what the
+	 * table saves, not a DPUMesh mode): a pass reads each open ring's own
+	 * producer_tail, one host read per ring, instead of the table's lines. */
+	uint64_t tails_each;
 };
 
 _Static_assert(sizeof(struct dpa_mux_ring_cfg) == 128 && offsetof(struct dpa_mux_ring_cfg, slot) == 64,

@@ -408,7 +408,15 @@ static void mux_pass(struct dpa_mux_ctx *m, uint64_t now)
     uint32_t tails[DMESH_MUX_RINGS];
 
     __dpa_thread_window_read_inv();
-    for (uint32_t l = 0; l < DMESH_TAILS_LINES; l++) {
+    if (m->tails_each) {
+        for (uint32_t r = 0; r < DMESH_MUX_RINGS; r++) {
+            if (!(m->s.open_mask & (1ull << r)))
+                continue;
+            tails[r] = (uint32_t)mux_ctrl(&m->cfg[r])->producer_tail;
+            m->s.tail_reads++;
+        }
+    }
+    for (uint32_t l = 0; !m->tails_each && l < DMESH_TAILS_LINES; l++) {
         const volatile uint32_t *line;
 
         if (((m->s.open_mask >> (l * DMESH_TAILS_PER_LINE)) & ((1ull << DMESH_TAILS_PER_LINE) - 1)) == 0)

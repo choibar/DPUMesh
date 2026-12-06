@@ -113,6 +113,20 @@ int dmesh_dpa_mux_threads(void)
     return threads;
 }
 
+/* DMESH_MUX_TAILS=each (a measurement, not a DPUMesh mode): every pass reads each
+ * open ring's own producer_tail instead of the session's tail table. Read once. */
+static uint64_t mux_tails_each(void)
+{
+    static int each = -1;
+    if (each < 0) {
+        const char *env = getenv("DMESH_MUX_TAILS");
+        each = env != NULL && strcmp(env, "each") == 0;
+        if (each)
+            DOCA_LOG_INFO("DPA mux: DMESH_MUX_TAILS=each, a pass reads each open ring's producer_tail");
+    }
+    return (uint64_t)each;
+}
+
 /* A worker's consumer slot. Without a dispatcher a session lives on one worker. */
 static unsigned worker_of(const struct objects *objs)
 {
@@ -509,6 +523,7 @@ static doca_error_t pod_start(struct dmesh_pod_thread *p, struct objects *objs,
     ctx->producer = producer;
     ctx->producer_comp = producer_comp;
     ctx->tails = tails_arr;
+    ctx->tails_each = mux_tails_each();
     ctx->status = status;
     ctx->status_addr = (uint64_t)(uintptr_t)p->status;
     result = DMESH_DPA_CALL(doca_dpa_h2d_memcpy(th->dpa, th->local_storage, ctx, sizeof(*ctx)));
