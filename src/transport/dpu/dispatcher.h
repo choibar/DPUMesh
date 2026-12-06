@@ -49,6 +49,10 @@ void dmesh_dispatch_worker_flush(struct objects *);
 /* Slots the dispatcher asked to drain for migration (GOAWAY); each is
  * returned once. Returns the count written to slots (at most max). */
 int dmesh_dispatch_worker_take_migrations(struct objects *, int32_t *slots, int max);
+/* DMESH_AUTOSCALE: how often the worker reports its thread's load (0 = never),
+ * and the report: the instructions per second it retired over that period. */
+uint64_t dmesh_dispatch_worker_load_period_ms(struct objects *);
+void dmesh_dispatch_worker_load(struct objects *, uint64_t instr_ps);
 /* The proxy's statistics of the client connection on slot, DMESH_FLOW_STATS
  * cumulative counters: requests, CPU ns, residence ns, backend ns,
  * instructions. Sampled by the dispatcher every DMESH_FLOWSTAT_MS for flow

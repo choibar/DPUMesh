@@ -75,12 +75,36 @@ func scaleAddresses(target string, count int) []resolver.Address {
 	return out
 }
 
-type scaleBuilder struct{}
+// scaleBuilder builds the scale resolver for Scheme or, with scheme set, for
+// another scheme's targets that are an "<ip>:<port>" service address.
+type scaleBuilder struct{ scheme string }
 
-func (scaleBuilder) Scheme() string { return Scheme }
+func (b scaleBuilder) Scheme() string {
+	if b.scheme == "" {
+		return Scheme
+	}
+	return b.scheme
+}
 
-func (scaleBuilder) Build(t resolver.Target, cc resolver.ClientConn, _ resolver.BuildOptions) (resolver.Resolver, error) {
+// serviceAddress reports whether target is "<ip>:<port>" with a literal IP.
+func serviceAddress(target string) bool {
+	host, _, err := net.SplitHostPort(target)
+	if err != nil || net.ParseIP(host) == nil {
+		return false
+	}
+	_, err = splitTarget(target)
+	return err == nil
+}
+
+func (b scaleBuilder) Build(t resolver.Target, cc resolver.ClientConn, opts resolver.BuildOptions) (resolver.Resolver, error) {
 	target := t.Endpoint()
+	if b.scheme != "" && !serviceAddress(target) {
+		// Not a service address: the scheme's registered resolver names it.
+		if g := resolver.Get(b.scheme); g != nil {
+			return g.Build(t, cc, opts)
+		}
+		return nil, fmt.Errorf("dmeshgrpc: no resolver for scheme %q", b.scheme)
+	}
 	if _, err := splitTarget(target); err != nil {
 		return nil, err
 	}
