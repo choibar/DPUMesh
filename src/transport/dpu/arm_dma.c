@@ -24,6 +24,18 @@ int dmesh_arm_dma_mode(void)
     return mode;
 }
 
+int dmesh_arm_sleep_on(void)
+{
+    static int on = -1;
+
+    if (on < 0) {
+        const char *v = getenv("DMESH_ARM_SLEEP");
+
+        on = v != NULL && strcmp(v, "1") == 0 && (dmesh_arm_dma_mode() & DMESH_ARM_FWD) != 0;
+    }
+    return on;
+}
+
 #ifdef DOCA_ARCH_DPU
 
 #include <time.h>
@@ -34,7 +46,9 @@ int dmesh_arm_dma_mode(void)
 #include <doca_log.h>
 #include <doca_mmap.h>
 #include <doca_pe.h>
+#include <doca_sync_event.h>
 
+#include "arm_wake_proto.h"
 #include "buffer.h"
 #include "comch_common.h"
 #include "dma.h"
@@ -67,13 +81,18 @@ DOCA_LOG_REGISTER(ARM_DMA);
 #define SC_SE        (SC_CUR + 64u)              /* ARM_RQ x 8 B: wake word values */
 #define SC_RDESC     (SC_SE + ARM_RQ * 8u)       /* ARM_RQ x 16 B: reverse descriptors */
 #define SC_SESS      ((size_t)DMESH_MAX_CONNECTIONS * ARM_SLOT)  /* ARM_SESS x 128 B: tail lines */
-#define SC_BYTES     (SC_SESS + (size_t)ARM_SESS * 128u)
+#define SC_FLAG      (SC_SESS + (size_t)ARM_SESS * 128u)   /* ARM_SESS x 64 B: sleep word values */
+#define SC_BYTES     (SC_FLAG + (size_t)ARM_SESS * 64u)
+#define ARM_IDLE_US  50u                         /* DMESH_ARM_IDLE_US: still tails before a poller sleeps */
 _Static_assert(SC_RDESC + ARM_RQ * 16u <= ARM_SLOT, "a slot's scratch");
 _Static_assert(sizeof(struct dma_desc) == 64 && sizeof(struct dma_ring_ctrl) == 64, "host ring layout");
 _Static_assert(offsetof(struct dma_ring_ctrl, consumer_head) == 8 && offsetof(struct dma_ring_ctrl, error) == 24,
                "the write-back covers consumer_head, completed_bytes and error");
 _Static_assert(sizeof(struct dmesh_push_desc) == 16 && sizeof(struct dmesh_push_cursor) == 32, "push layout");
 _Static_assert(DMESH_MUX_RINGS == 32 && DMESH_TAILS_BYTES == 128, "two tail lines of sixteen rings");
+_Static_assert(DMESH_ARM_SLEEP_OFF(0) >= DMESH_TAILS_BYTES &&
+               DMESH_ARM_SLEEP_OFF(DMESH_ARM_SLEEP_WORKERS - 1) + 8u <= DMESH_EC_SE_OFF(0),
+               "sleep words between the tails and the slots' sync event words");
 
 /* Operation counters of a worker, logged when a flow ends. */
 enum {
@@ -88,10 +107,22 @@ enum {
     C_RSE,           /* wake word writes */
     C_RCUR,          /* cursor reads */
     C_RROOM_WAIT,    /* batches held back by the host's room */
+    C_SLEEP,         /* DMESH_ARM_SLEEP: a session's poller went to sleep */
+    C_WAKE,          /* ... a host post woke the worker (slot event) */
+    C_FLAG,          /* ... sleep word writes */
     C_N
 };
 
-enum arm_kind { K_FCOPY, K_FDESC, K_FCTRL, K_RDATA, K_RDESC, K_RSE, K_RCUR, K_POLL };
+enum arm_kind { K_FCOPY, K_FDESC, K_FCTRL, K_RDATA, K_RDESC, K_RSE, K_RCUR, K_POLL, K_FLAG };
+
+/* DMESH_ARM_SLEEP: a session's poller. AWAKE reads the tails again as soon as
+ * a read completed. Once they stayed still ARM_IDLE_US it writes the sleep
+ * word (ARMING), reads the tails once more after the word landed (CHECK), and
+ * sleeps if they still had not moved (ASLEEP). The host stores a tail, then
+ * reads the word: of a post and that last read, one sees the other. A post
+ * that saw the word sets its slot's event; the event, or a new ring, wakes
+ * the poller, which clears the word and reads again. */
+enum { SL_AWAKE, SL_ARMING, SL_CHECK, SL_ASLEEP };
 
 struct arm_worker;
 
@@ -118,6 +149,25 @@ struct arm_session {
     struct dmesh_conn *ring_conn[DMESH_MUX_RINGS];
     uint32_t open_mask;
     unsigned rings;
+    /* DMESH_ARM_SLEEP */
+    struct arm_op flag;              /* the worker's sleep word in the page; one write in flight */
+    uint8_t sl;
+    bool wake_req;                   /* woken while ARMING or CHECK */
+    bool clear_req;                  /* woken while a write of the word was in flight */
+    bool no_sleep;                   /* a write of the word failed: the poller stays awake */
+    uint64_t last_hit_ns;
+};
+
+/* DMESH_ARM_SLEEP: a connection slot's event, which the host sets when its
+ * post found the worker's poller asleep. */
+struct aw_slot {
+    struct arm_worker *w;
+    unsigned idx;
+    struct doca_sync_event *se;
+    const uint8_t *desc;
+    size_t desc_len;
+    bool waiting;
+    uint16_t tag;
 };
 
 struct arm_worker {
@@ -129,6 +179,11 @@ struct arm_worker {
     struct arm_session s[ARM_SESS];
     uint64_t wid, publishes;
     uint64_t n[C_N];
+    /* DMESH_ARM_SLEEP */
+    uint64_t idle_ns;
+    struct doca_mmap *aw_mmap;       /* the slots' event words */
+    uint8_t *aw_words;
+    struct aw_slot aw[DMESH_MAX_CONNECTIONS];
 };
 
 struct fwd_ent { uint32_t pos, len; bool done, ok; };
@@ -312,9 +367,10 @@ static void log_counts(const struct arm_worker *w)
 
     DOCA_LOG_INFO("Arm DMA worker %d: tail reads %lu (moved %lu), descriptor reads %lu, forward copies %lu, "
                   "ctrl writes %lu, staging waits %lu; reverse copies %lu, descriptor writes %lu, word writes %lu, "
-                  "cursor reads %lu, room waits %lu",
+                  "cursor reads %lu, room waits %lu; sleeps %lu, host wakes %lu, sleep word writes %lu",
                   w->objs->worker_idx, n[C_POLL], n[C_POLL_HIT], n[C_FDESC], n[C_FCOPY], n[C_FCTRL],
-                  n[C_FSTAGE_WAIT], n[C_RCOPY], n[C_RDESC], n[C_RSE], n[C_RCUR], n[C_RROOM_WAIT]);
+                  n[C_FSTAGE_WAIT], n[C_RCOPY], n[C_RDESC], n[C_RSE], n[C_RCUR], n[C_RROOM_WAIT],
+                  n[C_SLEEP], n[C_WAKE], n[C_FLAG]);
 }
 
 static doca_error_t worker_get(struct objects *objs, bool polls, struct arm_worker **out)
@@ -338,11 +394,13 @@ static doca_error_t worker_get(struct objects *objs, bool polls, struct arm_work
         objs->arm = (struct dmesh_arm_worker *)w;
     }
     if (polls && w->dma == NULL) {
-        r = dma_open(objs, ARM_SESS, &w->dma, &w->inv);
+        r = dma_open(objs, (dmesh_arm_sleep_on() ? 2u : 1u) * ARM_SESS, &w->dma, &w->inv);
         for (unsigned i = 0; r == DOCA_SUCCESS && i < ARM_SESS; i++) {
             w->s[i].w = w;
             w->s[i].shadow = (volatile uint32_t *)(w->scratch + SC_SESS + (size_t)i * 128u);
             r = op_alloc(w->dma, w->inv, &w->s[i].poll, &w->s[i], K_POLL, (uint16_t)i);
+            if (r == DOCA_SUCCESS && dmesh_arm_sleep_on())
+                r = op_alloc(w->dma, w->inv, &w->s[i].flag, &w->s[i], K_FLAG, (uint16_t)i);
         }
         if (r != DOCA_SUCCESS)
             return r;               /* left allocated: the worker fails its start */
@@ -570,20 +628,22 @@ static void fwd_copy(struct dmesh_arm_conn *ac)
     }
 }
 
-/* The session's line said the ring's tail is t32 (its low 32 bits). */
-static void fwd_tail(struct dmesh_arm_conn *ac, uint32_t t32)
+/* The session's line said the ring's tail is t32 (its low 32 bits); true if
+ * it moved. */
+static bool fwd_tail(struct dmesh_arm_conn *ac, uint32_t t32)
 {
     uint32_t ahead = t32 - (uint32_t)ac->f.tail;
 
     if (ac->stopped || ac->f.closing || ac->f.error != 0 || ahead == 0)
-        return;
+        return false;
     if (ahead > DMA_RING_SIZE || ac->f.tail + ahead - ac->f.complete > DMA_RING_SIZE) {
         fwd_fail(ac, DMESH_MUX_ERR_TAIL);
-        return;
+        return false;
     }
     ac->f.tail += ahead;
     ac->w->n[C_POLL_HIT]++;
     fwd_read(ac);
+    return true;
 }
 
 static void fwd_desc_done(struct dmesh_arm_conn *ac, uint16_t sidx, bool ok)
@@ -660,18 +720,101 @@ static void poll_kick(struct arm_session *s)
 static void session_retire(struct arm_session *s)
 {
     op_put(&s->poll);
+    op_put(&s->flag);
     if (s->tails != NULL)
         (void)doca_mmap_destroy(s->tails);
     s->tails = NULL;
     s->used = s->retiring = false;
     s->rings = 0;
     s->open_mask = 0;
+    s->sl = SL_AWAKE;
+    s->wake_req = s->clear_req = s->no_sleep = false;
+}
+
+/*
+ * DMESH_ARM_SLEEP: the poller's sleep (enum SL_*).
+ */
+
+/* The worker's sleep word in the session's page: 1 asleep, 0 awake. */
+static void flag_write(struct arm_session *s, uint64_t v)
+{
+    unsigned i = (unsigned)(s - s->w->s);
+    volatile uint64_t *src = (volatile uint64_t *)(s->w->scratch + SC_FLAG + (size_t)i * 64u);
+
+    *src = v;
+    if (op_submit(&s->flag, s->w->scratch_mmap, (const void *)src, s->tails,
+                  s->tails_host + DMESH_ARM_SLEEP_OFF(s->w->objs->worker_idx), 8u) != DOCA_SUCCESS) {
+        DOCA_LOG_ERR("Arm DMA worker %d: sleep word write not submitted; the session's poller stays awake",
+                     s->w->objs->worker_idx);
+        s->no_sleep = true;
+        s->sl = SL_AWAKE;
+        return;
+    }
+    s->w->n[C_FLAG]++;
+}
+
+static void session_awake(struct arm_session *s)
+{
+    s->sl = SL_AWAKE;
+    s->wake_req = false;
+    s->last_hit_ns = now_ns();
+    if (s->flag.busy)
+        s->clear_req = true;
+    else
+        flag_write(s, 0);
+    poll_kick(s);
+}
+
+/* A host post that found the word set, or a new ring. */
+static void session_wake(struct arm_session *s)
+{
+    if (!s->used || s->retiring)
+        return;
+    if (s->sl == SL_ASLEEP)
+        session_awake(s);
+    else if (s->sl == SL_ARMING || s->sl == SL_CHECK)
+        s->wake_req = true;
+}
+
+static void flag_done(struct arm_session *s, bool ok)
+{
+    if (s->retiring) {
+        if (!s->poll.busy)
+            session_retire(s);
+        return;
+    }
+    if (!ok) {
+        DOCA_LOG_ERR("Arm DMA worker %d: sleep word write failed; the session's poller stays awake",
+                     s->w->objs->worker_idx);
+        s->no_sleep = true;
+        s->sl = SL_AWAKE;
+        poll_kick(s);
+        return;
+    }
+    if (s->clear_req) {
+        s->clear_req = false;
+        flag_write(s, 0);
+        return;
+    }
+    if (s->sl != SL_ARMING)
+        return;
+    if (s->wake_req) {
+        session_awake(s);
+        return;
+    }
+    /* The word landed: one more read sees a post the host made before
+     * reading it. */
+    s->sl = SL_CHECK;
+    poll_kick(s);
 }
 
 static void poll_done(struct arm_session *s, bool ok)
 {
+    bool hit = false;
+
     if (s->retiring) {
-        session_retire(s);
+        if (!s->flag.busy)
+            session_retire(s);
         return;
     }
     if (!ok) {
@@ -686,9 +829,154 @@ static void poll_done(struct arm_session *s, bool ok)
         struct dmesh_conn *conn = s->ring_conn[r];
 
         if (conn != NULL && conn->arm != NULL)
-            fwd_tail(conn->arm, s->shadow[r]);
+            hit |= fwd_tail(conn->arm, s->shadow[r]);
+    }
+    if (dmesh_arm_sleep_on() && !s->no_sleep) {
+        uint64_t now = now_ns();
+
+        if (hit)
+            s->last_hit_ns = now;
+        if (s->sl == SL_CHECK) {
+            if (hit || s->wake_req) {
+                session_awake(s);
+            } else {
+                s->sl = SL_ASLEEP;
+                s->w->n[C_SLEEP]++;
+            }
+            return;
+        }
+        if (s->sl == SL_AWAKE && now - s->last_hit_ns >= s->w->idle_ns && !s->flag.busy) {
+            s->sl = SL_ARMING;
+            s->wake_req = false;
+            flag_write(s, 1);
+            if (s->sl == SL_ARMING)
+                return;
+        }
     }
     poll_kick(s);
+}
+
+/* A slot's event: wait for a value other than the last one read. */
+static void aw_wait_done(struct doca_sync_event_task_wait_neq *task, union doca_data ud, union doca_data cd);
+
+static void aw_wait(struct aw_slot *a, uint64_t value)
+{
+    struct doca_sync_event_task_wait_neq *task;
+    doca_error_t r;
+
+    if (a->waiting)
+        return;
+    r = doca_sync_event_task_wait_neq_alloc_init(a->se, value, ~0ull, (union doca_data){.ptr = a}, &task);
+    if (r == DOCA_SUCCESS) {
+        r = doca_task_submit(doca_sync_event_task_wait_neq_as_doca_task(task));
+        if (r != DOCA_SUCCESS)
+            doca_task_free(doca_sync_event_task_wait_neq_as_doca_task(task));
+    }
+    if (r != DOCA_SUCCESS) {
+        DOCA_LOG_ERR("Arm DMA worker %d slot %u: wake wait not submitted: %s", a->w->objs->worker_idx, a->idx,
+                     doca_error_get_name(r));
+        return;
+    }
+    a->waiting = true;
+}
+
+/* A host post found its worker's poller asleep: wake the flow's session (all
+ * of the worker's, if the flow left it meanwhile). */
+static void aw_wait_done(struct doca_sync_event_task_wait_neq *task, union doca_data ud, union doca_data cd)
+{
+    struct aw_slot *a = ud.ptr;
+    struct arm_worker *w = a->w;
+    uint64_t v = *(volatile uint64_t *)(w->aw_words + (size_t)a->idx * 64u);
+    struct dmesh_arm_conn *ac = w->objs->conns[a->idx].arm;
+
+    (void)cd;
+    doca_task_free(doca_sync_event_task_wait_neq_as_doca_task(task));
+    a->waiting = false;
+    w->n[C_WAKE]++;
+    if (ac != NULL && ac->fwd_open && ac->f.s != NULL)
+        session_wake(ac->f.s);
+    else
+        for (unsigned i = 0; i < ARM_SESS; i++)
+            session_wake(&w->s[i]);
+    aw_wait(a, v);
+}
+
+static void aw_wait_failed(struct doca_sync_event_task_wait_neq *task, union doca_data ud, union doca_data cd)
+{
+    struct aw_slot *a = ud.ptr;
+
+    (void)cd;
+    doca_task_free(doca_sync_event_task_wait_neq_as_doca_task(task));
+    a->waiting = false;
+    DOCA_LOG_ERR("Arm DMA worker %d slot %u: wake wait failed", a->w->objs->worker_idx, a->idx);
+}
+
+/* One event per connection slot, its word in the worker's memory, a wait on
+ * it always posted on the worker's data PE (host_fwd.c makes the same). */
+static doca_error_t aw_init(struct arm_worker *w)
+{
+    struct objects *objs = w->objs;
+    const char *step = "", *idle = getenv("DMESH_ARM_IDLE_US");
+    doca_error_t r;
+
+    if (w->aw_mmap != NULL)
+        return DOCA_SUCCESS;
+    if (objs->worker_idx < 0 || (unsigned)objs->worker_idx >= DMESH_ARM_SLEEP_WORKERS)
+        return DOCA_ERROR_INVALID_VALUE;
+    w->idle_ns = (uint64_t)(idle != NULL && *idle != '\0' ? strtoul(idle, NULL, 10) : ARM_IDLE_US) * 1000ull;
+#define AW_TRY(call, name) do { step = name; if ((r = (call)) != DOCA_SUCCESS) goto fail; } while (0)
+    AW_TRY(alloc_buffer_and_set_mmap(&w->aw_mmap, objs->dev, (void **)&w->aw_words,
+                                     (size_t)DMESH_MAX_CONNECTIONS * 64u, DOCA_ACCESS_FLAG_PCI_READ_WRITE),
+           "event words");
+    memset(w->aw_words, 0, (size_t)DMESH_MAX_CONNECTIONS * 64u);
+    for (unsigned i = 0; i < DMESH_MAX_CONNECTIONS; i++) {
+        struct aw_slot *a = &w->aw[i];
+        struct doca_ctx *ctx;
+
+        a->w = w;
+        a->idx = i;
+        AW_TRY(doca_sync_event_create(&a->se), "event create");
+        AW_TRY(doca_sync_event_add_publisher_location_remote_pci(a->se), "event publisher");
+        AW_TRY(doca_sync_event_add_subscriber_location_cpu(a->se, objs->dev), "event subscriber");
+        AW_TRY(doca_sync_event_set_addr(a->se, (uint64_t *)(uintptr_t)(w->aw_words + (size_t)i * 64u)), "event word");
+        ctx = doca_sync_event_as_ctx(a->se);
+        AW_TRY(doca_pe_connect_ctx(objs->consumer_pe, ctx), "event PE");
+        AW_TRY(doca_sync_event_task_wait_neq_set_conf(a->se, aw_wait_done, aw_wait_failed, 2), "event wait");
+        AW_TRY(doca_ctx_start(ctx), "event start");
+        AW_TRY(doca_sync_event_export_to_remote_pci(a->se, objs->dev, &a->desc, &a->desc_len), "event export");
+        aw_wait(a, 0);
+    }
+#undef AW_TRY
+    DOCA_LOG_INFO("Arm DMA: worker %d sleeps after %lu us of still tails; %u slot events (export %zu B)",
+                  objs->worker_idx, (unsigned long)(w->idle_ns / 1000ull), DMESH_MAX_CONNECTIONS, w->aw[0].desc_len);
+    return DOCA_SUCCESS;
+fail:
+    DOCA_LOG_ERR("Arm DMA worker %d: sleep: %s failed: %s", objs->worker_idx, step, doca_error_get_name(r));
+    return r;                      /* left allocated: the worker fails its start */
+}
+
+size_t dmesh_arm_wake_ready(struct dmesh_conn *conn, uint8_t *out, size_t cap)
+{
+    struct arm_worker *w = (struct arm_worker *)conn->objs->arm;
+    struct dmesh_arm_wake_ready *m = (struct dmesh_arm_wake_ready *)out;
+    struct aw_slot *a;
+    size_t len;
+
+    if (w == NULL || w->aw_mmap == NULL)
+        return 0;
+    a = &w->aw[slot_of(conn)];
+    len = sizeof(*m) + a->desc_len;
+    if (len > cap) {
+        DOCA_LOG_ERR("flow %u: wake READY of %zu B exceeds %zu B", conn->flow_id, len, cap);
+        return 0;
+    }
+    memset(m, 0, sizeof(*m));
+    m->magic = DMESH_ARM_WAKE_MAGIC;
+    m->tag = a->tag;
+    m->sleep_off = DMESH_ARM_SLEEP_OFF(conn->objs->worker_idx);
+    m->se_desc_len = (uint32_t)a->desc_len;
+    memcpy(m->descs, a->desc, a->desc_len);
+    return len;
 }
 
 static doca_error_t session_get(struct arm_worker *w, struct dmesh_conn *conn, struct arm_session **out)
@@ -726,6 +1014,8 @@ static doca_error_t session_get(struct arm_worker *w, struct dmesh_conn *conn, s
         r = doca_mmap_get_memrange(s->tails, &base, &len);
     if (r == DOCA_SUCCESS && len < DMESH_TAILS_BYTES)
         r = DOCA_ERROR_INVALID_VALUE;
+    if (r == DOCA_SUCCESS && dmesh_arm_sleep_on() && len < DMESH_ARM_SLEEP_OFF(w->objs->worker_idx) + 8u)
+        r = DOCA_ERROR_INVALID_VALUE;
     if (r != DOCA_SUCCESS) {
         if (s->tails != NULL)
             (void)doca_mmap_destroy(s->tails);
@@ -740,6 +1030,11 @@ static doca_error_t session_get(struct arm_worker *w, struct dmesh_conn *conn, s
     s->rings = 0;
     s->open_mask = 0;
     memset(s->ring_conn, 0, sizeof(s->ring_conn));
+    s->sl = SL_AWAKE;
+    s->wake_req = s->clear_req = s->no_sleep = false;
+    s->last_hit_ns = now_ns();
+    if (dmesh_arm_sleep_on())
+        flag_write(s, 0);           /* an earlier poller of the page may have left it set */
     *out = s;
     return DOCA_SUCCESS;
 }
@@ -756,8 +1051,8 @@ static void session_leave(struct dmesh_arm_conn *ac)
         s->ring_conn[ac->f.ring] = NULL;
     ac->f.s = NULL;
     if (--s->rings == 0) {
-        if (s->poll.busy)
-            s->retiring = true;     /* the read in flight retires it */
+        if (s->poll.busy || s->flag.busy)
+            s->retiring = true;     /* the transfer in flight retires it */
         else
             session_retire(s);
     }
@@ -768,6 +1063,8 @@ doca_error_t dmesh_arm_fwd_init(struct objects *objs)
     struct arm_worker *w;
     doca_error_t r = worker_get(objs, true, &w);
 
+    if (r == DOCA_SUCCESS && dmesh_arm_sleep_on())
+        r = aw_init(w);
     if (r == DOCA_SUCCESS)
         DOCA_LOG_INFO("Arm DMA: worker %d copies host -> DPU itself (no DPA thread)", objs->worker_idx);
     return r;
@@ -825,6 +1122,15 @@ doca_error_t dmesh_arm_fwd_add(struct dmesh_conn *conn)
     conn->pending_tails = NULL;
     DOCA_LOG_INFO("Flow slot %u (flow %u): host -> DPU by the Arm core of worker %d", slot_of(conn), conn->flow_id,
                   w->objs->worker_idx);
+    if (dmesh_arm_sleep_on()) {
+        struct aw_slot *a = &w->aw[slot_of(conn)];
+
+        if (++a->tag == 0)
+            a->tag = 1;
+        session_wake(s);
+        if (s->sl != SL_AWAKE)
+            return DOCA_SUCCESS;     /* the wake reads the new ring's tail */
+    }
     poll_kick(s);
     return DOCA_SUCCESS;
 }
@@ -1235,6 +1541,10 @@ static void task_done(struct doca_dma_task_memcpy *task, union doca_data ud, boo
     op_put(op);
     if (op->kind == K_POLL) {
         poll_done(op->owner, ok);
+        return;
+    }
+    if (op->kind == K_FLAG) {
+        flag_done(op->owner, ok);
         return;
     }
     ac = op->owner;

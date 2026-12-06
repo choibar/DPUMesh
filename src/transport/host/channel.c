@@ -28,6 +28,7 @@
 #include "ring.h"
 #include "session_protocol.h"
 #include "host_fwd_proto.h"
+#include "arm_wake_proto.h"
 #include "registration_client.h"
 
 /*
@@ -93,6 +94,17 @@ struct channel_dev {
 	 * (struct channel_hf), made with the first such flow. */
 	int hf_on;
 	struct channel_hf *hf;
+	/* DMESH_ARM_SLEEP on the DPU (struct channel_aw), made with the first
+	 * wake this process sends. */
+	struct channel_aw *aw;
+};
+
+/* The process's wakes of DPU workers whose pollers sleep: one PE, which only
+ * the waking thread progresses (under lock). */
+struct channel_aw {
+	pthread_mutex_t lock;
+	struct doca_pe *pe;
+	int failed;
 };
 
 /* The process's copies to the DPU: one DMA context on its own PE, which only
@@ -160,6 +172,14 @@ struct channel_conn {
 	uint32_t hf_len, hf_pos, hf_released, hf_bytes;
 	uint16_t hf_tag, hf_posts;
 	int hf_notify_busy;
+	/* DMESH_ARM_SLEEP on the DPU: READY said where the flow's worker's sleep
+	 * word is; a post that finds it set sets the slot's event. */
+	struct dmesh_arm_wake_ready *aw_ready;  /* READY's payload, until the first wake maps it */
+	volatile uint64_t *aw_sleep;        /* the word, in dev->tails */
+	struct doca_sync_event *aw_se;      /* the slot's event, imported */
+	int aw_set, aw_busy;
+	uint16_t aw_tag;
+	uint64_t aw_n;
 };
 
 /**
@@ -301,6 +321,20 @@ static void session_message(void *owner, const uint8_t *data, size_t len)
 			}
 			memcpy(conn->hf_ready, payload, h.payload_len);
 			conn->hf_ready_len = h.payload_len;
+			conn->ready = 1;
+		} else if (h.payload_len >= sizeof(struct dmesh_arm_wake_ready) &&
+			   ((const struct dmesh_arm_wake_ready *)payload)->magic == DMESH_ARM_WAKE_MAGIC) {
+			/* The flow's worker sleeps when idle: where its word is. */
+			const struct dmesh_arm_wake_ready *m = (const void *)payload;
+			if (sizeof(*m) + (size_t)m->se_desc_len > h.payload_len || m->sleep_off % 8u != 0 ||
+			    m->sleep_off < DMESH_TAILS_BYTES || m->sleep_off + 8u > DMESH_EC_SE_OFF(0) ||
+			    (conn->aw_ready = malloc(h.payload_len)) == NULL) {
+				conn->error = EPROTO;
+				break;
+			}
+			memcpy(conn->aw_ready, payload, h.payload_len);
+			conn->aw_tag = m->tag;
+			conn->aw_sleep = (volatile uint64_t *)((uint8_t *)dev->tails + m->sleep_off);
 			conn->ready = 1;
 		} else conn->ready = 1;
 		break;
@@ -1210,6 +1244,141 @@ static void hf_unmap(struct channel_conn *conn)
 
 /*
  * ---------------------------------------------------------------------------
+ * Wakes (DMESH_ARM_SLEEP on the DPU): the Arm core that polls this process's
+ * tails stops once they stayed still, after writing its sleep word into the
+ * tail table page and reading the tails once more. A post stores its tail,
+ * then reads the word; if set, it sets the flow slot's event on the DPU to a
+ * new value (the slot's tag, the flow's wakes), which wakes the worker. One
+ * set is in flight per flow, so the last value set is the last one read.
+ * ---------------------------------------------------------------------------
+ */
+
+static void aw_set_done(struct doca_sync_event_task_notify_set *task, union doca_data ud, union doca_data cd)
+{
+	struct channel_conn *conn = ud.ptr;
+	(void)cd;
+	conn->aw_busy = 0;
+	doca_task_free(doca_sync_event_task_notify_set_as_doca_task(task));
+}
+
+static void aw_set_failed(struct doca_sync_event_task_notify_set *task, union doca_data ud, union doca_data cd)
+{
+	DOCA_LOG_ERR("wake: event set failed");
+	((struct channel_conn *)ud.ptr)->dev->aw->failed = 1;
+	aw_set_done(task, ud, cd);
+}
+
+/* The process's PE, made once. */
+static struct channel_aw *aw_get(struct channel_dev *dev)
+{
+	static pthread_mutex_t make = PTHREAD_MUTEX_INITIALIZER;
+	struct channel_aw *aw;
+
+	pthread_mutex_lock(&make);
+	if (dev->aw == NULL && (aw = calloc(1, sizeof(*aw))) != NULL) {
+		pthread_mutex_init(&aw->lock, NULL);
+		if (doca_pe_create(&aw->pe) != DOCA_SUCCESS) {
+			DOCA_LOG_ERR("wake: PE");
+			free(aw);
+		} else {
+			dev->aw = aw;
+		}
+	}
+	pthread_mutex_unlock(&make);
+	return dev->aw;
+}
+
+#define AW_SPIN(aw, cond) ({ \
+	uint64_t _deadline = hf_now_ns() + HF_SPIN_NS; int _rc = 0; \
+	while (!(cond)) { \
+		(void)doca_pe_progress((aw)->pe); \
+		if ((aw)->failed || hf_now_ns() > _deadline) { _rc = -1; break; } \
+	} _rc; })
+
+/* The slot's event, from READY. Under aw->lock. */
+static int aw_map(struct channel_conn *conn, struct channel_aw *aw)
+{
+	const struct dmesh_arm_wake_ready *m = conn->aw_ready;
+	struct doca_ctx *ctx;
+	doca_error_t r;
+
+	if (m == NULL)
+		return -1;
+	r = doca_sync_event_create_from_export(conn->dev->dev, m->descs, m->se_desc_len, &conn->aw_se);
+	if (r == DOCA_SUCCESS) {
+		ctx = doca_sync_event_as_ctx(conn->aw_se);
+		r = doca_pe_connect_ctx(aw->pe, ctx);
+		if (r == DOCA_SUCCESS)
+			r = doca_sync_event_task_notify_set_set_conf(conn->aw_se, aw_set_done, aw_set_failed, 2);
+		if (r == DOCA_SUCCESS)
+			r = doca_ctx_start(ctx);
+	}
+	if (r != DOCA_SUCCESS) {
+		DOCA_LOG_ERR("wake: flow %u: the slot's event: %s", conn->flow_id, doca_error_get_name(r));
+		return -1;
+	}
+	conn->aw_set = 1;
+	return 0;
+}
+
+static int aw_wake(struct channel_conn *conn)
+{
+	struct channel_aw *aw = aw_get(conn->dev);
+	struct doca_sync_event_task_notify_set *task;
+	int rc = -1;
+
+	if (aw == NULL)
+		return -1;
+	pthread_mutex_lock(&aw->lock);
+	if (!conn->aw_set && aw_map(conn, aw) != 0)
+		goto out;
+	if (AW_SPIN(aw, !conn->aw_busy) != 0)
+		goto out;
+	if (doca_sync_event_task_notify_set_alloc_init(conn->aw_se, DMESH_ARM_WAKE_VALUE(conn->aw_tag, ++conn->aw_n),
+						       (union doca_data){.ptr = conn}, &task) != DOCA_SUCCESS)
+		goto out;
+	if (doca_task_submit(doca_sync_event_task_notify_set_as_doca_task(task)) != DOCA_SUCCESS) {
+		doca_task_free(doca_sync_event_task_notify_set_as_doca_task(task));
+		goto out;
+	}
+	conn->aw_busy = 1;
+	(void)doca_pe_progress(aw->pe);
+	rc = 0;
+out:
+	pthread_mutex_unlock(&aw->lock);
+	return rc;
+}
+
+/* The flow's event, once its last set completed. */
+static void aw_unmap(struct channel_conn *conn)
+{
+	struct channel_aw *aw = conn->dev->aw;
+
+	free(conn->aw_ready);
+	conn->aw_ready = NULL;
+	conn->aw_sleep = NULL;
+	if (!conn->aw_set || aw == NULL)
+		return;
+	pthread_mutex_lock(&aw->lock);
+	(void)AW_SPIN(aw, !conn->aw_busy);
+	if (conn->aw_se != NULL) {
+		struct doca_ctx *ctx = doca_sync_event_as_ctx(conn->aw_se);
+		enum doca_ctx_states state = DOCA_CTX_STATE_STOPPING;
+		(void)doca_ctx_stop(ctx);
+		for (int spins = 0; spins < CHANNEL_CTX_STOP_SPINS && state != DOCA_CTX_STATE_IDLE; ++spins) {
+			(void)doca_pe_progress(aw->pe);
+			if (doca_ctx_get_state(ctx, &state) != DOCA_SUCCESS)
+				break;
+		}
+		(void)doca_sync_event_destroy(conn->aw_se);
+		conn->aw_se = NULL;
+	}
+	conn->aw_set = 0;
+	pthread_mutex_unlock(&aw->lock);
+}
+
+/*
+ * ---------------------------------------------------------------------------
  * Connection
  * ---------------------------------------------------------------------------
  */
@@ -1228,6 +1397,7 @@ static int conn_teardown(struct channel_conn *conn)
 	 * the channel's ring region; all memory and the control PE belong to the
 	 * channel. */
 	hf_unmap(conn);
+	aw_unmap(conn);
 	free(conn->forward_ring);
 	free(conn);
 	return 0;
@@ -1581,6 +1751,13 @@ uint64_t channel_conn_post(struct channel_conn *conn, uint64_t addr, uint32_t by
 		return ring->head;
 	}
 	__atomic_store_n(conn->tail, (uint32_t)ring->head, __ATOMIC_RELEASE);
+	if (conn->aw_sleep != NULL) {
+		/* The tail, then the word: the worker writes the word, then reads
+		 * the tails once more, so one of the two sees the other. */
+		__atomic_thread_fence(__ATOMIC_SEQ_CST);
+		if (__atomic_load_n(conn->aw_sleep, __ATOMIC_ACQUIRE) != 0 && aw_wake(conn) != 0)
+			conn->error = EIO;
+	}
 	return ring->head;
 }
 

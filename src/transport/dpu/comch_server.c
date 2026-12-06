@@ -18,6 +18,7 @@
 #include "dma.h"
 #include "dpa_mux.h"
 #include "host_fwd.h"
+#include "arm_dma.h"
 #include "ec_rev.h"
 #include "ring.h"
 
@@ -1356,11 +1357,15 @@ dmesh_doca_conn_advance(struct dmesh_conn *conn)
 			conn->reverse_ready = true;
 		}
         if (conn->multiplexed && conn->reverse_ready && !conn->ready_sent) {
-            /* DMESH_HOST_FWD: READY tells the host where its copies go. */
+            /* DMESH_HOST_FWD: READY tells the host where its copies go;
+             * DMESH_ARM_SLEEP: where the worker's sleep word and the slot's
+             * wake event are. */
             uint8_t hf[DMESH_SESSION_MAX_PAYLOAD];
-            size_t hf_len = dmesh_host_fwd_on() ? dmesh_host_fwd_ready(conn, hf, sizeof(hf)) : 0;
+            bool carries = dmesh_host_fwd_on() || dmesh_arm_sleep_on();
+            size_t hf_len = dmesh_host_fwd_on() ? dmesh_host_fwd_ready(conn, hf, sizeof(hf)) :
+                            dmesh_arm_sleep_on() ? dmesh_arm_wake_ready(conn, hf, sizeof(hf)) : 0;
 
-            if (dmesh_host_fwd_on() && hf_len == 0) {
+            if (carries && hf_len == 0) {
                 conn->error_status = EIO;
                 goto error;
             }
