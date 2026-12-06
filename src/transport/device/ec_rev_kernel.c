@@ -174,6 +174,10 @@ static void ec_issue(struct dmesh_ec_tls *t, struct dmesh_ec_fq *q, uint32_t con
         const struct dmesh_ec_batch *b = &q->b[q->issued % DMESH_EC_FLOW_Q];
         uint64_t seq = q->issued + 1;
 
+        /* DMESH_EC_CURSOR=each (a measurement of what the cached cursor saves):
+         * read the host's cursor before every batch. */
+        if (t->cursor_each)
+            ec_cursor(t, q, now);
         if (!ec_room(q, seq, b->pos_len, b->cum_bytes)) {
             if (now - q->cur_us < q->cur_gap)
                 return;
@@ -221,6 +225,8 @@ static void ec_take(struct dmesh_ec_tls *t, uint64_t tail, uint64_t now)
         }
         q->b[q->tail % DMESH_EC_FLOW_Q] = (struct dmesh_ec_batch){pos_len, cum};
         q->tail = seq;
+        if (t->cursor_each && q->issued + 1 == seq)
+            ec_cursor(t, q, now);
         if (q->issued + 1 == seq && ec_room(q, seq, pos_len, cum)) {
             ec_start(t, q, conn, seq, pos_len, src);
             continue;

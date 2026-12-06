@@ -67,6 +67,21 @@ static uint64_t now_ns(void)
     return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
 }
 
+/* DMESH_EC_CURSOR=each (a measurement, not a DPUMesh mode): the reverse DPA thread
+ * reads the host's consumer cursor before every batch instead of caching it and
+ * reading it only when the cached value leaves too little room. Read once. */
+static uint64_t ec_cursor_each(void)
+{
+    static int each = -1;
+    if (each < 0) {
+        const char *env = getenv("DMESH_EC_CURSOR");
+        each = env != NULL && strcmp(env, "each") == 0;
+        if (each)
+            DOCA_LOG_INFO("Reverse DPA thread: DMESH_EC_CURSOR=each, the host cursor is read before every batch");
+    }
+    return (uint64_t)each;
+}
+
 static uint32_t slot_of(const struct dmesh_conn *conn)
 {
     return (uint32_t)(conn - conn->objs->conns);
@@ -118,6 +133,7 @@ doca_error_t dmesh_ec_init(struct objects *objs)
     EC_TRY(DMESH_DPA_CALL(doca_dpa_completion_get_dpa_handle(w->acomp, &acomp_h)), "completion handle");
     tl->acomp = acomp_h;
     tl->wid = (uint64_t)objs->worker_idx + 1;
+    tl->cursor_each = ec_cursor_each();
     tl->ctl_mmap = w->ctl_h;
     tl->ctl_addr = (uint64_t)(uintptr_t)w->ctl;
     EC_TRY(DMESH_DPA_CALL(doca_dpa_h2d_memcpy(w->dpa, w->tls, tl, sizeof(*tl))), "tls copy");

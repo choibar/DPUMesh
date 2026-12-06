@@ -394,6 +394,7 @@ struct dmesh_ec_tls {               /* the thread's local storage */
 	uint64_t head, copies, publishes, passes, activations, stale_cqes, err_cqes, cursor_reads;
 	uint64_t wid;                                   /* worker index + 1: the high bits of every wake value */
 	uint64_t waiting;                               /* slots with batches taken but not started */
+	uint64_t cursor_each;                           /* set by the ARM: DMESH_EC_CURSOR=each, a measurement */
 	struct dmesh_ec_fq f[DMESH_EC_CONNS] __attribute__((aligned(64)));
 };
 
