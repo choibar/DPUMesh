@@ -1,0 +1,163 @@
+panel,configuration,value,over,offered_calls_per_s,y
+a,DPUMesh (DPA),worker core busy share,mean of runs,500,0.3812432027398097
+a,Host-driven forward,worker core busy share,mean of runs,500,0.6133401135689465
+a,Arm transfers,worker core busy share,mean of runs,500,0.6692211562836682
+b,DPUMesh (DPA),max throughput (calls/s),mean of runs,,13250.0
+b,DPUMesh (DPA),max throughput (calls/s),run 1,,13000
+b,DPUMesh (DPA),max throughput (calls/s),run 2,,13500
+b,Host-driven forward,max throughput (calls/s),mean of runs,,12750.0
+b,Host-driven forward,max throughput (calls/s),run 1,,13000
+b,Host-driven forward,max throughput (calls/s),run 2,,12500
+b,Arm transfers,max throughput (calls/s),mean of runs,,12000.0
+b,Arm transfers,max throughput (calls/s),run 1,,12000
+b,Arm transfers,max throughput (calls/s),run 2,,12000
+c,DPUMesh (DPA),"p50 (ms), mean of runs",,500,1.3238885
+c,DPUMesh (DPA),"p50 (ms), mean of runs",,1000,0.9348129999999999
+c,DPUMesh (DPA),"p50 (ms), mean of runs",,1500,1.365365
+c,DPUMesh (DPA),"p50 (ms), mean of runs",,2000,2.0915565000000003
+c,DPUMesh (DPA),"p50 (ms), mean of runs",,2500,2.5029385
+c,DPUMesh (DPA),"p50 (ms), mean of runs",,3000,2.8125504999999995
+c,DPUMesh (DPA),"p50 (ms), mean of runs",,3500,3.2705075
+c,DPUMesh (DPA),"p50 (ms), mean of runs",,4000,3.738979
+c,DPUMesh (DPA),"p50 (ms), mean of runs",,4500,4.0378065
+c,DPUMesh (DPA),"p50 (ms), mean of runs",,5000,4.3036925
+c,DPUMesh (DPA),"p50 (ms), mean of runs",,5500,4.5751615
+c,DPUMesh (DPA),"p50 (ms), mean of runs",,6000,4.827999
+c,DPUMesh (DPA),"p50 (ms), mean of runs",,6500,5.0876905
+c,DPUMesh (DPA),"p50 (ms), mean of runs",,7000,5.356811499999999
+c,DPUMesh (DPA),"p50 (ms), mean of runs",,7500,5.616115499999999
+c,DPUMesh (DPA),"p50 (ms), mean of runs",,8000,5.926135500000001
+c,DPUMesh (DPA),"p50 (ms), mean of runs",,8500,6.234075
+c,DPUMesh (DPA),"p50 (ms), mean of runs",,9000,6.6399995
+c,DPUMesh (DPA),"p50 (ms), mean of runs",,9500,7.099941
+c,DPUMesh (DPA),"p50 (ms), mean of runs",,10000,7.4808555000000005
+c,DPUMesh (DPA),"p50 (ms), mean of runs",,10500,7.929321
+c,DPUMesh (DPA),"p50 (ms), mean of runs",,11000,8.564359
+c,DPUMesh (DPA),"p50 (ms), mean of runs",,11500,9.3098375
+c,DPUMesh (DPA),"p50 (ms), mean of runs",,12000,10.0073985
+c,DPUMesh (DPA),"p50 (ms), mean of runs",,12500,11.009427500000001
+c,DPUMesh (DPA),"p50 (ms), mean of runs",,13000,12.1926095
+c,Host-driven forward,"p50 (ms), mean of runs",,500,1.583046
+c,Host-driven forward,"p50 (ms), mean of runs",,1000,1.5233720000000002
+c,Host-driven forward,"p50 (ms), mean of runs",,1500,2.5349269999999997
+c,Host-driven forward,"p50 (ms), mean of runs",,2000,3.7136725
+c,Host-driven forward,"p50 (ms), mean of runs",,2500,4.6859424999999995
+c,Host-driven forward,"p50 (ms), mean of runs",,3000,5.390283500000001
+c,Host-driven forward,"p50 (ms), mean of runs",,3500,6.032519500000001
+c,Host-driven forward,"p50 (ms), mean of runs",,4000,6.346099499999999
+c,Host-driven forward,"p50 (ms), mean of runs",,4500,6.7714525000000005
+c,Host-driven forward,"p50 (ms), mean of runs",,5000,7.1521265
+c,Host-driven forward,"p50 (ms), mean of runs",,5500,7.591481
+c,Host-driven forward,"p50 (ms), mean of runs",,6000,8.018691500000001
+c,Host-driven forward,"p50 (ms), mean of runs",,6500,8.594955500000001
+c,Host-driven forward,"p50 (ms), mean of runs",,7000,9.043537
+c,Host-driven forward,"p50 (ms), mean of runs",,7500,9.497263
+c,Host-driven forward,"p50 (ms), mean of runs",,8000,9.985867500000001
+c,Host-driven forward,"p50 (ms), mean of runs",,8500,10.4879435
+c,Host-driven forward,"p50 (ms), mean of runs",,9000,11.06672
+c,Host-driven forward,"p50 (ms), mean of runs",,9500,11.759663499999998
+c,Host-driven forward,"p50 (ms), mean of runs",,10000,12.5169815
+c,Host-driven forward,"p50 (ms), mean of runs",,10500,13.330740000000002
+c,Host-driven forward,"p50 (ms), mean of runs",,11000,14.459278
+c,Host-driven forward,"p50 (ms), mean of runs",,11500,15.804091499999998
+c,Host-driven forward,"p50 (ms), mean of runs",,12000,17.490392
+c,Host-driven forward,"p50 (ms), mean of runs",,12500,19.462609
+c,Arm transfers,"p50 (ms), mean of runs",,500,1.7478385
+c,Arm transfers,"p50 (ms), mean of runs",,1000,1.9615825
+c,Arm transfers,"p50 (ms), mean of runs",,1500,2.6915635
+c,Arm transfers,"p50 (ms), mean of runs",,2000,3.8878505
+c,Arm transfers,"p50 (ms), mean of runs",,2500,4.96898
+c,Arm transfers,"p50 (ms), mean of runs",,3000,5.579368
+c,Arm transfers,"p50 (ms), mean of runs",,3500,6.125908
+c,Arm transfers,"p50 (ms), mean of runs",,4000,6.656168
+c,Arm transfers,"p50 (ms), mean of runs",,4500,7.1501675
+c,Arm transfers,"p50 (ms), mean of runs",,5000,7.6663055
+c,Arm transfers,"p50 (ms), mean of runs",,5500,8.0967655
+c,Arm transfers,"p50 (ms), mean of runs",,6000,8.560056500000002
+c,Arm transfers,"p50 (ms), mean of runs",,6500,9.069443
+c,Arm transfers,"p50 (ms), mean of runs",,7000,9.595431999999999
+c,Arm transfers,"p50 (ms), mean of runs",,7500,10.106867
+c,Arm transfers,"p50 (ms), mean of runs",,8000,10.608391999999998
+c,Arm transfers,"p50 (ms), mean of runs",,8500,11.252815
+c,Arm transfers,"p50 (ms), mean of runs",,9000,11.9246495
+c,Arm transfers,"p50 (ms), mean of runs",,9500,12.7632525
+c,Arm transfers,"p50 (ms), mean of runs",,10000,13.707056000000001
+c,Arm transfers,"p50 (ms), mean of runs",,10500,15.017491
+c,Arm transfers,"p50 (ms), mean of runs",,11000,16.3074495
+c,Arm transfers,"p50 (ms), mean of runs",,11500,18.1933925
+c,Arm transfers,"p50 (ms), mean of runs",,12000,19.956864500000002
+d,DPUMesh (DPA),"host CPU (cores), mean of runs",,500,0.32296367213863647
+d,DPUMesh (DPA),"host CPU (cores), mean of runs",,1000,0.4531391904058297
+d,DPUMesh (DPA),"host CPU (cores), mean of runs",,1500,0.5767167957742179
+d,DPUMesh (DPA),"host CPU (cores), mean of runs",,2000,0.658369719070193
+d,DPUMesh (DPA),"host CPU (cores), mean of runs",,2500,0.6378494735657504
+d,DPUMesh (DPA),"host CPU (cores), mean of runs",,3000,0.648442515549177
+d,DPUMesh (DPA),"host CPU (cores), mean of runs",,3500,0.7037392679884911
+d,DPUMesh (DPA),"host CPU (cores), mean of runs",,4000,0.7774789047532358
+d,DPUMesh (DPA),"host CPU (cores), mean of runs",,4500,0.7880945983877777
+d,DPUMesh (DPA),"host CPU (cores), mean of runs",,5000,0.8487108653557687
+d,DPUMesh (DPA),"host CPU (cores), mean of runs",,5500,0.8499368777981704
+d,DPUMesh (DPA),"host CPU (cores), mean of runs",,6000,0.9370079949074597
+d,DPUMesh (DPA),"host CPU (cores), mean of runs",,6500,0.9608288310016627
+d,DPUMesh (DPA),"host CPU (cores), mean of runs",,7000,0.9920950989934345
+d,DPUMesh (DPA),"host CPU (cores), mean of runs",,7500,1.031711925039611
+d,DPUMesh (DPA),"host CPU (cores), mean of runs",,8000,1.1171957614101728
+d,DPUMesh (DPA),"host CPU (cores), mean of runs",,8500,1.176228571330018
+d,DPUMesh (DPA),"host CPU (cores), mean of runs",,9000,1.2212430930496585
+d,DPUMesh (DPA),"host CPU (cores), mean of runs",,9500,1.2825356074114571
+d,DPUMesh (DPA),"host CPU (cores), mean of runs",,10000,1.356553545955662
+d,DPUMesh (DPA),"host CPU (cores), mean of runs",,10500,1.3771869151299194
+d,DPUMesh (DPA),"host CPU (cores), mean of runs",,11000,1.4698987328613384
+d,DPUMesh (DPA),"host CPU (cores), mean of runs",,11500,1.5055109964702744
+d,DPUMesh (DPA),"host CPU (cores), mean of runs",,12000,1.57923571030767
+d,DPUMesh (DPA),"host CPU (cores), mean of runs",,12500,1.6280604995588277
+d,DPUMesh (DPA),"host CPU (cores), mean of runs",,13000,1.7419367298595527
+d,Host-driven forward,"host CPU (cores), mean of runs",,500,0.3304580425558455
+d,Host-driven forward,"host CPU (cores), mean of runs",,1000,0.46625279639888556
+d,Host-driven forward,"host CPU (cores), mean of runs",,1500,0.5271924387494374
+d,Host-driven forward,"host CPU (cores), mean of runs",,2000,0.5943770265370232
+d,Host-driven forward,"host CPU (cores), mean of runs",,2500,0.619713998120593
+d,Host-driven forward,"host CPU (cores), mean of runs",,3000,0.6588674595587647
+d,Host-driven forward,"host CPU (cores), mean of runs",,3500,0.688279142437878
+d,Host-driven forward,"host CPU (cores), mean of runs",,4000,0.7476815956230263
+d,Host-driven forward,"host CPU (cores), mean of runs",,4500,0.7984158506969162
+d,Host-driven forward,"host CPU (cores), mean of runs",,5000,0.8524973796701867
+d,Host-driven forward,"host CPU (cores), mean of runs",,5500,0.900660991875172
+d,Host-driven forward,"host CPU (cores), mean of runs",,6000,0.9578284226431444
+d,Host-driven forward,"host CPU (cores), mean of runs",,6500,1.0347174630365172
+d,Host-driven forward,"host CPU (cores), mean of runs",,7000,1.0713320554114274
+d,Host-driven forward,"host CPU (cores), mean of runs",,7500,1.1518318663932408
+d,Host-driven forward,"host CPU (cores), mean of runs",,8000,1.2181492754863845
+d,Host-driven forward,"host CPU (cores), mean of runs",,8500,1.2941139963307442
+d,Host-driven forward,"host CPU (cores), mean of runs",,9000,1.3160677379342136
+d,Host-driven forward,"host CPU (cores), mean of runs",,9500,1.3950874903907047
+d,Host-driven forward,"host CPU (cores), mean of runs",,10000,1.4755660921307368
+d,Host-driven forward,"host CPU (cores), mean of runs",,10500,1.519945483158476
+d,Host-driven forward,"host CPU (cores), mean of runs",,11000,1.6034009053713958
+d,Host-driven forward,"host CPU (cores), mean of runs",,11500,1.6826018343624916
+d,Host-driven forward,"host CPU (cores), mean of runs",,12000,1.7612202966810746
+d,Host-driven forward,"host CPU (cores), mean of runs",,12500,1.8673766306305208
+d,Arm transfers,"host CPU (cores), mean of runs",,500,0.3347172711962514
+d,Arm transfers,"host CPU (cores), mean of runs",,1000,0.4513822801161022
+d,Arm transfers,"host CPU (cores), mean of runs",,1500,0.47391801801653793
+d,Arm transfers,"host CPU (cores), mean of runs",,2000,0.5350770463164227
+d,Arm transfers,"host CPU (cores), mean of runs",,2500,0.5785949740364511
+d,Arm transfers,"host CPU (cores), mean of runs",,3000,0.6125119592966286
+d,Arm transfers,"host CPU (cores), mean of runs",,3500,0.649683491624248
+d,Arm transfers,"host CPU (cores), mean of runs",,4000,0.703221639502016
+d,Arm transfers,"host CPU (cores), mean of runs",,4500,0.7291084465156986
+d,Arm transfers,"host CPU (cores), mean of runs",,5000,0.8026183447833948
+d,Arm transfers,"host CPU (cores), mean of runs",,5500,0.8448640469837888
+d,Arm transfers,"host CPU (cores), mean of runs",,6000,0.9094047721712826
+d,Arm transfers,"host CPU (cores), mean of runs",,6500,0.983765798481911
+d,Arm transfers,"host CPU (cores), mean of runs",,7000,1.035601230783329
+d,Arm transfers,"host CPU (cores), mean of runs",,7500,1.1009953423461862
+d,Arm transfers,"host CPU (cores), mean of runs",,8000,1.170501004875521
+d,Arm transfers,"host CPU (cores), mean of runs",,8500,1.2044090820449318
+d,Arm transfers,"host CPU (cores), mean of runs",,9000,1.2552571872516824
+d,Arm transfers,"host CPU (cores), mean of runs",,9500,1.3285772107587936
+d,Arm transfers,"host CPU (cores), mean of runs",,10000,1.3941856782421582
+d,Arm transfers,"host CPU (cores), mean of runs",,10500,1.479919766015779
+d,Arm transfers,"host CPU (cores), mean of runs",,11000,1.4999508702156825
+d,Arm transfers,"host CPU (cores), mean of runs",,11500,1.603194988939007
+d,Arm transfers,"host CPU (cores), mean of runs",,12000,1.679832220917832
