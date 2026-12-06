@@ -2,8 +2,10 @@
 // With DPUMESH_ENABLE=1, Listen serves the process's target (DPUMESH_PORT on
 // the Pod IP, or DPUMESH_SERVICE) and DialOptions route "<ip>:<port>" targets
 // through the DPU. Otherwise both keep their TCP behavior, so one build runs
-// with or without the mesh. A target written "dmesh:///<ip>:<port>" also
-// follows the DPU's flow scaling (see Scheme).
+// with or without the mesh. With the mesh on, a target that names its service
+// by "<ip>:<port>" also follows the DPU's flow scaling, whichever scheme it is
+// written with (see Scheme). ScaleOption gives the same to a client that
+// dials with its own function.
 package dmeshgrpc
 
 import (
@@ -39,8 +41,21 @@ func DialOptions() []grpc.DialOption {
 	if !Enabled() {
 		return []grpc.DialOption{grpc.WithResolvers(scaleBuilder{})}
 	}
+	return []grpc.DialOption{grpc.WithContextDialer(Dial), ScaleOption()}
+}
+
+// ScaleOption makes a ClientConn follow the DPU's flow scaling: its target
+// resolves to one address per stream the DPU asks for, and round_robin
+// spreads RPCs over them. It covers "dmesh:///<ip>:<port>" and, so that a
+// program need not rewrite its targets, "passthrough:///<ip>:<port>" and
+// "dns:///<ip>:<port>" (a bare "<ip>:<port>" included); a target that names
+// its service otherwise keeps its scheme's own resolver and one stream.
+// DialOptions includes it. A client that dials with its own function passes
+// it next to that dialer, which then opens one more stream to the same
+// service for each address it is given ("conn/<k>/<ip>:<port>").
+func ScaleOption() grpc.DialOption {
 	installScale.Do(func() { dmeshgo.SetScaleHandler(applyScale) })
-	return []grpc.DialOption{grpc.WithContextDialer(Dial), grpc.WithResolvers(scaleBuilder{})}
+	return grpc.WithResolvers(scaleBuilder{}, scaleBuilder{scheme: "passthrough"}, scaleBuilder{scheme: "dns"})
 }
 
 var installScale sync.Once

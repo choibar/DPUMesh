@@ -26,8 +26,8 @@ struct dmesh_dispatch_peer_ops {
     void (*load_publish)(void *, const struct dmesh_worker_load *, size_t, uint64_t period_ns);
     int (*load_select)(void *, const struct dmesh_flow_spec *, const struct dmesh_worker_load *,
                        size_t, size_t cursor); /* -2: local-policy fallback */
-    /* Health is independent of statistics freshness and placement policy. */
-    void (*filter_workers)(void *, const struct dmesh_flow_spec *, struct dmesh_worker_load *, size_t);
+    /* Apply lane health and return whether the destination has any remote endpoint. */
+    bool (*filter_workers)(void *, const struct dmesh_flow_spec *, struct dmesh_worker_load *, size_t);
 };
 int dmesh_dispatcher_set_peer_ops(const struct dmesh_dispatch_peer_ops *);
 
@@ -83,6 +83,10 @@ void dmesh_dispatch_worker_flush(struct objects *);
 /* Slots the dispatcher asked to drain for migration (GOAWAY); each is
  * returned once. Returns the count written to slots (at most max). */
 int dmesh_dispatch_worker_take_migrations(struct objects *, int32_t *slots, int max);
+/* DMESH_AUTOSCALE report period (0 = disabled) and the combined instructions
+ * per second of this worker's client flows over that period. */
+uint64_t dmesh_dispatch_worker_load_period_ms(struct objects *);
+void dmesh_dispatch_worker_load(struct objects *, uint64_t instr_ps);
 /* The proxy's statistics of the client connection on slot, DMESH_FLOW_STATS
  * cumulative counters: requests, CPU ns, residence ns, backend ns,
  * instructions. Sampled by the dispatcher every DMESH_FLOWSTAT_MS for flow

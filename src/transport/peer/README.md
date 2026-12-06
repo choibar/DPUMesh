@@ -33,7 +33,7 @@ ARM runtime, peer DPA 코드, crypto owner, Linkerd를 함께 빌드한다.
   유효한 부하가 같으면 둘 다 0인 경우를 포함해 50:50으로 나눈다. 비교 가능한 최신 표본이
   없으면 primary를 우선한다. 한 lane만 사용 가능하면 해당 lane을 사용한다.
   Migration의 원격 부하 점수에는 같은 선택 확률로 가중 평균한 값을 사용한다.
-- 새 client flow는 기존 capacity와 pair eligibility를 만족하는 worker를 stride 2로 찾는다.
+- 원격 endpoint 후보가 있는 새 client flow는 기존 capacity와 pair eligibility를 만족하는 worker를 stride 2로 찾는다.
   15 worker를 1부터 표기하면 1, 3, …, 15, 2, 4, …, 14 순으로 반복한다.
   짝수 개일 때도 양쪽 순서를 모두 방문한다. Backend OPEN은 요청된 worker에 배정하며 migration은 기존 부하 감소 조건을 적용한다.
 
@@ -116,7 +116,7 @@ association 폐기 및 control CPU pin을 검증한다. 실제 DPU/노드에는 
 
 ## Node-H2 migration과 lane 오류 격리
 
-- Migration은 host client flow를 drain하고 재연결을 새 worker로 배정한다.
+- Inter-node migration은 host client flow를 drain하고 재연결을 새 worker로 배정한다.
   먼저 PREPARE로 Host→target flow를 만들고 native READY와 Host SPARE_READY를
   확인한 뒤 source에 GOAWAY를 보낸다. 준비 실패·시간 초과·target 장애 시에는
   source를 유지한다. `DMESH_MIGRATE_SPARE=0`으로 이 순서를 우회할 수 없다.

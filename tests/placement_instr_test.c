@@ -14,7 +14,9 @@ static int remote_select(void *ctx,const struct dmesh_flow_spec *f,const struct 
     peer_lb_select_migration(w,&remote,n,cursor,f->current_worker) : peer_lb_select(w,&remote,n,cursor); }
 static void publish(void *ctx,const struct dmesh_worker_load *w,size_t n,uint64_t period)
 { (void)ctx;(void)w;(void)n;publications++;published_period=period; }
-static const struct dmesh_dispatch_peer_ops remote_ops={.load_select=remote_select,.load_publish=publish};
+static bool remote_destination(void *ctx,const struct dmesh_flow_spec *f,struct dmesh_worker_load *w,size_t n)
+{ (void)ctx;(void)f;(void)w;(void)n;return true; }
+static const struct dmesh_dispatch_peer_ops remote_ops={.filter_workers=remote_destination,.load_select=remote_select,.load_publish=publish};
 
 static void *check_control_cpu(void *ctx)
 { assert(sched_getcpu()==*(int *)ctx);return NULL; }
@@ -40,7 +42,8 @@ doca_error_t dmesh_session_send(struct objects *o, struct dmesh_session *s, uint
 int main(void)
 {
     affinity_test();
-    struct dmesh_dispatcher d = {.count = 3, .control_count = 3, .policy = dmesh_placement_least_instructions};
+    /* Local-only OPENs use configured placement even when node-H2 P2C is enabled. */
+    struct dmesh_dispatcher d = {.p2c = true, .count = 3, .control_count = 3, .policy = dmesh_placement_least_instructions};
     unsetenv("DMESH_MIGRATE_SOURCE_BUSY_MIN_PERMILLE");
     unsetenv("DMESH_MIGRATE_BUSY_DIFF_MIN_PERMILLE");
     migration_cpu_configure(&d);
@@ -122,6 +125,11 @@ int main(void)
             .mode = DMESH_FLOW_MODE_CLIENT, .pair = 0x10 + i, .dst_ip = 0x0109630a + i,
             .stat_valid = true, .rps = 1000, .instr_per_req = 250000};
     }
+    bool remote_flow;
+    /* Local migration can choose a target before a peer CPU sample exists. */
+    assert(migration_target(&d, &d.flows[10], &remote_flow) == 2 && !remote_flow);
+    d.p2c = false;
+    d.peer_ops = &remote_ops;
     /* Missing CPU telemetry or a source just below 80% must not drain flows. */
     migrate_due(&d);
     assert(!d.migrations && !d.flows[10].draining && !d.flows[11].draining);
@@ -138,27 +146,27 @@ int main(void)
     assert(!d.migrations && !d.flows[10].draining);
     /* A hotter destination must not pass via unsigned subtraction wraparound. */
     d.loads[1].busy_permille = d.loads[2].busy_permille = 1000;
-    assert(migration_target(&d, &d.flows[10]) == -1);
+    assert(migration_target(&d, &d.flows[10], &remote_flow) == -1);
     d.loads[1].busy_permille = d.loads[2].busy_permille = 650;
     d.loads[1].busy_valid = d.loads[2].busy_valid = false;
-    assert(migration_target(&d, &d.flows[10]) == -1);
+    assert(migration_target(&d, &d.flows[10], &remote_flow) == -1);
     d.loads[1].busy_valid = d.loads[2].busy_valid = true;
     /* Filter before ranking: the lowest-instruction worker is too busy. */
     d.loads[2].busy_permille = 651;
-    assert(migration_target(&d, &d.flows[10]) == 1);
+    assert(migration_target(&d, &d.flows[10], &remote_flow) == 1);
     d.loads[2].busy_permille = 650;
-    assert(migration_target(&d, &d.flows[10]) == 2); /* Inclusive 800/650 boundary. */
+    assert(migration_target(&d, &d.flows[10], &remote_flow) == 2); /* Inclusive 800/650 boundary. */
     /* Both gates follow runtime configuration, with inclusive boundaries. */
     setenv("DMESH_MIGRATE_SOURCE_BUSY_MIN_PERMILLE", "900", 1);
     setenv("DMESH_MIGRATE_BUSY_DIFF_MIN_PERMILLE", "200", 1);
     migration_cpu_configure(&d);
     d.loads[0].busy_permille = 899;
-    assert(migration_target(&d, &d.flows[10]) == -1);
+    assert(migration_target(&d, &d.flows[10], &remote_flow) == -1);
     d.loads[0].busy_permille = 900;
     d.loads[1].busy_permille = d.loads[2].busy_permille = 701;
-    assert(migration_target(&d, &d.flows[10]) == -1);
+    assert(migration_target(&d, &d.flows[10], &remote_flow) == -1);
     d.loads[1].busy_permille = d.loads[2].busy_permille = 700;
-    assert(migration_target(&d, &d.flows[10]) == 2);
+    assert(migration_target(&d, &d.flows[10], &remote_flow) == 2);
     unsetenv("DMESH_MIGRATE_SOURCE_BUSY_MIN_PERMILLE");
     unsetenv("DMESH_MIGRATE_BUSY_DIFF_MIN_PERMILLE");
     migration_cpu_configure(&d);
@@ -181,9 +189,9 @@ int main(void)
             .remote_worker_instr_ps=w==2?50000000:950000000,.remote_valid=PEER_LB_INSTR};
         d.workers[w].objs=d.controls[w];
     }
-    assert(migration_target(&d,&d.flows[10])==2);assert(selections==1);
+    assert(migration_target(&d,&d.flows[10], &remote_flow)==2);assert(selections==1);
     d.loads[0].busy_permille=799;
-    assert(migration_target(&d,&d.flows[10])==-1);assert(selections==1);
+    assert(migration_target(&d,&d.flows[10], &remote_flow)==-1);assert(selections==1);
     d.loads[0].busy_permille=800;
     open.flow_id=30;metadata.flow.dst_port=9999;
     dmesh_dispatcher_request(d.controls[0],s,&open,&metadata);
@@ -194,9 +202,9 @@ int main(void)
     for(unsigned w=0;w<3;w++) remote.remote_worker[w].remote_valid=PEER_LB_BUSY;
     d.loads[2].worker_instr_ps=UINT64_MAX;d.loads[2].busy_permille=1000;
     int local_choice=d.policy.select(&spec,d.loads,d.count,0,d.policy.context);
-    assert(select_worker(&d,&spec,0)==local_choice);assert(selections==3);
+    assert(select_peer_worker(&d,&spec,0)==local_choice);assert(selections==3);
     d.flowstat_ms=0;
-    select_worker(&d,&spec,0);assert(selections==3);
+    select_peer_worker(&d,&spec,0);assert(selections==3);
     flowstat_due(&d);assert(!publications);
     d.flowstat_ms=250;flowstat_due(&d);
     assert(publications==1 && published_period==250000000ull);

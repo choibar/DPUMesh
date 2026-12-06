@@ -26,7 +26,7 @@
 #define QUEUE_SIZE 128u
 #define MIGRATE_SOURCE_BUSY_MIN_PERMILLE_DEFAULT 800u
 #define MIGRATE_BUSY_DIFF_MIN_PERMILLE_DEFAULT 150u
-enum command { OPEN = 100, CLOSE, LOST, RETIRED, BACKEND_DEMAND, DRAIN, SHUTDOWN };
+enum command { OPEN = 100, CLOSE, LOST, RETIRED, BACKEND_DEMAND, DRAIN, SHUTDOWN, OVERLOAD };
 struct message {
     struct dmesh_flow_key key;
     struct dmesh_flow_location location;
@@ -57,6 +57,13 @@ struct dmesh_worker_mailbox {
      * (instr_tid's), and its value at the last sample. */
     int instr_fd, instr_tid;
     uint64_t instr_prev;
+    /* DMESH_AUTOSCALE: the instructions per second the worker measured its
+     * client flows to retire over its last load period; how many periods
+     * in a row that was over the threshold (worker thread only); and until
+     * when the dispatcher takes no further action for this worker. */
+    _Atomic uint64_t self_instr_ps, self_instr_ms;
+    unsigned over_count;
+    uint64_t act_after_ms;
 };
 struct assignment {
     bool used, opening, ready, close_pending, lost_pending, shut_pending;
@@ -85,6 +92,8 @@ struct assignment {
     /* Spare mode: the old flow waits (until spare_deadline_ms) for the spare
      * that replaces it; the spare remembers the flow it replaces. */
     bool awaiting_spare, replaces;
+    bool peer_spare; /* Pin the peer handshake through timeout/ACK even if topology changes. */
+    uint64_t moved_ms;          /* when a migration placed this flow here, else 0 */
     uint64_t spare_deadline_ms;
     uint32_t spare_worker;
     size_t replaced;
@@ -116,7 +125,7 @@ struct dmesh_dispatcher {
     struct local_control_session *local_control;
     const struct dmesh_dispatch_peer_ops *peer_ops;
     void *peer_node;
-    size_t count, cursor;
+    size_t count, cursor, p2c_cursor;
     bool p2c;
     uint32_t next_backend_token;
     /* controls[0, count) pair with the workers; controls[count,
@@ -151,6 +160,19 @@ struct dmesh_dispatcher {
     /* Mean instructions per second of the client flows measured last period:
      * the cost placement assumes for a flow not yet measured. */
     uint64_t flow_instr_mean;
+    /* DMESH_AUTOSCALE=1: a worker whose client flows retire more than
+     * DMESH_OVERLOAD_PCT (80) percent of DMESH_SATURATION_INSTR_PS (2.2e9)
+     * instructions per second for DMESH_OVERLOAD_PERIODS (2) periods of
+     * DMESH_LOAD_MS (1000) in a row reports itself overloaded. The dispatcher
+     * then migrates flows away until the worker is under the threshold, to
+     * workers that stay under it; when that cannot be done it scales out the
+     * destination of the largest flow left. It waits
+     * DMESH_AUTOSCALE_COOLDOWN_MS (3000) before acting for that worker again,
+     * and DMESH_FLOW_COOLDOWN_MS (30000) before migrating a migrated flow
+     * again. Migrations use a spare connection unless DMESH_MIGRATE_SPARE=0. */
+    bool autoscale, migrate_spare;
+    uint64_t overload_instr_ps, load_ms, cooldown_ms, flow_cooldown_ms;
+    unsigned overload_periods;
     int fd;
     pthread_t thread;
     _Atomic unsigned remaining;
@@ -808,7 +830,7 @@ static void flowstat_due(struct dmesh_dispatcher *d)
         d->peer_ops->load_publish(d->peer_node,d->loads,d->count,d->flowstat_ms*1000000ull);
 }
 
-static int select_worker(struct dmesh_dispatcher *d,const struct dmesh_flow_spec *f,size_t cursor)
+static int select_peer_worker(struct dmesh_dispatcher *d,const struct dmesh_flow_spec *f,size_t cursor)
 {
     if (d->p2c && !f->migration)
         return peer_stride_select(d->loads, d->count, cursor);
@@ -830,33 +852,22 @@ static int select_worker(struct dmesh_dispatcher *d,const struct dmesh_flow_spec
     }
     return selected;
 }
-static void filter_peer_workers(struct dmesh_dispatcher *d,const struct dmesh_flow_spec *f)
+static bool filter_peer_workers(struct dmesh_dispatcher *d,const struct dmesh_flow_spec *f)
 {
-    if(d->peer_ops && d->peer_ops->filter_workers)
-        d->peer_ops->filter_workers(d->peer_node,f,d->loads,d->count);
+    return d->peer_ops && d->peer_ops->filter_workers &&
+           d->peer_ops->filter_workers(d->peer_node,f,d->loads,d->count);
 }
 
-/* Where migrating flow a goes: the placement policy's choice among the
- * workers other than its own, under the same svc-to-svc pair rule an OPEN
- * sees, with flows not yet measured and migrations not yet reconnected
- * counted (pending_instr). The current worker remains the load baseline even
- * though it is not a destination. Require measured source thread CPU to reach
- * migrate_source_busy_min_permille (default 800), and source minus target CPU
- * to reach migrate_busy_diff_min_permille (default 150), then apply the existing
- * load-benefit policy. Unknown CPU samples cannot authorize migration. */
-static int migration_target(struct dmesh_dispatcher *d, const struct assignment *a)
+/* Both paths place the reconnect under the pair and pending-load rules.
+ * Destinations with a remote endpoint additionally require healthy lanes,
+ * a measured source/target CPU gap and a lower destination load. */
+static int migration_target(struct dmesh_dispatcher *d, const struct assignment *a, bool *remote)
 {
     size_t from = a->location.worker;
-    if (from >= d->count || !d->loads[from].busy_valid ||
-        d->loads[from].busy_permille < d->migrate_source_busy_min_permille)
-        return -1;
-    unsigned source_busy = d->loads[from].busy_permille;
+    if (from >= d->count) return -1;
     for (size_t w = 0; w < d->count; ++w)
         d->loads[w].eligible = w != from && atomic_load(&d->workers[w].ready) &&
-                               !atomic_load(&d->workers[w].departed) &&
-                               d->loads[w].busy_valid &&
-                               d->loads[w].busy_permille <= source_busy &&
-                               source_busy - d->loads[w].busy_permille >= d->migrate_busy_diff_min_permille;
+                               !atomic_load(&d->workers[w].departed);
     pending_instr(d);
     struct dmesh_flow_spec spec = {
         .session_id = a->key.session_id, .session_epoch = a->key.session_epoch,
@@ -864,9 +875,22 @@ static int migration_target(struct dmesh_dispatcher *d, const struct assignment 
         .service_ip = a->dst_ip, .service_port = a->dst_port,
         .migration = true, .current_worker = (uint32_t)from,
     };
-    filter_peer_workers(d,&spec);
+    int to = -1;
+    *remote = filter_peer_workers(d, &spec);
+    if (*remote) {
+        const struct dmesh_worker_load *source = &d->loads[from];
+        if (!source->busy_valid || source->busy_permille < d->migrate_source_busy_min_permille)
+            goto restore_eligibility;
+        for (size_t w = 0; w < d->count; ++w) {
+            struct dmesh_worker_load *target = &d->loads[w];
+            target->eligible &= target->busy_valid && source->busy_permille >= target->busy_permille &&
+                source->busy_permille - target->busy_permille >= d->migrate_busy_diff_min_permille;
+        }
+    }
     pair_restrict(d, a->pair);
-    int to = select_worker(d,&spec,(from+1)%d->count);
+    size_t cursor = (from + 1) % d->count;
+    to = *remote ? select_peer_worker(d, &spec, cursor) :
+        d->policy.select(&spec, d->loads, d->count, cursor, d->policy.context);
     if (d->flowstat_log) {
         /* Each worker as eligible:measured+pending instructions per second. */
         char loads[1024];
@@ -878,6 +902,7 @@ static int migration_target(struct dmesh_dispatcher *d, const struct assignment 
         fprintf(stderr, "[dispatcher] migrate-target flow=%u/%u from=%zu to=%d loads=%s unix_ns=%llu\n",
                 a->key.flow_id, a->key.generation, from, to, loads, (unsigned long long)realtime_ns());
     }
+restore_eligibility:
     for (size_t w = 0; w < d->count; ++w)
         d->loads[w].eligible = atomic_load(&d->workers[w].ready) && !atomic_load(&d->workers[w].departed);
     return to >= 0 && (size_t)to != from ? to : -1;
@@ -902,64 +927,206 @@ static void migration_abort(struct dmesh_dispatcher *d, size_t index, uint64_t n
     old->ready_ms = now; /* Pace retries, including unsupported Host bindings. */
 }
 
-/* Prepare a target flow before draining the source. The old flow keeps its
- * worker and slot until the host closes it; no live state changes owner. */
+/* The load worker w last reported, or 0 once the report is three periods
+ * old: an idle event-mode worker sleeps and stops reporting. */
+static uint64_t self_load(struct dmesh_dispatcher *d, size_t w, uint64_t now)
+{
+    uint64_t at = atomic_load(&d->workers[w].self_instr_ms);
+    return at && now - at <= 3 * d->load_ms ? atomic_load(&d->workers[w].self_instr_ps) : 0;
+}
+
+/* A client flow that may be drained or scaled now. */
+static bool movable(const struct assignment *a)
+{
+    return a->used && a->ready && !a->draining && !a->backend_token &&
+           !a->close_pending && !a->lost_pending && !a->session->closing &&
+           a->mode == DMESH_FLOW_MODE_CLIENT;
+}
+
+/* Starts the migration of movable flow i to migration_target(). With limit,
+ * the target must stay under that many instructions per second with the
+ * flow's cost added to what its thread reported, or it is refused. False
+ * when nothing was started. */
+static bool migrate_flow(struct dmesh_dispatcher *d, size_t i, uint64_t now, uint64_t limit,
+                         uint64_t cost_ps)
+{
+    struct assignment *a = &d->flows[i];
+    size_t from = a->location.worker;
+    bool remote;
+    int target = migration_target(d, a, &remote);
+    if (target < 0) return false;
+    if (remote) {
+        /* Peer PREPARE and the next OPEN share a session/destination key. */
+        for (size_t j = 0; j < d->count * DMESH_MAX_CONNECTIONS; ++j) {
+            const struct assignment *other = &d->flows[j];
+            if (other->used && other->awaiting_spare && other->session == a->session &&
+                other->dst_ip == a->dst_ip && other->dst_port == a->dst_port) return false;
+        }
+    }
+    struct steer *st = NULL;
+    for (unsigned j = 0; j < DMESH_MAX_CONNECTIONS && !st; ++j)
+        if (!d->steers[j].session || now >= d->steers[j].expires_ms) st = &d->steers[j];
+    if (!st) return false;
+    size_t to = (size_t)target;
+    if (limit) {
+        /* What the target reported, plus the flows already steered to it
+         * that have not reconnected there yet. */
+        uint64_t coming = 0;
+        for (unsigned j = 0; j < DMESH_MAX_CONNECTIONS; ++j)
+            if (d->steers[j].session && now < d->steers[j].expires_ms && d->steers[j].worker == to)
+                coming += d->steers[j].instr_ps;
+        if (self_load(d, to, now) + coming + cost_ps >= limit) return false;
+    }
+    uint64_t cost = a->stat_valid ? (uint64_t)a->rps * a->instr_per_req : d->flow_instr_mean;
+    *st = (struct steer){.session = a->session, .session_epoch = a->session->epoch,
+        .expires_ms = now + d->steer_ms, .dst_ip = a->dst_ip, .dst_port = a->dst_port,
+        .worker = (uint32_t)to, .replaces = remote || d->migrate_spare, .replaced = i,
+        .replaced_key = a->key, .instr_ps = cost};
+    a->draining = true;
+    a->peer_spare = remote;
+    if (st->replaces) {
+        if (dmesh_session_send(a->control, a->session, DMESH_SESSION_PREPARE, a->key.flow_id,
+                               a->key.generation, NULL, 0, 0) == DOCA_SUCCESS) {
+            a->spare_worker = (uint32_t)to;
+            a->awaiting_spare = true;
+            a->spare_deadline_ms = now + d->steer_ms;
+        } else if (remote) {
+            migration_abort(d, i, now);
+            return false;
+        } else {
+            st->replaces = false;
+            a->drain_pending = true;
+        }
+    } else {
+        a->drain_pending = true;
+    }
+    ++d->migrations;
+    fprintf(stderr, "[dispatcher] migrate session=%lu/%lu flow=%u/%u from=%zu slot=%u to=%zu n=%lu unix_ns=%llu\n",
+            a->key.session_id, a->key.session_epoch, a->key.flow_id, a->key.generation,
+            from, a->location.slot, to, d->migrations, (unsigned long long)realtime_ns());
+    return true;
+}
+
 static void migrate_due(struct dmesh_dispatcher *d)
 {
-    if (!d->migrate_period_ms || d->count < 2) return;
+    if (d->count < 2) return;
     uint64_t now = membership_now_ms();
     for (size_t i = 0; i < d->count * DMESH_MAX_CONNECTIONS; ++i) {
         struct assignment *a = &d->flows[i];
         if (a->used && a->awaiting_spare && now >= a->spare_deadline_ms) {
-            migration_abort(d, i, now);
+            if (a->peer_spare) {
+                migration_abort(d, i, now);
+            } else {
+                a->awaiting_spare = false;
+                a->drain_pending = true;
+            }
             fprintf(stderr, "[dispatcher] spare-timeout flow=%u/%u unix_ns=%llu\n",
                     a->key.flow_id, a->key.generation, (unsigned long long)realtime_ns());
         }
     }
+    if (!d->migrate_period_ms) return;
     for (size_t i = 0; i < d->count * DMESH_MAX_CONNECTIONS; ++i) {
         if (d->migrate_max && d->migrations >= d->migrate_max) return;
-        struct assignment *a = &d->flows[i];
-        if (!a->used || !a->ready || a->draining || a->backend_token ||
-            a->close_pending || a->lost_pending || a->session->closing ||
-            a->mode != DMESH_FLOW_MODE_CLIENT ||
-            now - a->ready_ms < d->migrate_period_ms)
-            continue;
-        size_t from = a->location.worker;
-        /* PREPARE/OPEN are matched by session and destination. Serialize that
-         * key so another preparation cannot consume this flow's steer. */
-        bool preparing = false;
-        for (size_t j = 0; j < d->count * DMESH_MAX_CONNECTIONS; ++j) {
-            const struct assignment *other = &d->flows[j];
-            preparing |= other->used && other->awaiting_spare && other->session == a->session &&
-                other->dst_ip == a->dst_ip && other->dst_port == a->dst_port;
-        }
-        if (preparing) continue;
-        struct steer *st = NULL;
-        for (unsigned j = 0; j < DMESH_MAX_CONNECTIONS && !st; ++j)
-            if (!d->steers[j].session || now >= d->steers[j].expires_ms) st = &d->steers[j];
-        if (!st) continue;
-        int target = migration_target(d, a);
-        if (target < 0) continue;
-        size_t to = (size_t)target;
-        uint64_t cost = a->stat_valid ? (uint64_t)a->rps * a->instr_per_req : d->flow_instr_mean;
-        *st = (struct steer){.session = a->session, .session_epoch = a->session->epoch,
-            .expires_ms = now + d->steer_ms, .dst_ip = a->dst_ip, .dst_port = a->dst_port,
-            .worker = (uint32_t)to, .replaces = true, .replaced = i,
-            .replaced_key = a->key, .instr_ps = cost};
-        a->draining = true;
-        a->spare_worker = (uint32_t)to;
-        a->awaiting_spare = true;
-        a->spare_deadline_ms = now + d->steer_ms;
-        if (dmesh_session_send(a->control, a->session, DMESH_SESSION_PREPARE, a->key.flow_id,
-                               a->key.generation, NULL, 0, 0) != DOCA_SUCCESS) {
-            migration_abort(d, i, now);
-            continue;
-        }
-        ++d->migrations;
-        fprintf(stderr, "[dispatcher] migrate session=%lu/%lu flow=%u/%u from=%zu slot=%u to=%zu n=%lu unix_ns=%llu\n",
-                a->key.session_id, a->key.session_epoch, a->key.flow_id, a->key.generation,
-                from, a->location.slot, to, d->migrations, (unsigned long long)realtime_ns());
+        if (!movable(&d->flows[i]) || now - d->flows[i].ready_ms < d->migrate_period_ms) continue;
+        (void)migrate_flow(d, i, now, 0, 0);
     }
+}
+
+/* What a measured client flow costs its worker: the instructions per second
+ * it retires or, while the proxy counts no instructions, its CPU time. */
+static uint64_t flow_cost(const struct dmesh_dispatcher *d, const struct assignment *a)
+{
+    if (!a->used || !a->ready || a->backend_token || !a->stat_valid ||
+        a->mode != DMESH_FLOW_MODE_CLIENT) return 0;
+    return d->flow_instr_mean ? (uint64_t)a->rps * a->instr_per_req : a->cpu_permille;
+}
+
+/* Worker w reported its client flows over the threshold, at load
+ * instructions per second. Migration first: flows are moved away until the
+ * worker is under the threshold, each to the placement policy's worker if
+ * that one stays under the threshold with the flow added. Each step takes
+ * the smallest flow that alone gets the worker under, or failing that the
+ * largest; a flow no worker has room for is passed over, and so is one a
+ * migration placed here less than flow_cooldown_ms ago. If the worker is
+ * still over after that, the destination of its largest remaining flow is
+ * scaled out, so that the flow no worker could take whole is split. */
+static void overload(struct dmesh_dispatcher *d, size_t w, const struct message *m)
+{
+    uint64_t load = dmesh_session_get_u64(m->payload), now = membership_now_ms();
+    struct dmesh_worker_mailbox *b = &d->workers[w];
+    if (!d->autoscale || now < b->act_after_ms) return;
+    size_t base = w * DMESH_MAX_CONNECTIONS;
+    uint64_t total = 0, cost[DMESH_MAX_CONNECTIONS];
+    bool open[DMESH_MAX_CONNECTIONS];   /* may still be migrated in this pass */
+    unsigned flows = 0, moved_flows = 0, count = 0, share = 0;
+    const char *why = "";
+    bool scaled = false;
+    for (size_t s = 0; s < DMESH_MAX_CONNECTIONS; ++s) {
+        const struct assignment *a = &d->flows[base + s];
+        cost[s] = flow_cost(d, a);
+        total += cost[s];
+        flows += cost[s] != 0;
+        open[s] = cost[s] && movable(a) && !(a->moved_ms && now - a->moved_ms < d->flow_cooldown_ms);
+    }
+    /* Flow costs as shares of the reported load (the two are measured over
+     * different periods), and what must leave to get under the threshold. */
+    for (size_t s = 0; total && s < DMESH_MAX_CONNECTIONS; ++s)
+        cost[s] = (uint64_t)((unsigned __int128)cost[s] * load / total);
+    uint64_t need = load >= d->overload_instr_ps ? load - d->overload_instr_ps + 1 : 1, moved = 0;
+    while (moved < need) {
+        size_t pick = SIZE_MAX;
+        for (size_t s = 0; s < DMESH_MAX_CONNECTIONS; ++s) {
+            if (!open[s]) continue;
+            bool covers = cost[s] >= need - moved, best = pick != SIZE_MAX && cost[pick] >= need - moved;
+            if (pick == SIZE_MAX || (covers && (!best || cost[s] < cost[pick])) ||
+                (!covers && !best && cost[s] > cost[pick])) pick = s;
+        }
+        if (pick == SIZE_MAX) break;
+        open[pick] = false;
+        if (!migrate_flow(d, base + pick, now, d->overload_instr_ps, cost[pick])) continue;
+        moved += cost[pick];
+        ++moved_flows;
+    }
+    if (moved < need) {
+        /* Migration alone does not get the worker under: split the largest
+         * flow still here, if its clients can take one more stream and some
+         * other worker is under the threshold. */
+        size_t largest = SIZE_MAX;
+        for (size_t s = 0; s < DMESH_MAX_CONNECTIONS; ++s)
+            if (cost[s] && movable(&d->flows[base + s]) && (largest == SIZE_MAX || cost[s] > cost[largest]))
+                largest = s;
+        if (largest == SIZE_MAX) {
+            why = flows ? "no flow left to move or split" : "no measured flow";
+        } else {
+            struct assignment *a = &d->flows[base + largest];
+            share = (unsigned)(cost[largest] * 100 / (load ? load : 1));
+            unsigned eligible = 0;
+            bool room = false;
+            for (size_t i = 0; i < d->count; ++i) {
+                bool up = atomic_load(&d->workers[i].ready) && !atomic_load(&d->workers[i].departed);
+                eligible += up;
+                room |= up && i != w && self_load(d, i, now) < d->overload_instr_ps;
+            }
+            struct scale *e = find_scale(d, a->session, a->dst_ip, a->dst_port);
+            /* Clients that applied a SCALE to none of their connections
+             * keep one stream; an unacknowledged SCALE is still being sent. */
+            bool refused = e && e->acked && !e->applied;
+            count = e ? e->count : 1;
+            if (!room) why = "no worker below the threshold";
+            else if (e && !e->acked) why = "scale in flight";
+            else if (refused) why = "clients do not scale";
+            else if (count >= eligible) why = "on every worker";
+            else if (dmesh_scale(d, a->control, a->session, a->dst_ip, a->dst_port, count + 1, &a->key) > (int)count) {
+                scaled = true;
+                ++count;
+            } else why = "no scale entry";
+        }
+    }
+    const char *action = scaled ? (moved_flows ? "migrate+scale" : "scale") : moved_flows ? "migrate" : "none";
+    if (scaled || moved_flows) b->act_after_ms = now + d->cooldown_ms;
+    fprintf(stderr, "[dispatcher] overload worker=%zu instr_ps=%llu threshold=%llu flows=%u largest_share=%u action=%s count=%u moved=%u why=\"%s\" unix_ns=%llu\n",
+            w, (unsigned long long)load, (unsigned long long)d->overload_instr_ps, flows, share,
+            action, count, moved_flows, why, (unsigned long long)realtime_ns());
 }
 
 void dmesh_dispatcher_request(struct objects *o, struct dmesh_session *s,
@@ -1026,34 +1193,32 @@ void dmesh_dispatcher_request(struct objects *o, struct dmesh_session *s,
         return;
     }
     if (h->type == DMESH_SESSION_SPARE_READY) {
-        if (!a || a->key.generation != h->generation || !a->replaces || !a->ready ||
-            a->close_pending || a->lost_pending || a->draining || s->closing) return;
+        if (!a || a->key.generation != h->generation || !a->replaces) return;
         struct assignment *old = &d->flows[a->replaced];
-        uint64_t now = membership_now_ms();
-        if (old->used && same_key(&old->key, &a->replaced_key) && old->awaiting_spare &&
-            !old->close_pending && !old->lost_pending) {
-            if (now >= old->spare_deadline_ms || a->location.worker != old->spare_worker) {
-                migration_abort(d, a->replaced, now);
-                return;
+        if (old->used && same_key(&old->key, &a->replaced_key) && old->awaiting_spare) {
+            if (old->peer_spare) {
+                if (!a->ready || a->close_pending || a->lost_pending || a->draining || s->closing ||
+                    old->close_pending || old->lost_pending) return;
+                uint64_t now = membership_now_ms();
+                struct dmesh_flow_spec spec = {.session_id = old->key.session_id,
+                    .session_epoch = old->key.session_epoch, .mode = old->mode,
+                    .service_ip = old->dst_ip, .service_port = old->dst_port};
+                for (size_t w = 0; w < d->count; ++w) d->loads[w].eligible = true;
+                filter_peer_workers(d, &spec);
+                if (now >= old->spare_deadline_ms || a->location.worker != old->spare_worker ||
+                    !d->loads[a->location.worker].eligible || !atomic_load(&d->workers[a->location.worker].ready) ||
+                    atomic_load(&d->workers[a->location.worker].departed)) {
+                    migration_abort(d, a->replaced, now);
+                    return;
+                }
             }
-            struct dmesh_flow_spec spec = {.session_id = old->key.session_id,
-                .session_epoch = old->key.session_epoch, .mode = old->mode,
-                .service_ip = old->dst_ip, .service_port = old->dst_port};
-            for (size_t w = 0; w < d->count; ++w) d->loads[w].eligible = true;
-            filter_peer_workers(d, &spec);
-            if (!d->loads[a->location.worker].eligible ||
-                !atomic_load(&d->workers[a->location.worker].ready) ||
-                atomic_load(&d->workers[a->location.worker].departed)) {
-                migration_abort(d, a->replaced, now);
-                return;
-            }
-            a->replaces = false;
             old->awaiting_spare = false;
             old->drain_pending = true;
             fprintf(stderr, "[dispatcher] spare-ready flow=%u/%u owner=%u replaces=%u/%u unix_ns=%llu\n",
                     h->flow_id, h->generation, a->location.worker, old->key.flow_id,
                     old->key.generation, (unsigned long long)realtime_ns());
         }
+        a->replaces = false;
         return;
     }
     if (h->type == DMESH_SESSION_CLOSE) {
@@ -1125,13 +1290,16 @@ void dmesh_dispatcher_request(struct objects *o, struct dmesh_session *s,
     uint64_t pair = backend ? 0 : pair_key(&metadata.flow);
     for (size_t i = 0; i < d->count; ++i)
         d->loads[i].eligible = atomic_load(&d->workers[i].ready) && !atomic_load(&d->workers[i].departed);
+    bool remote = false;
     if (!backend) {
         pending_instr(d);
-        filter_peer_workers(d,&spec);
+        remote = filter_peer_workers(d, &spec);
     }
     unsigned pair_fewest = backend ? 0 : pair_restrict(d, pair);
-    int owner = backend ? (int)requested_worker :
-        select_worker(d,&spec,d->cursor);
+    int owner;
+    if (backend) owner = (int)requested_worker;
+    else if (remote) owner = select_peer_worker(d, &spec, d->p2c ? d->p2c_cursor : d->cursor);
+    else owner = d->policy.select(&spec, d->loads, d->count, d->cursor, d->policy.context);
     for (size_t i = 0; i < d->count; ++i)   /* the steer below sees every worker */
         d->loads[i].eligible = atomic_load(&d->workers[i].ready) && !atomic_load(&d->workers[i].departed);
     if (!backend) filter_peer_workers(d,&spec); /* A saved steer may predate lane failure. */
@@ -1146,7 +1314,7 @@ void dmesh_dispatcher_request(struct objects *o, struct dmesh_session *s,
     if (!backend && steered < 0 && steer.replaces &&
         steer.replaced < d->count * DMESH_MAX_CONNECTIONS) {
         struct assignment *old = &d->flows[steer.replaced];
-        if (old->used && same_key(&old->key, &steer.replaced_key) && old->awaiting_spare)
+        if (old->used && same_key(&old->key, &steer.replaced_key) && old->awaiting_spare && old->peer_spare)
             migration_abort(d, steer.replaced, membership_now_ms());
     }
     if (owner < 0 || (size_t)owner >= d->count || !d->loads[owner].eligible ||
@@ -1163,6 +1331,7 @@ void dmesh_dispatcher_request(struct objects *o, struct dmesh_session *s,
         .location = {.worker = (uint32_t)owner, .slot = slot, .ownership_epoch = 1},
         .backend_token = request_token, .mode = metadata.flow.mode,
         .dst_ip = metadata.flow.dst_ip, .dst_port = metadata.flow.dst_port, .pair = pair,
+        .moved_ms = steered >= 0 ? membership_now_ms() : 0,
         .replaces = steered >= 0 && steer.replaces, .replaced = steer.replaced,
         .replaced_key = steer.replaced_key};
     struct message m = {.key = a->key, .location = a->location, .type = OPEN, .length = sizeof(metadata),
@@ -1173,7 +1342,8 @@ void dmesh_dispatcher_request(struct objects *o, struct dmesh_session *s,
     }
     ++d->loads[owner].assigned;
     ++d->loads[owner].opening;
-    if (!backend) d->cursor = d->p2c ? peer_stride_next(owner, d->count) : ((size_t)owner + 1) % d->count;
+    if (remote && d->p2c) d->p2c_cursor = peer_stride_next(owner, d->count);
+    else if (!backend) d->cursor = ((size_t)owner + 1) % d->count;
     if (!backend) backend_follow(d, (size_t)owner);
     s->generation[idx] = h->generation;
     s->closed[idx] = false;
@@ -1343,8 +1513,9 @@ static void flush_replies(struct dmesh_dispatcher *d)
     for (size_t w = 0; w < d->count; ++w) {
         struct message m;
         while (peek(&d->workers[w].replies, &m, false)) {
-            if (m.type == BACKEND_DEMAND) {
-                backend_demand(d, w, &m);
+            if (m.type == BACKEND_DEMAND || m.type == OVERLOAD) {
+                if (m.type == OVERLOAD) overload(d, w, &m);
+                else backend_demand(d, w, &m);
                 (void)peek(&d->workers[w].replies, &m, true);
                 continue;
             }
@@ -1447,6 +1618,26 @@ void dmesh_dispatch_worker_flow_stats(struct objects *o, int slot, const uint64_
     if (!o || slot < 0 || slot >= DMESH_MAX_CONNECTIONS) return;
     for (int i = 0; i < DMESH_FLOW_STATS; ++i)
         __atomic_store_n(&o->conns[slot].flow_stats[i], counters[i], __ATOMIC_RELAXED);
+}
+
+uint64_t dmesh_dispatch_worker_load_period_ms(struct objects *o)
+{
+    if (!o || !o->mailbox || !o->mailbox->dispatcher->autoscale) return 0;
+    return o->mailbox->dispatcher->load_ms;
+}
+
+void dmesh_dispatch_worker_load(struct objects *o, uint64_t instr_ps)
+{
+    if (!o || !o->mailbox) return;
+    struct dmesh_worker_mailbox *b = o->mailbox;
+    struct dmesh_dispatcher *d = b->dispatcher;
+    atomic_store(&b->self_instr_ps, instr_ps);
+    atomic_store(&b->self_instr_ms, membership_now_ms());
+    if (!d->autoscale || instr_ps < d->overload_instr_ps) { b->over_count = 0; return; }
+    if (++b->over_count < d->overload_periods) return;
+    struct message m = {.type = OVERLOAD, .length = 8};
+    dmesh_session_put_u64(m.payload, instr_ps);
+    if (push(&b->replies, &m)) wake(d->fd);
 }
 
 int dmesh_dispatch_worker_take_migrations(struct objects *o, int32_t *slots, int max)
@@ -1653,10 +1844,11 @@ doca_error_t dmesh_dispatcher_start_functions(struct objects **controls, struct 
     d->migrate_max = (unsigned long)env_u64("DMESH_MIGRATE_MAX", 0);
     d->steer_ms = env_u64("DMESH_MIGRATE_STEER_MS", 5000);
     migration_cpu_configure(d);
+    d->migrate_spare = env_u64("DMESH_MIGRATE_SPARE", env_u64("DMESH_AUTOSCALE", 0) != 0) != 0;
     if (d->migrate_period_ms)
-        fprintf(stderr, "[dispatcher] migration period=%llums max=%lu steer=%llums spare=%d source_busy_min_permille=%u busy_diff_min_permille=%u\n",
+        fprintf(stderr, "[dispatcher] migration period=%llums max=%lu steer=%llums local_spare=%d peer_spare=1 peer_source_busy_min_permille=%u busy_diff_min_permille=%u\n",
                 (unsigned long long)d->migrate_period_ms, d->migrate_max,
-                (unsigned long long)d->steer_ms, 1,
+                (unsigned long long)d->steer_ms, d->migrate_spare,
                 d->migrate_source_busy_min_permille, d->migrate_busy_diff_min_permille);
     d->flowstat_ms = env_u64("DMESH_FLOWSTAT_MS", 1000);
     d->flowstat_log = env_u64("DMESH_FLOWSTAT_LOG", 0) != 0;
@@ -1671,6 +1863,19 @@ doca_error_t dmesh_dispatcher_start_functions(struct objects **controls, struct 
         fprintf(stderr, "[dispatcher] scaling after=%llums count=%u in_after=%llums\n",
                 (unsigned long long)d->scale_after_ms, d->scale_count,
                 (unsigned long long)d->scale_in_after_ms);
+    d->autoscale = env_u64("DMESH_AUTOSCALE", 0) != 0;
+    d->overload_instr_ps = env_u64("DMESH_SATURATION_INSTR_PS", 2200000000ull) / 100 *
+                           env_u64("DMESH_OVERLOAD_PCT", 80);
+    d->overload_periods = (unsigned)env_u64("DMESH_OVERLOAD_PERIODS", 2);
+    d->load_ms = env_u64("DMESH_LOAD_MS", 1000);
+    d->cooldown_ms = env_u64("DMESH_AUTOSCALE_COOLDOWN_MS", 3000);
+    d->flow_cooldown_ms = env_u64("DMESH_FLOW_COOLDOWN_MS", 30000);
+    if (d->autoscale && (!d->load_ms || !d->overload_instr_ps)) goto fail;
+    if (d->autoscale)
+        fprintf(stderr, "[dispatcher] autoscale threshold=%llu instr/s periods=%u load_ms=%llu cooldown=%llums flow_cooldown=%llums spare=%d\n",
+                (unsigned long long)d->overload_instr_ps, d->overload_periods,
+                (unsigned long long)d->load_ms, (unsigned long long)d->cooldown_ms,
+                (unsigned long long)d->flow_cooldown_ms, d->migrate_spare);
     /* DMESH_FLOW_PLACEMENT: where OPENs (scale-out streams included) and
      * migrations go. least-instr (default) without instruction counting
      * places as least-flows does. */
@@ -1688,6 +1893,8 @@ doca_error_t dmesh_dispatcher_start_functions(struct objects **controls, struct 
         b->dispatcher = d;
         atomic_init(&b->ready, false);
         atomic_init(&b->departed, false);
+        atomic_init(&b->self_instr_ps, 0);
+        atomic_init(&b->self_instr_ms, 0);
         atomic_init(&b->requests.count, 0);
         atomic_init(&b->replies.count, 0);
         pthread_mutex_init(&b->requests.lock, NULL);

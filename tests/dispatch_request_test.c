@@ -12,10 +12,11 @@ static struct { uint16_t type; uint32_t flow, generation, count, token; size_t l
 static unsigned n_sent;
 static bool fail_prepare;
 static int failed_worker=-1;
-static void filter_workers(void *ctx,const struct dmesh_flow_spec *f,struct dmesh_worker_load *w,size_t count)
+static bool filter_workers(void *ctx,const struct dmesh_flow_spec *f,struct dmesh_worker_load *w,size_t count)
 {
     (void)ctx;(void)f;
     if(failed_worker>=0 && (size_t)failed_worker<count) w[failed_worker].eligible=false;
+    return true;
 }
 static const struct dmesh_dispatch_peer_ops peer_ops={.filter_workers=filter_workers};
 doca_error_t dmesh_session_send(struct objects *o, struct dmesh_session *s, uint16_t type,

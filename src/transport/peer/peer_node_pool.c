@@ -1015,10 +1015,11 @@ void peer_node_pool_load_publish(struct peer_node_pool *p,const struct dmesh_wor
     if(!p || count!=p->cfg.workers || !period || period>UINT64_MAX/3 || p->local_load.sequence==UINT64_MAX) return;
     if(!peer_lb_snapshot(&p->local_load,w,count,period,p->local_load.sequence+1)) p->local_load_at=p->cfg.now_ns(p->cfg.now_ctx);
 }
-void peer_node_pool_filter_workers(struct peer_node_pool *p,const struct dmesh_flow_spec *f,
+bool peer_node_pool_filter_workers(struct peer_node_pool *p,const struct dmesh_flow_spec *f,
                                    struct dmesh_worker_load *w,size_t count)
 {
-    if(!p || !f || !w || count!=p->cfg.workers || f->mode!=DMESH_FLOW_MODE_CLIENT) return;
+    if(!p || !f || !w || count!=p->cfg.workers || f->mode!=DMESH_FLOW_MODE_CLIENT) return false;
+    bool remote = false;
     struct peer_authority_view *v=peer_authority_acquire(p->cfg.authority);
     const struct dmesh_topology_tables *t=peer_authority_tables(v);
     /* An OPEN carries a VIP, not yet an RPC endpoint. Exclude a worker if a
@@ -1029,6 +1030,7 @@ void peer_node_pool_filter_workers(struct peer_node_pool *p,const struct dmesh_f
         const struct dmesh_gen_pod *pod=&t->pods[ep->pod];
         if(svc->port!=f->service_port || (htonl(svc->cluster_ip_be)!=f->service_ip &&
             htonl(pod->ip_be)!=f->service_ip) || !strcmp(pod->node_name,p->cfg.node)) continue;
+        remote = true;
         for(unsigned i=0;i<POOLS;i++) if(p->peers[i].used && !strcmp(p->peers[i].node,pod->node_name)) {
             for(size_t j=0;j<count;j++)
                 if(atomic_load(&p->worker[j].failed[i]) &&
@@ -1037,6 +1039,7 @@ void peer_node_pool_filter_workers(struct peer_node_pool *p,const struct dmesh_f
         }
     }
     peer_authority_release(v);
+    return remote;
 }
 int peer_node_pool_load_select(struct peer_node_pool *p,const struct dmesh_flow_spec *f,
                                const struct dmesh_worker_load *w,size_t count,size_t cursor)

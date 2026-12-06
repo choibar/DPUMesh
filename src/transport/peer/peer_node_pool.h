@@ -10,7 +10,7 @@
  * commands/completions cross those owners. No Pod registration creates a QP. */
 struct peer_node_pool;
 struct peer_node_pool_worker;
-void peer_node_pool_filter_workers(struct peer_node_pool *, const struct dmesh_flow_spec *,
+bool peer_node_pool_filter_workers(struct peer_node_pool *, const struct dmesh_flow_spec *,
                                    struct dmesh_worker_load *, size_t);
 struct peer_node_pool_config {
     struct peer_authority *authority;
