@@ -99,6 +99,7 @@ struct dmesh_eq {
     /* Idle wake state, owned by this EQ's poller. */
     int                repoll;      /* tick_fd holds a re-poll ahead of the backstop */
     int                events_since_arm; /* its poller got events since it last armed */
+    int                took;        /* DPUMESH_WAKE_EACH: its poller took events since it last slept */
     atomic_int         asleep;      /* doorbells armed: a sender waiting for space wakes it */
     /* Set when dmesh_qp_fd exposes epfd. Poll-only EQs skip eventfd writes and
      * never arm doorbells. */

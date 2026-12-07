@@ -4,6 +4,7 @@
 #include <stdio.h>
 
 #include <errno.h>
+#include <stdlib.h>
 
 /* ===== Send ===== */
 
@@ -77,6 +78,20 @@ static int poll_qp_once(dmesh_qp_t *c, dmesh_event_t *events, int max_events) {
     return n;
 }
 
+/* Measurement switch DPUMESH_WAKE_EACH=1 (not a mode of DPUMesh): the caller
+ * takes one event per wake. A poll after one that returned events sleeps: it
+ * arms as an empty poll does and returns nothing, and what is still pending
+ * raises the fd at once, so the next event comes after the caller's next wake. */
+static int wake_each(void)
+{
+    static int v = -1;
+    if (v < 0) {
+        const char *e = getenv("DPUMESH_WAKE_EACH");
+        v = e && e[0] == '1';
+    }
+    return v;
+}
+
 /* An empty poll is what precedes the caller's sleep on dmesh_qp_fd: arm the
  * doorbell, then drain once more so a completion that landed between the
  * drain and the arm is not slept through. Anything it (or the channel
@@ -85,17 +100,29 @@ static int poll_qp_once(dmesh_qp_t *c, dmesh_event_t *events, int max_events) {
 int dmesh_poll_qp(dmesh_qp_t *qp, dmesh_event_t *events, int max_events) {
     if (!qp || !qp->eq || !events || max_events <= 0) { errno = EINVAL; return -1; }
     dmesh_eq_t *eq = qp->eq;
+    int each = wake_each();
+    if (each) {
+        if (eq->took) {
+            eq->took = 0;
+            dpumesh_eq_arm(eq);
+            (void)dpumesh_eq_drain(eq);
+            dpumesh_qp_kick_pending(qp);
+            return 0;
+        }
+        max_events = 1;
+    }
     dpumesh_eq_awake(eq);
     (void)dpumesh_eq_drain(eq);
     int n = poll_qp_once(qp, events, max_events);
     if (n != 0) {
         dpumesh_eq_note_work(eq);
+        eq->took = each;
         return n;
     }
     dpumesh_eq_arm(eq);
     if (dpumesh_eq_drain(eq) > 0 || dpumesh_qp_pending(qp)) {
         n = poll_qp_once(qp, events, max_events);
-        if (n != 0) return n;
+        if (n != 0) { eq->took = each; return n; }
     }
     /* Events that landed before a loss are delivered first. */
     int lost = dpumesh_lost(eq->ch->ctx);
