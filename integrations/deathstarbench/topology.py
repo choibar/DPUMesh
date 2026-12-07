@@ -57,7 +57,7 @@ def generate(workers, replicas, frontends, pci, cpus, gomax, placement='round-ro
     backend_count=sum(len(s['endpoints']) for s in services.values())
     client_count=sum(len(EDGES.get(p['service'],[])) for p in processes)
     budgets=[backend_count+(client_count+workers-1)//workers]*workers
-    if max(budgets)>30: raise ValueError(f'worker budget {budgets} leaves fewer than 2 reconnect slots (limit 32)')
+    if max(budgets)>62: raise ValueError(f'worker budget {budgets} leaves fewer than 2 reconnect slots (limit 64)')
     return dict(schema_version=2, generation=1, workers=workers, placement=placement,
                 frontend_workers=[x['worker'] for x in processes if x['service']=='frontend'],
                 sharded=True, busy_poll=poll_mode=='busy', poll_mode=poll_mode, reverse='dpu-dma', services=services,
