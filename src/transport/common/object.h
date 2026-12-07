@@ -23,6 +23,7 @@ struct dmesh_mux;
 struct dmesh_ec_worker;
 struct dma_ring;
 struct objects;
+struct peer_node_worker;
 struct dmesh_conn;
 struct dma_task_entry {
     struct dmesh_conn *owner;
@@ -47,12 +48,21 @@ typedef uint64_t doca_dpa_dev_buf_arr_t;
 /* Per-flow statistics the proxy exports (struct dmesh_conn.flow_stats). */
 #define DMESH_FLOW_STATS 5
 #define DMESH_MAX_SESSIONS 64
+/* Dedicated host functions (one control endpoint each) one dispatcher serves. */
+#define DMESH_MAX_FUNCTIONS 64
 
 /* A Comch peer is a channel, independently of its logical data flows. */
 struct dmesh_session {
     uint64_t epoch;
     struct doca_comch_connection *connection;
     bool occupied, negotiated, hello_pending, closing;
+    bool registration_challenged, challenge_pending;
+    uint8_t registration_nonce[32];
+    /* A verified assertion can precede the signed Pod topology update.
+     * Keep the connection unnegotiated until both agree, within HELLO's bound. */
+    bool registration_pending;
+    uint64_t registration_retry_ms;
+    uint8_t registration_assertion[DMESH_SESSION_REG_ASSERTION_SIZE];
     unsigned sends_pending;
     uint64_t hello_deadline_ms;
     uint32_t generation[DMESH_MAX_CONNECTIONS];
@@ -248,6 +258,11 @@ struct objects {
     /* Set by integrations that hand staging pointers to independent readers.
      * Such integrations must acknowledge detachment before flow teardown. */
     bool external_readers;
+    /* A control endpoint on the representor of one host function (VF or SF)
+     * given to one Pod: its sessions are that Pod, by the signed topology's
+     * function= binding, and send no identity of their own. */
+    bool dedicated_function;
+    uint16_t function_vhca;
     /* Host side: set from the comch client ctx state-changed callback when the
      * DPU drops the connection (RUNNING -> STOPPING/IDLE). dmesh_chan_read /
      * write turn it into -1 (EOF) so the Go net.Conn - and gRPC's transport
@@ -282,6 +297,7 @@ struct objects {
     doca_error_t (*release_dpa)(struct objects *); /* optional checked worker cleanup */
     doca_error_t (*release_mux)(struct objects *); /* stops and frees the mux threads */
     struct dmesh_dpa_thread_pool *dpa_pool;   /* pre-created DPA threads */
+    struct peer_node_worker *peer_worker;    /* inter-node RDMA; same ARM owner */
     struct dmesh_mux *mux;                    /* DMESH_DPA_MUX threads, NULL when off */
     struct dmesh_ec_worker *ec;               /* the worker's reverse DPA thread */
     struct dmesh_doca_dpa_thread *dpa_thread; /* thread assigned to the active connection */
