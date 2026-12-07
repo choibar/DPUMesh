@@ -120,25 +120,17 @@ int main(void)
     assert(n_sent == 4 && sent[3].flow == 2 && sent[3].token == sent[2].token);
 
     /* A spare migration: PREPARE goes on the flow it moves, with no payload. */
-    d.migrate_period_ms = 1; d.steer_ms = 1000;
-    a3->ready_ms = 0;                        /* due; a1 is closing and a2 just became ready */
-    a2->ready_ms = membership_now_ms();
+    d.steer_ms = 1000;
+    const uint64_t limit = 1000, cost = 250;
+    const size_t source = (size_t)(a3 - d.flows);
     struct dmesh_flow_key old_key=a3->key;
     struct dmesh_flow_location old_location=a3->location;
-    /* A measured hot source and a lower-instruction destination 15%p cooler. */
-    d.migrate_source_busy_min_permille = MIGRATE_SOURCE_BUSY_MIN_PERMILLE_DEFAULT;
-    d.migrate_busy_diff_min_permille = MIGRATE_BUSY_DIFF_MIN_PERMILLE_DEFAULT;
-    for (size_t w=0;w<d.count;++w) {
-        d.loads[w].busy_valid=true;
-        d.loads[w].busy_permille=w==old_location.worker?800:650;
-        d.loads[w].flow_instr_ps=w==old_location.worker?1000:0;
-    }
     d.peer_ops=&peer_ops;
     failed_worker=1-(int)a3->location.worker;
-    migrate_due(&d);
+    assert(!migrate_flow(&d, source, membership_now_ms(), limit, cost));
     assert(n_sent==4 && !a3->draining); /* no healthy target; keep the old flow */
     failed_worker=-1;
-    migrate_due(&d);
+    assert(migrate_flow(&d, source, membership_now_ms(), limit, cost));
     assert(n_sent == 5 && sent[4].type == DMESH_SESSION_PREPARE && sent[4].flow == 3 &&
            sent[4].generation == 7 && sent[4].len == 0 && a3->awaiting_spare);
     assert(!memcmp(&a3->key,&old_key,sizeof(old_key)) &&
@@ -159,14 +151,12 @@ int main(void)
 
     /* A preparation send failure leaves the original connection serving. */
     failed_worker = -1;
-    a3->ready_ms = 0;
     fail_prepare = true;
-    migrate_due(&d);
+    assert(!migrate_flow(&d, source, membership_now_ms(), limit, cost));
     fail_prepare = false;
     assert(!a3->drain_pending && !a3->awaiting_spare && !a3->draining);
 
-    a3->ready_ms = 0;
-    migrate_due(&d);
+    assert(migrate_flow(&d, source, membership_now_ms(), limit, cost));
     assert(a3->awaiting_spare && !a3->drain_pending);
     struct assignment *spare = open_client(&d, s, 5, 11, other, 9000);
     assert(spare->location.worker == a3->spare_worker);
@@ -183,11 +173,9 @@ int main(void)
     failed_worker = -1;
 
     /* Timeout invalidates both the saved steer and a late replacement ACK. */
-    a3->ready_ms = 0;
-    migrate_due(&d);
+    assert(migrate_flow(&d, source, membership_now_ms(), limit, cost));
     spare = open_client(&d, s, 6, 13, other, 9000);
     a3->spare_deadline_ms = membership_now_ms();
-    d.migrate_max = d.migrations; /* Do not start another preparation here. */
     migrate_due(&d);
     assert(!a3->draining && !a3->drain_pending && !spare->replaces);
     h.flow_id = 6; h.generation = 13;
@@ -195,13 +183,11 @@ int main(void)
     assert(!a3->drain_pending);
 
     /* Only a READY replacement on the selected target releases the GOAWAY. */
-    d.migrate_max = 0;
-    a3->ready_ms = 0;
-    migrate_due(&d);
+    assert(migrate_flow(&d, source, membership_now_ms(), limit, cost));
     unsigned prepares = n_sent;
     struct assignment *same_dst = open_client(&d, s, 7, 15, other, 9000);
-    same_dst->ready_ms = 0;
-    migrate_due(&d);
+    struct assignment *other_source = open_client(&d, s, 8, 17, other, 9000);
+    assert(!migrate_flow(&d, (size_t)(other_source - d.flows), membership_now_ms(), limit, cost));
     assert(n_sent == prepares); /* One preparation per session/destination. */
     spare = same_dst;
     h.flow_id = 7; h.generation = 14; /* Stale generation. */

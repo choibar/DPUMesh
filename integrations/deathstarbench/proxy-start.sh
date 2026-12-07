@@ -27,6 +27,16 @@ fi
 export DMESH_SHARDED=1
 export DMESH_NUM_WORKERS="$1"
 export DMESH_FLOW_PLACEMENT="${DSB_FLOW_PLACEMENT:-least-flows}"
+# DSB_AUTOSCALE=1 turns on load-triggered migration and scale-out.
+# DSB_DMESH_KNOBS is a space-separated list of further DMESH_*=value settings
+# (thresholds, DMESH_AUTOSCALE_MIGRATE=0, DMESH_FLOWSTAT_MS, ...).
+if [[ "${DSB_AUTOSCALE:-0}" == 1 ]]; then export DMESH_AUTOSCALE=1; fi
+for dmesh_knob in ${DSB_DMESH_KNOBS:-}; do
+  case "$dmesh_knob" in
+    DMESH_*=*) export "$dmesh_knob" ;;
+    *) echo "DSB_DMESH_KNOBS: not a DMESH_*=value setting: $dmesh_knob" >&2; exit 2 ;;
+  esac
+done
 case "${DSB_PROXY_POLL_MODE:-busy}" in
   busy) export DMESH_BUSY_POLL=1 ;;
   event) export DMESH_BUSY_POLL=0 ;;
@@ -188,7 +198,7 @@ try:
         if failure.search(log):
             raise RuntimeError(f'DOCA/DPA initialization error; see {path}; requested {32 * cores} preallocated DPA threads')
         servers = set(re.findall(r'Started DOCA comch server (DPUMesh\d+) ', log))
-        pools = len(re.findall(r'Created DPA thread pool with 32 threads', log))
+        pools = len(re.findall(r'Created DPA thread pool with \d+ threads', log))
         if servers == {f'DPUMesh{i}' for i in range(cores)} and pools == cores and port_ready(4991):
             # Worker names/affinity are observable even with Rust WARN logging.
             pid = int((out / 'proxy.pid').read_text())
