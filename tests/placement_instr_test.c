@@ -14,7 +14,7 @@ doca_error_t dmesh_session_send(struct objects *o, struct dmesh_session *s, uint
 
 int main(void)
 {
-    struct dmesh_dispatcher d = {.count = 3, .policy = dmesh_placement_least_instructions};
+    struct dmesh_dispatcher d = {.count = 3, .control_count = 3, .policy = dmesh_placement_least_instructions};
     d.fd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
     d.controls = calloc(d.count, sizeof(*d.controls));
     d.workers = calloc(d.count, sizeof(*d.workers));

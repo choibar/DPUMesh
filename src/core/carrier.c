@@ -348,9 +348,12 @@ int dmesh_native_open(struct dmesh_native_transport **out, struct dmesh_native_c
     if (!t) return -1;
     pthread_mutex_init(&t->lock, NULL);
     for (int i = 0; i < SLOTS; ++i) pthread_mutex_init(&t->slots[i].lock, NULL);
-    const char *pci = getenv("DPUMESH_PCI_ADDR"), *server = getenv("DPUMESH_SERVER");
+    /* DPUMESH_DEV names a host SF allocated to this Pod (its IB device; the
+     * node's DRA driver sets it); DPUMESH_PCI_ADDR a PCI function. */
+    const char *pci = getenv("DPUMESH_PCI_ADDR"), *ibdev = getenv("DPUMESH_DEV");
+    const char *server = getenv("DPUMESH_SERVER");
     const char *workload = getenv("DPUMESH_WORKLOAD");
-    if (!pci || !*pci) { errno = EINVAL; goto fail; }
+    if ((!pci || !*pci) && (!ibdev || !*ibdev)) { errno = EINVAL; goto fail; }
     if (pod_ip_lookup(&t->pod_ip) != 0) goto fail;
     snprintf(t->server, sizeof(t->server), "%s", server && *server ? server : "DPUMesh0");
     snprintf(t->workload, sizeof(t->workload), "%s", workload ? workload : "");
@@ -371,7 +374,8 @@ int dmesh_native_open(struct dmesh_native_transport **out, struct dmesh_native_c
             goto fail;
         }
     }
-    if (channel_dev_open(pci, &t->dev) != 0) goto fail;
+    if ((ibdev && *ibdev ? channel_dev_open_ibdev(ibdev, &t->dev) : channel_dev_open(pci, &t->dev)) != 0)
+        goto fail;
     if (channel_session_open(t->dev, t->server) != 0) goto fail;
     if (channel_mem_alloc(t->dev, cfg->bytes, &t->tx) != 0) goto fail;
     if (channel_mem_alloc(t->dev, (size_t)SLOTS * CHANNEL_WINDOW, &t->rx) != 0) goto fail;

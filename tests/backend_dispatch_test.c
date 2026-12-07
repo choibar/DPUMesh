@@ -19,7 +19,7 @@ doca_error_t dmesh_session_send(struct objects *o, struct dmesh_session *s, uint
 int main(void)
 {
     setenv("DMESH_LISTENER_GRACE_MS", "50", 1);
-    struct dmesh_dispatcher d = {.count = 2, .policy = dmesh_placement_least_flows};
+    struct dmesh_dispatcher d = {.count = 2, .control_count = 2, .policy = dmesh_placement_least_flows};
     d.fd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
     d.controls = calloc(d.count, sizeof(*d.controls));
     d.workers = calloc(d.count, sizeof(*d.workers));

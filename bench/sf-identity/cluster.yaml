@@ -1,0 +1,52 @@
+# Cluster objects of the SF identity fixture: the identities the controller and
+# the node DRA driver use, and the DeviceClass Pods request a host SF through.
+apiVersion: v1
+kind: Namespace
+metadata: {name: dpumesh-sf}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: sf-controller, namespace: dpumesh-sf}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: sf-dra, namespace: dpumesh-sf}
+---
+# The controller reads cluster facts only.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata: {name: dpumesh-sf-controller}
+rules:
+- {apiGroups: [""], resources: [pods, services], verbs: [get, list, watch]}
+- {apiGroups: [discovery.k8s.io], resources: [endpointslices], verbs: [get, list, watch]}
+- {apiGroups: [resource.k8s.io], resources: [resourceclaims], verbs: [get, list, watch]}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata: {name: dpumesh-sf-controller}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: dpumesh-sf-controller}
+subjects: [{kind: ServiceAccount, name: sf-controller, namespace: dpumesh-sf}]
+---
+# The DRA driver publishes its node's SFs and reads the claims it prepares.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata: {name: dpumesh-sf-dra}
+rules:
+- apiGroups: [resource.k8s.io]
+  resources: [resourceslices]
+  verbs: [get, list, watch, create, update, patch, delete, deletecollection]
+- {apiGroups: [resource.k8s.io], resources: [resourceclaims], verbs: [get, list, watch]}
+- {apiGroups: [""], resources: [nodes], verbs: [get, list, watch]}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata: {name: dpumesh-sf-dra}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: dpumesh-sf-dra}
+subjects: [{kind: ServiceAccount, name: sf-dra, namespace: dpumesh-sf}]
+---
+apiVersion: resource.k8s.io/v1
+kind: DeviceClass
+metadata: {name: sf.dpumesh.io}
+spec:
+  selectors:
+  - cel: {expression: 'device.driver == "function.dpumesh.io"'}
