@@ -12,6 +12,7 @@ import (
 	"sync"
 
 	"dmeshgo"
+	"dmeshgo/dmeshgrpc"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/resolver"
 	"google.golang.org/grpc/resolver/manual"
@@ -107,6 +108,10 @@ func DialOptions(target string) (string, []grpc.DialOption, error) {
 	if mode == "dmesh" {
 		address := net.JoinHostPort(s.VIP, strconv.Itoa(s.Port))
 		dial := func(ctx context.Context, addr string) (net.Conn, error) {
+			// A scaled target's further streams are "conn/<k>/<address>".
+			if i := strings.LastIndexByte(addr, '/'); i >= 0 {
+				addr = addr[i+1:]
+			}
 			if addr != address {
 				return nil, fmt.Errorf("unexpected DMA target %q", addr)
 			}
@@ -114,7 +119,8 @@ func DialOptions(target string) (string, []grpc.DialOption, error) {
 		}
 		return "passthrough:///" + address, []grpc.DialOption{
 			grpc.WithContextDialer(dial),
-			grpc.WithDefaultServiceConfig(`{"loadBalancingConfig":[{"pick_first":{}}]}`),
+			// One stream until the DPU asks for more (SCALE); round_robin over them.
+			dmeshgrpc.ScaleOption(),
 		}, nil
 	}
 	if len(s.TCP) == 0 {
