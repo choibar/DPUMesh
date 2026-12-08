@@ -1,0 +1,40 @@
+--- recommendation_server.py
++++ recommendation_server.py
+@@ -18,7 +18,7 @@
+ import random
+ import time
+ import traceback
+-from concurrent import futures
++from recommendation_timing import TimingExecutor, TimingInterceptor, current_sample, time_handler
+ 
+ # @TODO: Temporarily removed in https://github.com/GoogleCloudPlatform/microservices-demo/pull/3196
+ # import googlecloudprofiler
+@@ -67,10 +67,17 @@
+   return
+ 
+ class RecommendationService(demo_pb2_grpc.RecommendationServiceServicer):
++    @time_handler
+     def ListRecommendations(self, request, context):
+         max_responses = 5
+         # fetch list of products from product catalog stub
+-        cat_response = product_catalog_stub.ListProducts(demo_pb2.Empty())
++        sample = current_sample.get()
++        catalog_start = time.perf_counter_ns() if sample is not None else None
++        try:
++            cat_response = product_catalog_stub.ListProducts(demo_pb2.Empty())
++        finally:
++            if catalog_start is not None:
++                sample.list_products_ns = time.perf_counter_ns() - catalog_start
+         product_ids = [x.id for x in cat_response.products]
+         filtered_products = list(set(product_ids)-set(request.product_ids))
+         num_products = len(filtered_products)
+@@ -142,7 +149,8 @@
+ 
+     # create gRPC server
+     # MAX_WORKERS bounds the requests one process serves at once (default 10).
+-    server = grpc.server(futures.ThreadPoolExecutor(max_workers=int(os.environ.get("MAX_WORKERS", "10"))))
++    executor = TimingExecutor(int(os.environ.get("MAX_WORKERS", "10")), logger)
++    server = grpc.server(executor, interceptors=(TimingInterceptor(),))
+ 
+     # add class to gRPC server
+     service = RecommendationService()

@@ -1,0 +1,33 @@
+apiVersion: kubeadm.k8s.io/v1beta4
+kind: InitConfiguration
+localAPIEndpoint:
+  advertiseAddress: 10.200.0.4
+  bindPort: 6443
+nodeRegistration:
+  name: rapids4
+  kubeletExtraArgs:
+    - name: node-ip
+      value: 10.200.0.4
+  criSocket: unix:///var/run/containerd/containerd.sock
+  taints:
+    - key: node-role.kubernetes.io/control-plane
+      effect: NoSchedule
+---
+apiVersion: kubeadm.k8s.io/v1beta4
+kind: ClusterConfiguration
+clusterName: ob-bench
+kubernetesVersion: v1.34.11
+controlPlaneEndpoint: 10.200.0.4:6443
+apiServer:
+  certSANs:
+    - rapids4.snu.ac.kr
+    - rapids4
+    - 10.200.0.4
+    - 147.46.78.169
+networking:
+  dnsDomain: cluster.local
+  serviceSubnet: 10.96.0.0/12
+  podSubnet: 10.244.0.0/16
+etcd:
+  local:
+    dataDir: /var/lib/etcd

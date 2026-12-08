@@ -1,0 +1,11 @@
+{
+  "controller_user": "jihoon",
+  "loadgen_home": "/home/jihoon",
+  "app_user": "jihoon",
+  "app_uid": 1004,
+  "app_gid": 1004,
+  "app_home": "/home/jihoon",
+  "host_ssh_user": "jihoon",
+  "dpu_ssh_user": "root",
+  "dpu_runtime_home": "/home/jihoon"
+}

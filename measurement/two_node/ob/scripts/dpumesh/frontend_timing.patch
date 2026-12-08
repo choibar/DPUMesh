@@ -1,0 +1,33 @@
+--- rpc.go
++++ rpc.go
+@@ -16,11 +16,15 @@
+ 
+ import (
+ 	"context"
++	"math/rand/v2"
++	"os"
++	"strconv"
+ 	"time"
+ 
+ 	pb "github.com/GoogleCloudPlatform/microservices-demo/src/frontend/genproto"
+ 
+ 	"github.com/pkg/errors"
++	"google.golang.org/grpc/metadata"
+ )
+ 
+ const (
+@@ -96,7 +100,14 @@
+ 	return localized, errors.Wrap(err, "failed to convert currency for shipping cost")
+ }
+ 
++var recommendationTimingNode = os.Getenv("OB_RECOMMENDATION_TIMING_NODE")
++
+ func (fe *frontendServer) getRecommendations(ctx context.Context, userID string, productIDs []string) ([]*pb.Product, error) {
++	// Sample independently of round-robin selection so both replicas get samples.
++	if recommendationTimingNode != "" && rand.Uint64N(64) == 0 {
++		started := strconv.FormatInt(time.Now().UnixNano(), 10)
++		ctx = metadata.AppendToOutgoingContext(ctx, "x-dpumesh-ob-recommendation-start", recommendationTimingNode+":"+started)
++	}
+ 	resp, err := pb.NewRecommendationServiceClient(fe.recommendationSvcConn).ListRecommendations(ctx,
+ 		&pb.ListRecommendationsRequest{UserId: userID, ProductIds: productIDs})
+ 	if err != nil {

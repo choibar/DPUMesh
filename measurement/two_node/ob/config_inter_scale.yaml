@@ -1,0 +1,65 @@
+# Shared configuration for run_dpumesh_sweep.py and k8sob/gen.py tcp --config.
+# Each app runs on both nodes. Counts are concrete Pods, not Deployments.
+# Cart Pods use the Redis primary on jet2, which replicates to jet1.
+# DPUMesh experiment knobs are below services. Preparation without --run is offline.
+services:
+  frontend:              {replicas_per_node: {jet1: 2, jet2: 2}}
+  checkoutservice:       {replicas_per_node: {jet1: 1, jet2: 1}}
+  recommendationservice: {replicas_per_node: {jet1: 5, jet2: 5}}
+  productcatalogservice: {replicas_per_node: {jet1: 1, jet2: 1}}
+  currencyservice:       {replicas_per_node: {jet1: 1, jet2: 1}}
+  cartservice:           {replicas_per_node: {jet1: 1, jet2: 1}}
+  shippingservice:       {replicas_per_node: {jet1: 1, jet2: 1}}
+  adservice:             {replicas_per_node: {jet1: 1, jet2: 1}}
+  emailservice:          {replicas_per_node: {jet1: 1, jet2: 1}}
+  paymentservice:        {replicas_per_node: {jet1: 1, jet2: 1}}
+  redis-cart:            {primary: jet2, replica: jet1}
+
+experiment:
+  measurement:
+    # rates_rps: [6000, 6500, 7000, 7250, 7500, 7750, 8000, 8250, 8500]             # Each rate is measured once, in increasing order.
+    # rates_rps: [8750, 9000, 9250, 9500, 9750, 10000, 10250, 10500, 10750, 11000]
+    # rates_rps: [500, 1000, 1500, 2000, 2500, 3000, 3500, 4000, 4500, 5000, 5500, 6000, 6500, 7000, 7500, 8000, 8500, 9000, 9500, 10000,
+    #              10500, 11000, 11500, 12000, 12500]
+    rates_rps: [100]
+    warmup_s: 15
+    duration_s: 30                # Measurement window after warm-up in the continuous k6 run.
+    between_points_s: 2          # Delay after a point before the next RPS point.
+    stats_interval_ms: 100       # k6 completion-time statistics. 0 disables the CSV.
+    cpu_sample_interval_s: 1     # /proc per-core/thread time series; 0 disables samples.
+
+  statistics:
+    interval_ms: 1000            # LB/migration load sampling (DMESH_FLOWSTAT_MS).
+    log: false                   # flowstat/workerstat and migration-target diagnostics.
+    qdelay: false                # Per-flow DPU RX/TX queue delay (DMESH_QDELAY).
+    recommendation_timing: false # Sample recommendation transport, executor queue and handler delays.
+
+  lb:
+    enabled: true                # Adaptive flow-to-worker LB; false uses round-robin.
+    policy: least-instr          # least-instr or least-flows when enabled.
+    worker_instructions: true    # PMU counters needed by remote least-instr LB.
+    peer_mapping: fixed          # fixed: 1:1; p2c: 1:2 with per-RPC lane selection.
+    peer_direction: bidirectional # One request lane per direction for each worker pair.
+    p2c_alpha: 0.35              # 0..1; 0 gives 50:50 with comparable samples.
+
+  autoscale:
+    enabled: true               # Enable load-triggered migration, then scale-out.
+    saturation_instr_ps: 800000000
+    overload_pct: 80
+    overload_periods: 2
+    load_ms: 1000                # Worker load report period, independent of peer stats.
+    cooldown_ms: 3000
+    flow_cooldown_ms: 30000
+    steer_ms: 5000
+
+  quiet:
+    interval_s: 2
+    windows: 1
+    timeout_s: 60
+    preflight_max_cores: 0.25    # Mean user.slice cores per Host over the windows above.
+    main_max_cores: 0.3          # user.slice + other Pods per Host during main.
+
+  runtime:
+    host_build: /opt/dpumesh-ob-sf-support-1205-0541   # Existing matching Host native/C++ library tree.
+    dpu_runtime: /opt/dpumesh-ob-current-20261208-011550 # Existing matching DPU proxy/runtime tree.
+    dpa_mux: 64
