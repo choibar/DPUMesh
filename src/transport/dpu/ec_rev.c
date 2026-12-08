@@ -248,6 +248,42 @@ static void ec_queue_replace(struct dmesh_ec_worker *w, uint32_t slot)
     q->ops = NULL;
 }
 
+#define EV_START_NS 1000000000ull
+#define EV_STOP_NS  200000000ull
+
+/* Stops the producer, progresses the data PE until it is idle, reads the PE's
+ * events (common/object.h: a destroyed context's queued event) and destroys it.
+ * One that does not reach idle is left allocated. */
+static doca_error_t ev_prod_destroy(struct objects *objs, struct dmesh_ev_prod *p)
+{
+    struct doca_ctx *ctx = doca_comch_producer_as_ctx(p->producer);
+    pthread_mutex_t *lock = dmesh_dispatch_sdk_lock(objs);
+    enum doca_ctx_states st = DOCA_CTX_STATE_STOPPING;
+    uint64_t deadline = now_ns() + EV_STOP_NS;
+    doca_error_t r;
+
+    if (lock)
+        pthread_mutex_lock(lock);
+    r = DMESH_DPA_CALL(doca_ctx_stop(ctx));
+    if (lock)
+        pthread_mutex_unlock(lock);
+    if (r != DOCA_SUCCESS && r != DOCA_ERROR_IN_PROGRESS && r != DOCA_ERROR_BAD_STATE)
+        DOCA_LOG_WARN("descriptor-event producer stop: %s", doca_error_get_name(r));
+    while ((doca_ctx_get_state(ctx, &st) != DOCA_SUCCESS || st != DOCA_CTX_STATE_IDLE) && now_ns() < deadline)
+        (void)doca_pe_progress(objs->consumer_pe);
+    if (st != DOCA_CTX_STATE_IDLE)
+        return DOCA_ERROR_TIME_OUT;
+    dmesh_pe_read_events(objs->consumer_pe);
+    if (lock)
+        pthread_mutex_lock(lock);
+    r = doca_comch_producer_destroy(p->producer);
+    if (lock)
+        pthread_mutex_unlock(lock);
+    if (r == DOCA_SUCCESS)
+        p->producer = NULL;
+    return r;
+}
+
 /* The session's producer on the thread's DPA: created by the session's first
  * flow on this worker over the connection the dispatcher handed over, under
  * the dispatcher's SDK lock. */
@@ -282,13 +318,32 @@ static doca_error_t ev_prod_get(struct dmesh_conn *conn)
         EV_TRY(doca_comch_producer_create(conn->ev_connection, &p->producer), "create");
         ctx = doca_comch_producer_as_ctx(p->producer);
         EV_TRY(DMESH_DPA_CALL(doca_ctx_set_datapath_on_dpa(ctx, w->dpa)), "datapath on DPA");
+        /* A producer on a host connection registers a CQ of its own with a PE
+         * even when its sends are the DPA's: the worker's data PE. */
+        EV_TRY(doca_pe_connect_ctx(objs->consumer_pe, ctx), "connect to the data PE");
         EV_TRY(doca_comch_producer_set_dev_max_num_send(p->producer, DMESH_EV_SENDS), "max sends");
         EV_TRY(DMESH_DPA_CALL(doca_comch_producer_dpa_completion_attach(p->producer, w->pcomp)), "completion attach");
-        EV_TRY(DMESH_DPA_CALL(doca_ctx_start(ctx)), "start");
-        EV_TRY(DMESH_DPA_CALL(doca_comch_producer_get_dpa_handle(p->producer, &p->h)), "DPA handle");
-#undef EV_TRY
+        r = DMESH_DPA_CALL(doca_ctx_start(ctx));
+        if (r == DOCA_ERROR_IN_PROGRESS)
+            r = DOCA_SUCCESS;
+        EV_TRY(r, "start");
         if (lock)
             pthread_mutex_unlock(lock);
+        lock = NULL;
+        {
+            enum doca_ctx_states st = DOCA_CTX_STATE_STARTING;
+            uint64_t deadline = now_ns() + EV_START_NS;
+            while ((doca_ctx_get_state(ctx, &st) != DOCA_SUCCESS || st != DOCA_CTX_STATE_RUNNING) &&
+                   now_ns() < deadline)
+                (void)doca_pe_progress(objs->consumer_pe);
+            step = "running";
+            if (st != DOCA_CTX_STATE_RUNNING) {
+                r = DOCA_ERROR_TIME_OUT;
+                goto fail;
+            }
+        }
+        EV_TRY(DMESH_DPA_CALL(doca_comch_producer_get_dpa_handle(p->producer, &p->h)), "DPA handle");
+#undef EV_TRY
         p->used = true;
         p->session_id = conn->key.session_id;
         p->session_epoch = conn->key.session_epoch;
@@ -300,10 +355,10 @@ static doca_error_t ev_prod_get(struct dmesh_conn *conn)
     return DOCA_SUCCESS;
 fail:
     DOCA_LOG_ERR("worker %d: descriptor-event producer: %s failed: %s", w->worker_idx, step, doca_error_get_name(r));
-    if (p->producer != NULL)
-        (void)doca_comch_producer_destroy(p->producer);
     if (lock)
         pthread_mutex_unlock(lock);
+    if (p->producer != NULL)
+        ev_prod_destroy(objs, p);
     memset(p, 0, sizeof(*p));
     return r;
 }
@@ -314,20 +369,12 @@ static void ev_prod_put(struct dmesh_conn *conn)
 {
     struct dmesh_ev_prod *p = conn->ev_prod;
     struct dmesh_ec_worker *w = conn->objs->ec;
-    pthread_mutex_t *lock;
     doca_error_t r;
 
     conn->ev_prod = NULL;
     if (p == NULL || p->refs == 0 || --p->refs != 0)
         return;
-    lock = dmesh_dispatch_sdk_lock(conn->objs);
-    if (lock)
-        pthread_mutex_lock(lock);
-    r = DMESH_DPA_CALL(doca_ctx_stop(doca_comch_producer_as_ctx(p->producer)));
-    if (r == DOCA_SUCCESS || r == DOCA_ERROR_IN_PROGRESS)
-        r = doca_comch_producer_destroy(p->producer);
-    if (lock)
-        pthread_mutex_unlock(lock);
+    r = ev_prod_destroy(conn->objs, p);
     if (r != DOCA_SUCCESS)
         DOCA_LOG_ERR("worker %d: descriptor-event producer of session %lu/%lu left allocated (%s)", w->worker_idx,
                      (unsigned long)p->session_id, (unsigned long)p->session_epoch, doca_error_get_name(r));
