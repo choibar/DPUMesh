@@ -1,0 +1,13 @@
+key,value
+app,"Online Boutique, 32 pods"
+app_name,Online Boutique
+jet2_cstates,C6/C6P off
+load_curve_p99_end_ms,1000
+load_curve_p50_end_ms,500
+load_curve_step,250
+ambient_waypoint_text,"1 x 2 up to 250 and 1 x 8 at 500 on the frontend server; 2 x 4 at 1,000, 4 x 4 at 1,250-3,500, 6 x 4 from 3,750, half on each server"
+ambient_waypoint_at_500,waypoint 1 x 8 on the frontend server
+note_fig_added_wp,"Istio ambient: its waypoint is 1 x 8 at 500, 2 x 4 at 1,000, 4 x 4 at 1,250-3,500, 6 x 4 from 3,750 (each larger waypoint adds a step to its curve)."
+load_curve_runs_text, Near the knee each point is the mean of up to three runs.
+load_curve_cpu_text,"Host CPU excludes the login sessions. At 1,000 req/s and below the points come from runs that passed lower loads first.\nLatency: no profiler ran during the latency window."
+fig_alternatives_xmax,5.0

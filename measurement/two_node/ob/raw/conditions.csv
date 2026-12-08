@@ -1,0 +1,36 @@
+key,value
+node_backend,"jet2: Intel Xeon 6515P, 16 cores, Ubuntu 24.04, kernel 6.8.0-146"
+node_frontend,"jet1: Intel Xeon 6515P, 16 cores, Ubuntu 24.04, kernel 6.8.0-147"
+node_loadgen,"rapids4: Intel Xeon Gold 6554S, 36 cores (one thread per core), Ubuntu 22.04, kernel 5.15.0-194; core clock fixed at 2.2 GHz, turbo off; 1 Gbit/s link to jet1"
+on_backend,"every application pod but the frontends (22 pods), mesh data plane on that node, Kubernetes control plane"
+on_frontend,"the frontends (10 pods), mesh data plane on that node, mesh control planes (Linkerd, istiod, cilium-operator, OpenTelemetry collector)"
+load_path,"load generator -> jet1 (kube-proxy, the frontend Services' ClusterIPs) -> frontends on jet1 -> backends on jet2 (flannel host-gw, 200 Gbit/s BlueField PF0 link)"
+cpu,"jet2 and jet1: 2.3 GHz fixed, turbo off, uncore 2.2/2.5 GHz fixed, SMT off, C6/C6P off"
+kubernetes,"1.34.11, flannel host-gw"
+linkerd,"edge-26.8.4, proxy 1 worker"
+istio_sidecar,"1.31.1, concurrency 1"
+istio_ambient,"1.31.1, ztunnel 8 workers on each node; waypoint (replicas x workers) 1x2 (<=250 req/s) and 1x8 (500) on jet1, 2x4 (1000) and above 4x4 at 1,250-3,500, 6x4 from 3,750, half on each node"
+cilium,"1.20.4 on both nodes, cilium-envoy 16 workers per node, L7 proxy path only without access log"
+deployment,fresh per configuration
+host_cpu,"/proc/stat busy - user.slice, per node; host = jet2 + jet1"
+redo,a point with >= 0.3 core of login sessions + other users' pods on either node in its CPU window: measured again (the busy attempt kept as r<rate>.busy<k>)
+restarts,"a point during which an application container restarted: left out of the figures (points.csv keeps it, restarted_containers)"
+app,"Online Boutique v0.10.7, from source"
+app_cpu,"request 100m (redis 70m), no limit"
+recommendation_workers,40
+load,"k6 on rapids4 (CPUs 0-35), open loop, locustfile mix, VUs max(64, 0.5 x rate) per scenario"
+window,2 s warm-up + 13 s; CPU 2.5-10 s
+pods_adservice_jet2,1
+pods_cartservice_jet2,1
+pods_checkoutservice_jet2,1
+pods_currencyservice_jet2,3
+pods_emailservice_jet2,1
+pods_frontend_jet1,10
+pods_paymentservice_jet2,1
+pods_productcatalogservice_jet2,4
+pods_recommendationservice_jet2,8
+pods_redis-cart_jet2,1
+pods_shippingservice_jet2,1
+pods_total_jet2,22
+pods_total_jet1,10
+pods_total,32

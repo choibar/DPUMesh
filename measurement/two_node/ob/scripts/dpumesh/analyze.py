@@ -14,8 +14,12 @@ import matplotlib.pyplot as plt
 from matplotlib.lines import Line2D
 
 ROOT = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else Path(__file__).resolve().parent
-REPO = Path(__file__).resolve().parents[5] if 'bench' in Path(__file__).parts else Path('/home/jihoon/bf-workspace/dpu/DPUMesh')
-BASE = REPO / 'measurement/two_node/ob/raw'
+RAW = Path('measurement/two_node/ob/raw')
+# The runner copies this analyzer into the sweep directory.
+BASE = next((root / RAW for root in (*Path(__file__).resolve().parents, Path.cwd(), *Path.cwd().parents)
+             if (root / RAW / 'load_curve.csv').is_file()), None)
+if BASE is None:
+    raise SystemExit('Run the analyzer from a DPUMesh checkout with the historical OB data')
 
 
 def write_csv(name, rows):
