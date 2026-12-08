@@ -29,7 +29,7 @@ static void ec_publish(struct dmesh_ec_tls *t, struct dmesh_ec_fq *q, uint32_t c
 {
     uint64_t seq = q->head;
     uint32_t pos = (uint32_t)(b->pos_len >> 32), len = (uint32_t)b->pos_len;
-    if (q->ev_prod != 0) {
+    if (q->ev_on) {
         struct dmesh_ev_desc ev = {.flow_id = q->ev_flow, .generation = q->ev_hgen, .seq = seq, .pos = pos, .len = len};
         doca_dpa_dev_comch_producer_post_send_imm_only((doca_dpa_dev_comch_producer_t)q->ev_prod, q->ev_cons,
                                                        (const uint8_t *)&ev, sizeof(ev),
@@ -74,7 +74,7 @@ static void ec_flush(struct dmesh_ec_tls *t, struct dmesh_ec_fq *q, uint32_t con
         if ((uint32_t)b->pos_len != 0 && q->done == 0)
             break;
         /* An event needs a receive the host posted; the flow waits for one. */
-        if (q->ev_prod != 0 &&
+        if (q->ev_on &&
             doca_dpa_dev_comch_producer_is_consumer_empty((doca_dpa_dev_comch_producer_t)q->ev_prod, q->ev_cons)) {
             if (!(t->evwait & 1ull << conn))
                 t->ev_waits++;
@@ -117,6 +117,7 @@ static void ec_load(struct dmesh_ec_tls *t, struct dmesh_ec_fq *q, uint32_t conn
     q->ev_cons = l->ev_cons;
     q->ev_flow = l->ev_flow;
     q->ev_hgen = l->ev_hgen;
+    q->ev_on = l->ev_on;
     q->end = q->gap = 0;
     q->gap_seq = 0;
     q->head = q->issued = q->tail = q->done = 0;
@@ -232,6 +233,7 @@ static void ec_take(struct dmesh_ec_tls *t, uint64_t tail, uint64_t now)
             q->head = q->issued = q->tail = q->done = 0;
             q->failed = 0;
             q->ev_prod = 0;
+            q->ev_on = 0;
             t->waiting &= ~(1ull << conn);
             t->evwait &= ~(1ull << conn);
             continue;

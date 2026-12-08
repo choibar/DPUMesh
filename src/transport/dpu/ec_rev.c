@@ -347,8 +347,8 @@ static doca_error_t ev_prod_get(struct dmesh_conn *conn)
         p->used = true;
         p->session_id = conn->key.session_id;
         p->session_epoch = conn->key.session_epoch;
-        DOCA_LOG_INFO("worker %d: descriptor-event producer for session %lu/%lu", w->worker_idx,
-                      (unsigned long)p->session_id, (unsigned long)p->session_epoch);
+        DOCA_LOG_INFO("worker %d: descriptor-event producer for session %lu/%lu (DPA handle %#lx)", w->worker_idx,
+                      (unsigned long)p->session_id, (unsigned long)p->session_epoch, (unsigned long)p->h);
     }
     p->refs++;
     conn->ev_prod = p;
@@ -475,6 +475,7 @@ doca_error_t dmesh_ec_conn_handles(struct dmesh_conn *conn, uint32_t ring)
     l->ev_cons = conn->ev_consumer;
     l->ev_flow = conn->flow_id;
     l->ev_hgen = conn->generation;
+    l->ev_on = conn->ev_prod != NULL;
     conn->ec_ready = true;
     return DOCA_SUCCESS;
 }
@@ -548,9 +549,9 @@ void dmesh_ec_conn_reset(struct dmesh_conn *conn)
                           conn->flow_id, (unsigned long)conn->ec_issued_seq, (unsigned long)conn->ec_issued_bytes,
                           (unsigned long)conn->push_seq, (unsigned long)w->ctl->cursor_reads);
         if (conn->ev_prod != NULL)
-            DOCA_LOG_INFO("flow %u: descriptor events; the thread so far sent %lu events, %lu failed, "
+            DOCA_LOG_INFO("flow %u: descriptor events (consumer %u); the thread so far sent %lu events, %lu failed, "
                           "%lu waits for a host receive",
-                          conn->flow_id, (unsigned long)w->ctl->ev_sends, (unsigned long)w->ctl->ev_errs,
+                          conn->flow_id, conn->ev_consumer, (unsigned long)w->ctl->ev_sends, (unsigned long)w->ctl->ev_errs,
                           (unsigned long)w->ctl->ev_waits);
         if (dmesh_ec_reap(conn) < 0 || conn->push_seq != conn->ec_issued_seq)
             ec_queue_replace(w, slot_of(conn));

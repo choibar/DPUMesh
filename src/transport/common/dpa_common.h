@@ -371,12 +371,12 @@ struct dmesh_ec_flow {              /* ARM -> DPA, two lines per connection slot
 	uint64_t win_addr;              /* host address of the rcvbuf window */
 	uint64_t se_addr;               /* host address of the flow slot's sync event word */
 	/* Descriptor events (host DPUMESH_DESC_EVENT=1): the session's Comch
-	 * producer on the thread's DPA, 0 = descriptor in the slot ring and a
-	 * sync event store. */
+	 * producer on the thread's DPA, used when ev_on (otherwise descriptor in
+	 * the slot ring and a sync event store). */
 	uint64_t ev_prod;
 	uint32_t ev_cons;               /* the host flow slot's consumer */
 	uint32_t ev_flow, ev_hgen;      /* host flow id and generation, which every event carries */
-	uint32_t ev_pad;
+	uint32_t ev_on;                 /* 1: send events (a producer handle may be 0) */
 	uint64_t l[7];
 };
 
@@ -410,8 +410,8 @@ struct dmesh_ec_fq {                /* the thread's state of a slot's flow */
 	uint64_t pub_bytes;             /* the flow's bytes up to the last batch published */
 	uint64_t cseq, cbytes;          /* the host's cursor as last read, at most what was published */
 	uint64_t cur_us, cur_gap;       /* when it was last read; how long a waiting flow waits to read it again */
-	uint64_t ev_prod;               /* descriptor events: the flow line's, 0 = slot ring + sync event */
-	uint32_t ev_cons, ev_flow, ev_hgen, ev_pad;
+	uint64_t ev_prod;               /* descriptor events: the flow line's producer (used when ev_on) */
+	uint32_t ev_cons, ev_flow, ev_hgen, ev_on;
 	struct dmesh_ec_batch b[DMESH_EC_FLOW_Q] __attribute__((aligned(64)));
 	uint64_t src[DMESH_EC_FLOW_Q];  /* tx_staging address of a batch that waits for the host's room */
 } __attribute__((aligned(64)));
