@@ -348,6 +348,14 @@ int main(int argc,char **argv)
     memcpy(direction,"node_pool=node-a,node-b",strlen("node_pool=node-a,node-b"));
     signed_len=n;sign_doc(reverse,&signed_len,signer);
     for(unsigned s=0;s<2;s++) assert(peer_authority_adopt(authority[s],reverse,signed_len,keys)==DMESH_TOPOLOGY_ROLLBACK);
+    memcpy(reverse,base,n);reverse[n]=0;reverse[8]='7';
+    char *mode=strstr(reverse,"node_pool=node-b,node-a,1,7\n");assert(mode);
+    char *end=strchr(mode,'\n');assert(end);
+    static const char suffix[]=",bidirectional";
+    memmove(end+sizeof(suffix)-1,end,n-(size_t)(end-reverse));
+    memcpy(end,suffix,sizeof(suffix)-1);
+    signed_len=n+sizeof(suffix)-1;sign_doc(reverse,&signed_len,signer);
+    for(unsigned s=0;s<2;s++) assert(peer_authority_adopt(authority[s],reverse,signed_len,keys)==DMESH_TOPOLOGY_ROLLBACK);
     /* A late GRANT acknowledgement must not be mistaken for the BLOCK batch
      * required by a newer revoke operation. */
     assert(submit(p[0],&p[0]->peers[0],GRANT));

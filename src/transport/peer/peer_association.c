@@ -198,9 +198,13 @@ int peer_association_open(struct peer_associations *m,
         return -1;
 
     uint8_t material[20], lane_bytes[PEER_SEC_LANE_LEN];
-    if (b->node_h2_version && count != b->workers &&
-        (b->workers < 2 || count != 2u * b->workers))
-        return -1;
+    bool bidirectional = b->request_source & PEER_NODE_BIDIRECTIONAL;
+    if (b->node_h2_version) {
+        if (bidirectional && count != 2u * b->workers)
+            return -1;
+        if (!bidirectional && count != b->workers && (b->workers < 2 || count != 2u * b->workers))
+            return -1;
+    }
     if (association_derive(tls, b, local, local, material))
         return -1;
 
@@ -210,9 +214,14 @@ int peer_association_open(struct peer_associations *m,
     for (unsigned i = 0; i < count; i++) {
         if (peer_sec_lane_encode(&lanes[i], lane_bytes))
             return -1;
-        if (b->node_h2_version && (lanes[i].worker[0] != peer_lane_owner(i, b->workers, b->request_source == 0) ||
-            lanes[i].worker[1] != peer_lane_owner(i, b->workers, b->request_source == 1)))
-            return -1;
+        if (b->node_h2_version) {
+            for (unsigned end = 0; end < 2; end++) {
+                unsigned owner = bidirectional ? i % b->workers :
+                    peer_lane_owner(i, b->workers, b->request_source == end);
+                if (lanes[i].worker[end] != owner)
+                    return -1;
+            }
+        }
         if (i && lanes[i - 1].id >= lanes[i].id)
             return -1;
 

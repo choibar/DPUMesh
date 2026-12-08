@@ -252,7 +252,7 @@ int peer_sec_binding_valid(const struct peer_sec_binding *b)
 {
     if (b && b->node_h2_version) {
         if (b->node_h2_version != PEER_NODE_H2_VERSION || !b->workers || b->workers > 16 ||
-            b->request_source > 1 || !b->pool_revision ||
+            b->request_source > 3 || !b->pool_revision ||
             !string_len(b->cluster, sizeof(b->cluster)) ||
             !string_len(b->endpoint[0].node, sizeof(b->endpoint[0].node)) ||
             !string_len(b->endpoint[1].node, sizeof(b->endpoint[1].node)) ||

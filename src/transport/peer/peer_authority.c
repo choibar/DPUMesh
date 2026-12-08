@@ -289,7 +289,7 @@ enum dmesh_topology_result peer_authority_adopt(struct peer_authority *a,
     }
 
     /* A signed unrelated topology update may keep a pool revision. Changing
-     * direction/worker placement requires a strictly newer pool revision. */
+     * request roles or worker placement requires a strictly newer revision. */
     for (size_t i=0;old && i<old->tables->node_pool_count;i++) {
         const struct dmesh_gen_node_pool *before=&old->tables->node_pools[i];
         for (size_t j=0;j<next->tables->node_pool_count;j++) {
@@ -297,7 +297,8 @@ enum dmesh_topology_result peer_authority_adopt(struct peer_authority *a,
             int same=!strcmp(before->source,after->source) && !strcmp(before->destination,after->destination);
             int reverse=!strcmp(before->source,after->destination) && !strcmp(before->destination,after->source);
             if ((same || reverse) && (after->revision<before->revision ||
-                ((reverse || after->workers!=before->workers) && after->revision==before->revision))) {
+                ((reverse || after->workers!=before->workers ||
+                  after->bidirectional!=before->bidirectional) && after->revision==before->revision))) {
                 pthread_mutex_unlock(&a->lock);
                 peer_authority_release(next);
                 return DMESH_TOPOLOGY_ROLLBACK;

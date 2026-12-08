@@ -470,10 +470,12 @@ dmesh_topology_parse(const char *document, size_t length,
                 goto malformed;
             tables->node_count++;
         } else if (memcmp(line, "node_pool=", 10) == 0) {
-            /* request-source,request-destination,workers,pool-revision */
+            /* request-source,request-destination,workers,pool-revision[,bidirectional] */
             struct dmesh_gen_node_pool *pool = &tables->node_pools[tables->node_pool_count];
             uint64_t workers;
-            if (split_fields(body, body_len, f, fl, 8) != 4 ||
+            size_t fields = split_fields(body, body_len, f, fl, 8);
+            if ((fields != 4 && (fields != 5 || fl[4] != sizeof("bidirectional") - 1 ||
+                memcmp(f[4], "bidirectional", fl[4]))) ||
                 !span_dns_subdomain(f[0], fl[0], 253) ||
                 !span_dns_subdomain(f[1], fl[1], 253) ||
                 !span_copy(pool->source, sizeof(pool->source), f[0], fl[0]) ||
@@ -483,6 +485,7 @@ dmesh_topology_parse(const char *document, size_t length,
                 !span_u64(f[3], fl[3], &pool->revision) || !pool->revision)
                 goto malformed;
             pool->workers = (uint16_t)workers;
+            pool->bidirectional = fields == 5;
             tables->node_pool_count++;
         } else if (memcmp(line, "pod=", 4) == 0) {
             /* Legacy five fields, optionally followed by signed Pod name. */

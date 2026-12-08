@@ -13,13 +13,15 @@ struct nic {
     int active, ready;
     char bytes[16]; size_t length;
 };
-struct owner { unsigned node, worker, prepared, closed; struct nic nic[N-1]; };
+struct owner { unsigned node, worker, prepared, closed; struct nic nic[PEER_NODE_LANES_MAX]; };
 struct crypto { struct peer_crypto_completion queue[16]; unsigned head,tail; };
 static struct owner owners[N][WORKERS];
 static struct crypto crypto[N];
 static struct peer_node_pool *pools[N];
 static uint64_t test_time=NS;
 static unsigned count;
+static bool bidirectional;
+static unsigned lanes_for(unsigned node) { return N-1+(bidirectional && node<2); }
 static uint64_t clock_test(void *unused) { (void)unused;return test_time; }
 static int progress(void *ctx,void **accepted,int cap,int *n)
 { (void)ctx;(void)accepted;(void)cap;*n=0;return 0; }
@@ -43,7 +45,7 @@ static const struct peer_carrier_ops ops={.progress=progress,.established=ready,
     .send_msg=send_bytes,.recv_msg=read_bytes,.close=release,.ctx_free=release};
 static int prepare(void *ctx,void **out,struct peer_verbs_endpoint *endpoint)
 {
-    struct owner *o=ctx;assert(o->prepared<N-1);
+    struct owner *o=ctx;assert(o->prepared<lanes_for(o->node));
     struct nic *n=&o->nic[o->prepared++];
     n->owner=o;n->qpn=1+o->node*10000+o->worker*100+o->prepared;
     *endpoint=(struct peer_verbs_endpoint){.qpn=n->qpn,.psn=11,.mtu=1024,.native={.bytes=1,.data={1}}};
@@ -52,7 +54,7 @@ static int prepare(void *ctx,void **out,struct peer_verbs_endpoint *endpoint)
 static int activate(void *ctx,const struct peer_verbs_endpoint *endpoint,int protected)
 {
     struct nic *n=ctx;assert(protected && !n->active);
-    for(unsigned s=0;s<N;s++) for(unsigned w=0;w<count;w++) for(unsigned j=0;j<N-1;j++) {
+    for(unsigned s=0;s<N;s++) for(unsigned w=0;w<count;w++) for(unsigned j=0;j<lanes_for(s);j++) {
         struct nic *remote=&owners[s][w].nic[j];
         if(remote->qpn==endpoint->qpn) {
             assert(w==n->owner->worker && s!=n->owner->node);
@@ -67,10 +69,12 @@ static int close_nic(void *ctx)
 { struct nic *n=ctx;n->active=0;n->owner->closed++;return 0; }
 static int submit_crypto(void *ctx,const struct peer_crypto_request *r)
 {
-    struct crypto *c=ctx;assert(c->tail-c->head<16 && r->lane_count==count);
-    for(unsigned w=0;w<count;w++) {
-        assert(r->lanes[w].worker[0]==w && r->lanes[w].worker[1]==w);
-        assert(r->lanes[w].id==w+1);
+    struct crypto *c=ctx;
+    bool two_roles=r->binding.request_source & PEER_NODE_BIDIRECTIONAL;
+    assert(c->tail-c->head<16 && r->lane_count==count*(1u+two_roles));
+    for(unsigned i=0;i<r->lane_count;i++) {
+        assert(r->lanes[i].worker[0]==i%count && r->lanes[i].worker[1]==i%count);
+        assert(r->lanes[i].id==i+1);
     }
     struct peer_crypto_completion *e=&c->queue[c->tail++%16];
     *e=(struct peer_crypto_completion){.token=r->token,.operation=r->operation,
@@ -167,6 +171,8 @@ static void worker_load_exchange(void)
     assert(peer_node_pool_load_select(pools[0],&f,loads[0],count,0)==(count>1?1:0));
     f.service_ip=htonl(0x0a600002); /* local-only */
     assert(peer_node_pool_load_select(pools[0],&f,loads[0],count,0)==-2);
+    if(bidirectional)
+        assert(peer_node_pool_load_select(pools[1],&f,loads[1],count,0)>=0);
     f.service_ip=htonl(0x0a600003); /* both B and C; worst remote lane */
     assert(peer_node_pool_load_select(pools[0],&f,loads[0],count,0)==(count>2?2:0));
 
@@ -258,10 +264,54 @@ static void lane_failure_isolation(void)
     peer_write_put(body,1u<<count,4);assert(message(peer->control,&h,body)==-1);
     puts("node pool: H2 failure quarantines only its bilateral lane; healthy streams/QPs/control survive PASS");
 }
+
+static void bidirectional_rpc(struct peer_authority *authorities[N])
+{
+    const char *uid[2]={"00000000-0000-0000-0000-000000000001",
+                        "00000000-0000-0000-0000-000000000002"};
+    uint32_t ip[2]={htonl(0x0a010001),htonl(0x0a010102)};
+    uint32_t vip=htonl(0x0a600004);
+    struct peer_flow_origin origins[2]={0};
+    for(unsigned s=0;s<2;s++) {
+        uint8_t nonce[32]={1+s};
+        struct peer_local_registration r;
+        assert(!peer_authority_register_function(authorities[s],100+s,1,305,nonce));
+        assert(peer_authority_session(authorities[s],100+s,1,&r));
+        origins[s]=(struct peer_flow_origin){.session_id=100+s,.session_epoch=1,
+            .generation=r.peer.generation,.channel_slot=r.peer.slot};
+        strcpy(origins[s].pod_uid,r.identity.pod_uid);
+        strcpy(origins[s].namespace_name,r.identity.namespace_name);
+        strcpy(origins[s].service_account,r.identity.service_account);
+    }
+    for(unsigned s=0;s<2;s++) {
+        struct peer_node_pool_worker *source=&pools[s]->worker[0];
+        struct peer_node_pool_worker *destination=&pools[1-s]->worker[0];
+        unsigned outbound=s ? POOLS : 0;
+        struct peer_node_rpc tx,rx;
+        uint64_t instance=source->lanes[outbound].instance;
+        assert(peer_node_pool_rpc_source(source,POOLS-outbound,instance,&origins[s],
+            vip,9090,ip[1-s],9090,&tx)==EACCES);
+        assert(!peer_node_pool_rpc_source(source,outbound,instance,&origins[s],
+            vip,9090,ip[1-s],9090,&tx));
+        assert(!peer_node_pool_rpc_destination(destination,outbound,destination->lanes[outbound].instance,
+            uid[s],uid[1-s],9090,&rx));
+        assert(peer_node_pool_rpc_active(&tx) && peer_node_pool_rpc_active(&rx));
+        peer_node_pool_rpc_release(&tx);
+        peer_node_pool_rpc_release(&rx);
+    }
+    for(unsigned s=0;s<2;s++) {
+        assert(!peer_authority_release_function(authorities[s],305,uid[s]));
+        peer_authority_retire_sealed(authorities[s]);
+        assert(!peer_authority_retired_done(authorities[s],100+s,1));
+    }
+}
+
 int main(int argc,char **argv)
 {
     assert(argc<=3);count=argc>1?(unsigned)strtoul(argv[1],NULL,10):16;assert(count && count<=WORKERS);
     int mismatch=argc==3 && !strcmp(argv[2],"--mismatch");assert(!mismatch || count>1);
+    bidirectional=argc==3 && !strcmp(argv[2],"--bidirectional");
+    assert(argc<3 || mismatch || bidirectional);
     char keys[]="/tmp/dmesh-node-multi-XXXXXX";assert(mkdtemp(keys));
     uint8_t seed[N][32]={{1},{2},{3}},pub[N][32],sign_seed[32]={9},sign_pub[32];
     EVP_PKEY *signer=EVP_PKEY_new_raw_private_key(EVP_PKEY_ED25519,NULL,sign_seed,32);size_t size=32;
@@ -297,7 +347,8 @@ int main(int argc,char **argv)
         base[n++]='\n';
     }
     for(unsigned a=0;a<N;a++) for(unsigned b=a+1;b<N;b++)
-        n+=(size_t)sprintf(base+n,"node_pool=node-%c,node-%c,%u,7\n",'a'+a,'a'+b,count);
+        n+=(size_t)sprintf(base+n,"node_pool=node-%c,node-%c,%u,7%s\n",'a'+a,'a'+b,count,
+                          bidirectional && a==0 && b==1 ? ",bidirectional" : "");
     memcpy(doc,base,n);size_t bytes=sign_doc(doc,n,signer);
     for(unsigned s=0;s<N;s++)assert(peer_authority_adopt(authorities[s],doc,bytes,keys)==DMESH_TOPOLOGY_ADOPTED);
     pump(600);
@@ -314,23 +365,23 @@ int main(int argc,char **argv)
     }
     for(unsigned s=0;s<N;s++) {
         assert(!peer_node_pool_transport_ready(pools[s]));
-        for(unsigned w=0;w<count;w++)assert(owners[s][w].prepared==N-1);
+        for(unsigned w=0;w<count;w++)assert(owners[s][w].prepared==lanes_for(s));
     }
     for(unsigned s=0;s<2;s++) for(unsigned w=0;w<count;w++) {
         unsigned cursor=0;struct peer_node_lane_info info;
         assert(peer_node_pool_lane_next(&pools[s]->worker[w],&cursor,&info)==1);
         assert(!strcmp(info.peer,s?"node-a":"node-b")); /* Peer C cannot stall A/B. */
     }
-    for(unsigned s=0;s<N;s++)for(unsigned w=0;w<count;w++)for(unsigned j=0;j<N-1;j++)owners[s][w].nic[j].ready=1;
+    for(unsigned s=0;s<N;s++)for(unsigned w=0;w<count;w++)for(unsigned j=0;j<lanes_for(s);j++)owners[s][w].nic[j].ready=1;
     pump(200);
-    struct peer_node_lane_info info[N][WORKERS][N-1];
+    struct peer_node_lane_info info[N][WORKERS][PEER_NODE_LANES_MAX];
     for(unsigned s=0;s<N;s++) for(unsigned w=0;w<count;w++) {
         unsigned cursor=0;
-        for(unsigned j=0;j<N-1;j++) {
+        for(unsigned j=0;j<lanes_for(s);j++) {
             assert(peer_node_pool_lane_next(&pools[s]->worker[w],&cursor,&info[s][w][j])==1);
             assert(info[s][w][j].worker==w && info[s][w][j].workers==count);
             assert(!peer_node_pool_lane_attach(&pools[s]->worker[w],info[s][w][j].slot,info[s][w][j].instance));
-            if(s==N-1 && w==count-1 && j==N-2)assert(!peer_node_pool_transport_ready(pools[s]));
+            if(w==count-1 && j==lanes_for(s)-1)assert(!peer_node_pool_transport_ready(pools[s]));
             assert(!peer_node_pool_lane_ready(&pools[s]->worker[w],info[s][w][j].slot,info[s][w][j].instance));
         }
     }
@@ -339,7 +390,24 @@ int main(int argc,char **argv)
         for(unsigned i=0;i<2*POOLS;i++)sessions+=!!pools[s]->controls[i].session;
         assert(sessions==N-1);
         struct peer_assoc_stats stats;peer_associations_stats(pools[s]->registry,&stats);
-        assert(stats.pairs==N-1 && stats.lanes==(N-1)*count && stats.sas==2*(N-1));
+        assert(stats.pairs==N-1 && stats.lanes==lanes_for(s)*count && stats.sas==2*(N-1));
+    }
+    if(bidirectional) for(unsigned s=0;s<2;s++) for(unsigned w=0;w<count;w++) {
+        unsigned clients=0,servers=0;
+        for(unsigned j=0;j<lanes_for(s);j++) {
+            struct peer_node_lane_info *lane=&info[s][w][j];
+            if(strcmp(lane->peer,s?"node-a":"node-b")) continue;
+            struct nic *nic=pools[s]->worker[w].lanes[lane->slot].connection;
+            const struct worker_lane *remote=&pools[1-s]->worker[w].lanes[
+                lane_slot(pools[1-s],&pools[1-s]->peers[0],w+(lane->slot>=POOLS?count:0))];
+            assert(remote->connection==nic->remote && remote->info.client!=lane->client);
+            if(!lane->client) {servers++;continue;}
+            clients++;
+            assert(peer_node_pool_lane_write(&pools[s]->worker[w],lane->slot,lane->instance,"b",1)==1);
+            char byte=0;
+            assert(read_bytes(nic->remote,&byte,1)==1 && byte=='b');
+        }
+        assert(clients==1 && servers==1);
     }
     for(unsigned w=0;w<count;w++)for(unsigned j=0;j<N-1;j++) {
         struct peer_node_lane_info *src=&info[0][w][j];char value=(char)(w+1),out=0;
@@ -372,17 +440,24 @@ int main(int argc,char **argv)
         "service=bench/mixed,10.96.0.3:8080,33333333-3333-3333-3333-333333333333\n"
         "endpoint=bench/mixed,00000000-0000-0000-0000-000000000002\n"
         "endpoint=bench/mixed,00000000-0000-0000-0000-000000000003\n");
+    if(bidirectional) n+=(size_t)sprintf(base+n,
+        "service=bench/both,10.96.0.4:9090,44444444-4444-4444-4444-444444444444\n"
+        "endpoint=bench/both,00000000-0000-0000-0000-000000000001\n"
+        "endpoint=bench/both,00000000-0000-0000-0000-000000000002\n"
+        "function=node-a,305,00000000-0000-0000-0000-000000000001,pod-0,both\n"
+        "function=node-b,305,00000000-0000-0000-0000-000000000002,pod-1,both\n");
     memcpy(doc,base,n);bytes=sign_doc(doc,n,signer);
     for(unsigned s=0;s<N;s++)assert(peer_authority_adopt(authorities[s],doc,bytes,keys)==DMESH_TOPOLOGY_ADOPTED);
     pump(100);
-    for(unsigned s=0;s<N;s++)for(unsigned w=0;w<count;w++)assert(owners[s][w].prepared==N-1);
+    for(unsigned s=0;s<N;s++)for(unsigned w=0;w<count;w++)assert(owners[s][w].prepared==lanes_for(s));
     worker_load_exchange();
-    lane_failure_isolation();
+    if(bidirectional) bidirectional_rpc(authorities);
+    else lane_failure_isolation();
     /* Immediate gate closure on every Wi; readers must detach before QP destroy. */
     for(unsigned s=0;s<N;s++)for(unsigned w=0;w<count;w++)assert(peer_node_pool_worker_stop(&pools[s]->worker[w])==EBUSY);
     pump(100);
     for(unsigned s=0;s<N;s++)for(unsigned j=0;j<N-1;j++)assert(!pools[s]->peers[j].remote_load.remote_sample.remote_sequence);
-    for(unsigned s=0;s<N;s++)for(unsigned w=0;w<count;w++)for(unsigned j=0;j<N-1;j++) {
+    for(unsigned s=0;s<N;s++)for(unsigned w=0;w<count;w++)for(unsigned j=0;j<lanes_for(s);j++) {
         struct peer_node_lane_info *i=&info[s][w][j];
         assert(peer_node_pool_lane_write(&pools[s]->worker[w],i->slot,i->instance,"x",1)==-ESTALE);
         if(pools[s]->worker[w].lanes[i->slot].attached) {
@@ -393,7 +468,7 @@ int main(int argc,char **argv)
     }
     pump(500);
     for(unsigned s=0;s<N;s++) {
-        for(unsigned w=0;w<count;w++) {assert(owners[s][w].closed==N-1);assert(!peer_node_pool_worker_stop(&pools[s]->worker[w]));}
+        for(unsigned w=0;w<count;w++) {assert(owners[s][w].closed==lanes_for(s));assert(!peer_node_pool_worker_stop(&pools[s]->worker[w]));}
         assert(!peer_node_pool_free(&pools[s]));assert(!peer_authority_free(authorities[s]));
     }
     EVP_PKEY_free(signer);unlink(path);rmdir(keys);

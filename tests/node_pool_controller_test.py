@@ -68,10 +68,16 @@ class NodePoolContract(unittest.TestCase):
         self.assertEqual(self.records("b,a,1,7\n"), ["node_pool=b,a,1,7"])
         self.assertEqual(node_pool_records(None, []), [])
 
+    def test_bidirectional_pool_admits_both_replica_directions(self):
+        directions = self.records("a,b,15,7,bidirectional\n")
+        self.assertEqual(directions, ["node_pool=a,b,15,7,bidirectional"])
+        self.graph("ns/x,ns/y\n", [("x", "a"), ("x", "b"), ("y", "a"), ("y", "b")], directions)
+
     def test_missing_duplicate_unknown_self_and_noncanonical_numbers(self):
         for text in ("", "a,b,1,1\nb,a,1,1\n", "a,c,1,1\n", "a,a,1,1\n",
                      "a,b,0,1\n", "a,b,17,1\n", "a,b,01,1\n", "a,b,1,0\n",
-                     "a,b,1,18446744073709551616\n"):
+                     "a,b,1,18446744073709551616\n", "a,b,1,1,unknown\n",
+                     "a,b,1,1,bidirectional\nb,a,1,1\n"):
             with self.subTest(text=text), self.assertRaises(ControllerError):
                 self.records(text)
 

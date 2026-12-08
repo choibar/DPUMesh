@@ -105,6 +105,10 @@ struct peer_sec_binding {
     uint64_t pool_revision;
 };
 
+/* The low bit names the primary source in canonical node order. Values 2/3
+ * additionally bind the opposite role of the second bank into the exporter. */
+#define PEER_NODE_BIDIRECTIONAL 2u
+
 struct peer_sec_lane {
     uint64_t id;
     uint64_t generation;

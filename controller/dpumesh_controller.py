@@ -356,7 +356,7 @@ def function_lines(pods: list[dict[str, Any]], services: list[dict[str, Any]],
 def node_pool_records(path: Path | None, node_lines: list[str]) -> list[str]:
     """Operator-declared directions; never infer H2 roles from node order/Pods.
 
-    File rows: request-source,request-destination,workers,revision. Every
+    File rows: request-source,request-destination,workers,revision[,bidirectional]. Every
     unordered configured node pair must occur exactly once, including idle ones.
     """
     if path is None:
@@ -369,9 +369,9 @@ def node_pool_records(path: Path | None, node_lines: list[str]) -> list[str]:
         if not line or line.startswith("#"):
             continue
         fields = line.split(",")
-        if len(fields) != 4:
-            raise ControllerError("node-pools file requires source,destination,workers,revision")
-        source, destination, workers, revision = fields
+        if len(fields) != 4 and (len(fields) != 5 or fields[4] != "bidirectional"):
+            raise ControllerError("node-pools file requires source,destination,workers,revision[,bidirectional]")
+        source, destination, workers, revision = fields[:4]
         pair = frozenset((source, destination))
         if source not in names or destination not in names or len(pair) != 2 or pair in seen:
             raise ControllerError("node-pools file contains unknown, self, duplicate or reverse pair")
@@ -421,7 +421,12 @@ def validate_call_graph(path: Path | None, pool_lines: list[str],
         edges.add(edge)
         if len(edges) > GEN_SERVICE_MAX:
             raise ControllerError("call graph exceeds edge cap")
-    directions = {tuple(line.removeprefix("node_pool=").split(",")[:2]) for line in pool_lines}
+    directions = set()
+    for line in pool_lines:
+        source, destination, _, _, *mode = line.removeprefix("node_pool=").split(",")
+        directions.add((source, destination))
+        if mode == ["bidirectional"]:
+            directions.add((destination, source))
     nodes = {node for pair in directions for node in pair}
     # An absent Service/Pod contributes no placements, so idle nodes still
     # prewarm. When it appears the next complete snapshot is checked again.
@@ -966,7 +971,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                         help="controller-only HMAC keys for node-scoped feeds")
     parser.add_argument("--nodes-file", type=Path, required=True)
     parser.add_argument("--node-pools-file", type=Path,
-                        help="signed node-H2 directions: source,destination,workers,revision per row")
+                        help="signed node-H2 directions: source,destination,workers,revision[,bidirectional] per row")
     parser.add_argument("--call-graph-file", type=Path,
                         help="complete source-Service,destination-Service graph; required for multi-worker node pools")
     parser.add_argument("--output", type=Path, default=Path("/run/dpumesh/topology.v1"))

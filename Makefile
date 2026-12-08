@@ -64,6 +64,7 @@ test: test-native-headers $(addprefix $(TESTDIR)/,$(HOST_TESTS)) test-peer-confi
 	$(TESTDIR)/peer_node_pool_multi_test 1
 	$(TESTDIR)/peer_node_pool_multi_test 4
 	$(TESTDIR)/peer_node_pool_multi_test 16 --mismatch
+	$(TESTDIR)/peer_node_pool_multi_test 15 --bidirectional
 	CC="$(CC)" $(PYTHON) tests/dpa_poll_test.py
 	$(PYTHON) tests/peer_fence_stats_test.py
 	$(PYTHON) tests/controller_function_test.py
@@ -241,6 +242,7 @@ test-peer-load-balance: $(addprefix $(TESTDIR)/,placement_instr_test peer_node_p
 	$(TESTDIR)/peer_node_pool_multi_test 1
 	$(TESTDIR)/peer_node_pool_multi_test 4
 	$(TESTDIR)/peer_node_pool_multi_test 15
+	$(TESTDIR)/peer_node_pool_multi_test 15 --bidirectional
 	$(TESTDIR)/peer_node_pool_multi_test 16
 	$(TESTDIR)/peer_node_pool_multi_test 16 --mismatch
 	$(TESTDIR)/backend_dispatch_test

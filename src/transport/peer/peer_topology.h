@@ -1,6 +1,7 @@
 #ifndef DMESH_TOPOLOGY_GEN_H
 #define DMESH_TOPOLOGY_GEN_H
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -42,10 +43,11 @@ struct dmesh_gen_endpoint {
     uint32_t pod;                 /* index into tables->pods */
 };
 
-/* Signed deployment contract, independent of Pod/Service membership. Exactly
- * one direction is permitted for an unordered node pair. */
+/* One signed contract per unordered node pair, independent of Pod/Service
+ * membership. Source and destination set the primary lane direction. */
 struct dmesh_gen_node_pool {
     char source[DMESH_K8S_NAME_MAX], destination[DMESH_K8S_NAME_MAX];
+    bool bidirectional;
     uint64_t revision;
     uint16_t workers;
 };
