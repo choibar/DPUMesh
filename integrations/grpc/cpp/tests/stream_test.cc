@@ -184,6 +184,73 @@ void TestWriteSplitsAtPostMax() {
   CHECK_TRUE(WaitFor([&] { return recorder.released.load() == 1; }));
 }
 
+void TestMigrationPreparesFlowAndReusesItOnAnotherReactor() {
+  setenv("DPUMESH_REACTORS", "2", 1);
+  Fixture fixture;
+  unsetenv("DPUMESH_REACTORS");
+  Recorder old_recorder, new_recorder;
+  auto* old_stream = fixture.Connect(&old_recorder);
+  auto* old_qp = fixture.qp;
+  fixture.state->BlockCreates(true);
+  struct Unblock {
+    std::shared_ptr<FakeDmeshState> state;
+    ~Unblock() { state->BlockCreates(false); }
+  } unblock{fixture.state};
+  fixture.state->InjectPrepare(old_qp, "10.96.1.2:80");
+  CHECK_TRUE(WaitFor([&] { return fixture.state->create_call_count() == 2; }));
+  CHECK_EQ(fixture.state->spare_ready_count(), size_t{0});
+  // Target setup may wait, but the source reactor must still deliver RPCs.
+  fixture.state->InjectReceive(old_qp, "during-prepare");
+  CHECK_TRUE(WaitFor([&] { return old_recorder.Received() == "during-prepare"; }));
+  fixture.state->BlockCreates(false);
+  CHECK_TRUE(WaitFor([&] { return fixture.state->spare_ready_count() == 1; }));
+  CHECK_EQ(fixture.state->ClientQps().size(), size_t{2});
+  auto* target_qp = fixture.state->ClientQps().back();
+  const auto targets = fixture.state->ClientTargets();
+  CHECK_EQ(targets.back(), std::string("10.96.1.2:80"));
+  CHECK_TRUE(fixture.state->Posts(target_qp).empty()); // Client owns its handshake.
+  CHECK_EQ(fixture.state->destroy_count(), size_t{0});
+
+  auto* new_stream = fixture.Connect(&new_recorder);
+  CHECK_EQ(fixture.state->ClientQps().size(), size_t{2}); // No third OPEN.
+  CHECK_EQ(dms_stream_write(new_stream, "new", 3), ssize_t{3});
+  CHECK_EQ(Joined(fixture.state->Posts(target_qp)), std::string("new"));
+  fixture.state->InjectReceive(old_qp, "old-complete");
+  CHECK_TRUE(WaitFor([&] { return old_recorder.Received() == "during-prepareold-complete"; }));
+  CHECK_EQ(old_recorder.errors.load(), 0);
+  dms_stream_close(old_stream);
+  dms_stream_close(new_stream);
+}
+
+void TestMigrationPreparationFailurePreservesSource() {
+  Fixture fixture;
+  Recorder recorder;
+  auto* stream = fixture.Connect(&recorder);
+  fixture.state->FailNextCreateQp(ENOSPC);
+  fixture.state->InjectPrepare(fixture.qp, "10.96.1.2:80");
+  // Ordered behind PREPARE on the same QP; completion proves it was handled.
+  fixture.state->InjectReceive(fixture.qp, "complete");
+  CHECK_TRUE(WaitFor([&] { return recorder.Received() == "complete"; }));
+  CHECK_TRUE(WaitFor([&] { return fixture.state->create_call_count() == 2; }));
+  CHECK_EQ(fixture.state->spare_ready_count(), size_t{0});
+  CHECK_EQ(fixture.state->destroy_count(), size_t{0});
+  CHECK_EQ(recorder.errors.load(), 0);
+  dms_stream_close(stream);
+}
+
+void TestRuntimeClosesUnusedPreparedFlow() {
+  Fixture fixture;
+  Recorder recorder;
+  auto* stream = fixture.Connect(&recorder);
+  fixture.state->InjectPrepare(fixture.qp, "10.96.1.2:80");
+  CHECK_TRUE(WaitFor([&] { return fixture.state->spare_ready_count() == 1; }));
+  dms_runtime_close(fixture.rt);
+  fixture.rt = nullptr;
+  CHECK_EQ(fixture.state->destroy_count(), size_t{2});
+  CHECK_EQ(fixture.state->channel_destroy_count(), size_t{1});
+  dms_stream_close(stream);
+}
+
 void FillDigits(void* ctx, void* dst, size_t len) {
   ++*static_cast<int*>(ctx);
   for (size_t i = 0; i < len; ++i) static_cast<char*>(dst)[i] = '0' + i % 10;
@@ -402,6 +469,9 @@ int main() {
   using namespace dpumesh::grpc::testing;
   CHECK_EQ(dms_abi_version(), DMS_ABI_VERSION);
   const TestCase tests[] = {
+      {"migration prepares flow and reconnect reuses it across reactors", TestMigrationPreparesFlowAndReusesItOnAnotherReactor},
+      {"migration preparation failure preserves source", TestMigrationPreparationFailurePreservesSource},
+      {"runtime closes unused prepared flow", TestRuntimeClosesUnusedPreparedFlow},
       {"write splits at post max", TestWriteSplitsAtPostMax},
       {"post fills the reservation", TestPostFillsReservation},
       {"receives arrive in order", TestReceivesArriveInOrder},

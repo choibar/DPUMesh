@@ -1,6 +1,7 @@
 #ifndef DMESH_TOPOLOGY_GEN_H
 #define DMESH_TOPOLOGY_GEN_H
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -17,6 +18,7 @@ struct dmesh_gen_node {
 
 struct dmesh_gen_service {
     char key[DMESH_K8S_NAMESPACE_MAX + DMESH_SVC_NAME_MAX]; /* "namespace/name" */
+    char uid[DMESH_POD_UID_MAX]; /* optional legacy input; required by node RPCs */
     uint32_t cluster_ip_be;
     uint16_t port;
     uint8_t is_protected;
@@ -29,6 +31,7 @@ struct dmesh_gen_service {
 
 struct dmesh_gen_pod {
     char uid[DMESH_POD_UID_MAX];  /* RFC 4122 text, 36 used */
+    char name[DMESH_K8S_NAME_MAX]; /* policy workload, signed with UID/placement */
     char node_name[DMESH_K8S_NAME_MAX];
     char namespace_name[DMESH_K8S_NAMESPACE_MAX];
     char service_account[DMESH_K8S_NAME_MAX];
@@ -38,6 +41,15 @@ struct dmesh_gen_pod {
 struct dmesh_gen_endpoint {
     uint32_t service;             /* index into tables->services */
     uint32_t pod;                 /* index into tables->pods */
+};
+
+/* One signed contract per unordered node pair, independent of Pod/Service
+ * membership. Source and destination set the primary lane direction. */
+struct dmesh_gen_node_pool {
+    char source[DMESH_K8S_NAME_MAX], destination[DMESH_K8S_NAME_MAX];
+    bool bidirectional;
+    uint64_t revision;
+    uint16_t workers;
 };
 
 /* A host function (an SF of the node's PF) the cluster allocated to one Pod
@@ -64,6 +76,8 @@ struct dmesh_topology_tables {
     size_t pod_count;
     struct dmesh_gen_endpoint *endpoints;
     size_t endpoint_count;
+    struct dmesh_gen_node_pool *node_pools;
+    size_t node_pool_count;
     struct dmesh_gen_function *functions; /* sorted by node, then vhca */
     size_t function_count;
 };

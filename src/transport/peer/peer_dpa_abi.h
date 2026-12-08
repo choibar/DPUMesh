@@ -45,7 +45,7 @@ static inline int dpa_rdma_counter_valid(const struct dpa_rdma_counter_msg *m,
 {
     struct dpa_rdma_notify_msg hint={DPA_MSG_RDMA_READY,m->version,m->eu_index,m->worker};
     return bytes==sizeof(*m) && m->type==DPA_MSG_RDMA_COUNTER && !m->reserved &&
-        m->cookie && m->generation && m->lane<PEER_RDMA_LANES &&
+        m->cookie && m->generation && m->lane<PEER_NODE_LANES_MAX &&
         dpa_rdma_notify_valid(&hint,sizeof(hint),worker,workers,threads);
 }
 

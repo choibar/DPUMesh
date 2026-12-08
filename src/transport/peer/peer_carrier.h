@@ -8,7 +8,8 @@
 
 /* Common byte-carrier operations and buffer ownership contracts.
  * TCP carries TLS control messages; WRITE_WITH_IMM+DPA carries pair data
- * frames. The callers own authentication and pair-protocol state.
+ * frames or explicitly negotiated raw node-H2 bytes. The callers own
+ * authentication and the selected protocol state.
  *
  * A control message is a chunk of TLS ciphertext. Its bound is the largest peer frame
  * plus the per-record overhead TLS adds when it splits that frame across
@@ -18,7 +19,9 @@
 #define PEER_CARRIER_MSG_MAX 73728u
 
 /* Worker-confined synchronous leases. Never access a pointer or call an op
- * after carrier close. Each direction permits one outstanding lease. */
+ * after successful carrier close. Each direction permits one outstanding
+ * lease. Raw-node retirement refuses held leases: cancel/release them on the
+ * owner, then retry close before freeing its mappings. */
 enum {
     PEER_CARRIER_TX = 1,
     PEER_CARRIER_RX = 2,
@@ -58,9 +61,9 @@ struct peer_carrier_rx_lease {
 
 struct peer_carrier_payload {
     const uint8_t *data;
-    /* TX only: writable exclusive headroom immediately preceding data.
+    /* Pair-frame TX only: writable exclusive headroom immediately preceding data.
      * Encoder writes once before commit; header AND body stay immutable until
-     * SEND CQ/QP fence. RX payload views leave this NULL. */
+     * SEND CQ/QP fence. Raw-node TX and RX payload views leave this NULL. */
     uint8_t *tx_header;
     size_t len;
     void *region;

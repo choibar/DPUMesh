@@ -1464,10 +1464,11 @@ dmesh_doca_ctrl_advance(struct objects *objs, enum dmesh_doca_init_state *out_st
 	if (objs == NULL || out_state == NULL)
 		return DOCA_ERROR_INVALID_VALUE;
 
-	/* One-time shared infrastructure: DPA instance, thread pool, the shared
-	 * consumer PE and the DMA engine. None of it depends on a connection. */
+	/* Each worker leases the shared DPA context. Only non-mux mode pre-creates
+	 * per-flow threads; mux threads are created when a host session arrives. */
 	if (objs->phase == DMESH_DOCA_STATE_SERVER_STARTED) {
-		DOCA_LOG_INFO("Creating DPA objects, thread pool, consumer PE and DMA engine");
+		const bool mux_enabled = dmesh_dpa_mux_threads() > 0;
+		DOCA_LOG_INFO("Creating DPA objects and shared worker infrastructure");
 
 		result = init_dpa_objects(objs);
 		if (result != DOCA_SUCCESS) {
@@ -1475,10 +1476,15 @@ dmesh_doca_ctrl_advance(struct objects *objs, enum dmesh_doca_init_state *out_st
 			goto error;
 		}
 
-		result = dmesh_dpa_thread_pool_init(objs);
-		if (result != DOCA_SUCCESS) {
-			DOCA_LOG_ERR("Failed to init DPA thread pool: %s", doca_error_get_name(result));
-			goto error;
+		if (!mux_enabled) {
+			result = dmesh_dpa_thread_pool_init(objs);
+			if (result != DOCA_SUCCESS) {
+				DOCA_LOG_ERR("Failed to init DPA thread pool: %s", doca_error_get_name(result));
+				goto error;
+			}
+		} else {
+			DOCA_LOG_INFO("worker %d: DPA mux enabled; skipping per-flow thread pool and prewarm",
+				      objs->worker_idx);
 		}
 
 		result = doca_pe_create(&objs->consumer_pe);
@@ -1498,7 +1504,7 @@ dmesh_doca_ctrl_advance(struct objects *objs, enum dmesh_doca_init_state *out_st
 		 * that take them (including a migration or scale target) create no
 		 * DPA comch or DMA engine; creating them stalls every flow's DPA
 		 * messages. A failed slot is left to on-demand creation. */
-		int prewarm = dmesh_dpa_prewarm_count();
+		int prewarm = mux_enabled ? 0 : dmesh_dpa_prewarm_count();
 		if (prewarm > 0) {
 			struct timespec t0, t1;
 			int ready = 0;

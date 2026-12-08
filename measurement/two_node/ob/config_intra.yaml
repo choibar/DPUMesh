@@ -1,0 +1,15 @@
+# Shared configuration for run_dpumesh_sweep.py and k8sob/gen.py tcp --config.
+# All replicas of a service run on its node. Counts are concrete Pods, not Deployments.
+# Keep Redis at one replica: this fixture does not configure Redis replication.
+services:
+  frontend:              {replicas: 4, node: jet2}
+  checkoutservice:       {replicas: 1, node: jet2}
+  recommendationservice: {replicas: 3, node: jet2}
+  productcatalogservice: {replicas: 2, node: jet2}
+  currencyservice:       {replicas: 1, node: jet2}
+  cartservice:           {replicas: 1, node: jet2}
+  shippingservice:       {replicas: 1, node: jet2}
+  adservice:             {replicas: 1, node: jet2}
+  emailservice:          {replicas: 1, node: jet2}
+  paymentservice:        {replicas: 1, node: jet2}
+  redis-cart:            {replicas: 1, node: jet2}

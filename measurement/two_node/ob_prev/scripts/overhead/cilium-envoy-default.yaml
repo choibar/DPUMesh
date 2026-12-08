@@ -1,0 +1,4 @@
+# cilium-envoy at Envoy's default worker count (no --concurrency: one worker per online CPU, 16 on jet2 with
+# SMT off), applied after cilium-values.yaml (CILIUM_EXTRA), for the 2026-11-08 worker comparison.
+envoy:
+  extraArgs: []

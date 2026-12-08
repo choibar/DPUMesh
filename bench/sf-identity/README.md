@@ -21,8 +21,12 @@ keep the existing connection authorization gate.
 `DMESH_INBOUND_WORKLOADS` overrides are keyed by the selected endpoint IP for
 HTTP requests, rather than by the original Service VIP.
 
-This integration keeps main's worker placement, scaling and migration policy;
-it does not include the unfinished per-node transport or inter-node LB.
+On the per-node branch, managed local and remote requests retain the verified
+Service VIP/UID binding and enforce inbound policy at the destination adapter,
+after outbound policy and replica selection. That adapter queries the actual
+Pod workload and endpoint port; shared node H2 transports never authorize a
+second RPC with the first caller's policy. The per-node transport remains
+experimental.
 
 | Component | Where | Role |
 |---|---|---|

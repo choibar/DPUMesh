@@ -40,8 +40,8 @@ enum dmesh_session_message_type {
     /* Migration with a spare connection. PREPARE (DPU -> host, on the client
      * flow to be moved, no payload): open a spare stream to that flow's
      * destination now; the dispatcher steers its OPEN to the target worker.
-     * SPARE_READY (host -> DPU, on the spare flow): the spare has its server's
-     * first bytes; drain the flow it replaces. */
+     * SPARE_READY (host -> DPU, on the spare flow): native READY completed and
+     * the spare is reserved for reconnect; drain the flow it replaces. */
     DMESH_SESSION_PREPARE = 17,
     DMESH_SESSION_SPARE_READY = 18,
     /* Flow scaling. SCALE (DPU -> host, on a client flow; payload u32 count

@@ -2,6 +2,7 @@
 #include "peer_control_session.h"
 #include <stdlib.h>
 #include <string.h>
+#include <stdio.h>
 #include <openssl/crypto.h>
 #include <openssl/evp.h>
 #include <openssl/rand.h>
@@ -68,12 +69,17 @@ static uint64_t after(uint64_t now, uint64_t delta)
     return delta > UINT64_MAX - now ? UINT64_MAX : now + delta;
 }
 
-static int fault(struct peer_control_session *c)
+static int fault_at(struct peer_control_session *c, unsigned line)
 {
+    if (c && !c->faulted)
+        fprintf(stderr,"[node control] FIRST_FAULT peer=%s caller_line=%u ready=%d sent=%llu received=%llu queued=%u plain_len=%zu\n",
+            c->config.remote_node,line,c->ready,(unsigned long long)c->sent,(unsigned long long)c->received,c->count,c->plain_len);
     if (c)
         c->faulted = 1;
     return -1;
 }
+
+#define fault(c) fault_at((c), __LINE__)
 
 int peer_control_session_faulted(const struct peer_control_session *c)
 {
@@ -241,6 +247,11 @@ int peer_control_session_send(struct peer_control_session *c,
         type == PEER_SEC_PONG)
         return -1;
 
+    /* Telemetry is expendable. Reserve queue space for lease/retirement
+     * messages; the node pool retries only its latest snapshot. */
+    if (type == PEER_SEC_WORKER_LOAD && c->count >= PEER_CONTROL_SESSION_QUEUE_CAP / 2)
+        return 0;
+
     return enqueue(c, type, association, epoch, body, len);
 }
 
@@ -253,6 +264,8 @@ static int receive_frame(struct peer_control_session *c,
         if (h->type != PEER_SEC_HELLO || h->operation != 1 ||
             peer_sec_hello_decode(body, h->body_len, &c->remote) ||
             strcmp(c->remote.cluster, c->config.local.cluster) ||
+            c->remote.node_h2_version != c->config.local.node_h2_version ||
+            (c->remote.node_h2_version && c->remote.workers != c->config.local.workers) ||
             strcmp(c->remote.node, c->config.remote_node) ||
             CRYPTO_memcmp(c->remote.public_key, c->config.remote_key, 32) ||
             control_session_id(&c->config.local, &c->remote, c->session))
@@ -323,8 +336,15 @@ static int consume(struct peer_control_session *c, uint64_t now)
 int peer_control_session_progress(struct peer_control_session *c, uint64_t now)
 {
     if (peer_control_session_faulted(c) || now < c->last_now || now >= c->config.authority_deadline_ns ||
-        (!c->ready && now >= c->setup_deadline) || (c->ready && now >= c->lease_deadline))
+        (!c->ready && now >= c->setup_deadline) || (c->ready && now >= c->lease_deadline)) {
+        if (c && !c->faulted)
+            fprintf(stderr,"[node control] SESSION_FAULT peer=%s ready=%d now_ns=%llu authority_deadline_ns=%llu lease_deadline_ns=%llu setup_deadline_ns=%llu transport_fault=%d\n",
+                c->config.remote_node,c->ready,(unsigned long long)now,
+                (unsigned long long)c->config.authority_deadline_ns,
+                (unsigned long long)c->lease_deadline,(unsigned long long)c->setup_deadline,
+                peer_tls_faulted(c->tls)||c->ops->faulted(c->carrier_conn));
         return fault(c);
+    }
 
     c->last_now = now;
 

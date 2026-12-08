@@ -22,27 +22,31 @@
 
 /* ARM-only lengths for logical DATA requests, before DPA WRITE coalescing.
  * IDs count DATA only, wrap modulo 2^32, and are implicit in FIFO positions.
- * Store wire bytes (header included) minus one so 65536 fits in two bytes. */
+ * Store submitted bytes minus one so 65536 fits in two bytes. */
 struct peer_write_completion_length {
     uint16_t bytes_minus_one;
 };
 
 struct peer_write_completion {
     struct peer_write_completion_length *length;
-    uint32_t capacity, limit;
+    uint32_t capacity, limit, window;
     uint32_t posted_id, completed_id;
     uint64_t posted_bytes, completed_bytes;
 };
 
 _Static_assert(sizeof(struct peer_write_completion_length) == 2, "two bytes per DATA request");
 
-/* The local byte window bounds outstanding requests: every wire frame is >=4B.
- * A window below 2^31 requests also makes modulo-ID completion unambiguous. */
+/* Independent byte and request bounds also permit raw H2 fragments of 1..3B.
+ * A limit below 2^31 makes modulo-ID completion unambiguous. */
+_Static_assert(PEER_WRITE_COMPLETION_REQUESTS > 0 &&
+               PEER_WRITE_COMPLETION_REQUESTS < 0x80000000u,
+               "logical DATA completion budget");
 static inline int peer_write_completion_init(struct peer_write_completion *q, uint32_t window)
 {
-    if (window < PEER_DATA_HEADER_BYTES || q->length || q->limit)
+    if (!window || q->length || q->limit)
         return -1;
-    q->limit = window / PEER_DATA_HEADER_BYTES;
+    q->window = window;
+    q->limit = window < PEER_WRITE_COMPLETION_REQUESTS ? window : PEER_WRITE_COMPLETION_REQUESTS;
     return 0;
 }
 
@@ -52,11 +56,11 @@ static inline int
 peer_write_completion_post(struct peer_write_completion *q, uint32_t bytes, uint64_t end)
 {
     uint32_t pending = q->posted_id - q->completed_id;
-    if (bytes < PEER_DATA_HEADER_BYTES || bytes > 65536 || pending >= q->limit ||
+    if (!bytes || bytes > 65536 || pending >= q->limit ||
         q->posted_bytes > UINT64_MAX - bytes || end != q->posted_bytes + bytes ||
         q->completed_bytes > q->posted_bytes ||
-        q->posted_bytes - q->completed_bytes > (uint64_t)q->limit * PEER_DATA_HEADER_BYTES ||
-        bytes > (uint64_t)q->limit * PEER_DATA_HEADER_BYTES - (q->posted_bytes - q->completed_bytes))
+        q->posted_bytes - q->completed_bytes > q->window ||
+        bytes > q->window - (q->posted_bytes - q->completed_bytes))
         return -1;
 
     if (pending == q->capacity) {
@@ -99,7 +103,7 @@ peer_write_completion_done(struct peer_write_completion *q, uint32_t id, uint64_
     for (uint32_t n = 0; n < count; n++) {
         uint32_t at = (q->completed_id + n) & (q->capacity - 1);
         uint32_t bytes = (uint32_t)q->length[at].bytes_minus_one + 1;
-        if (bytes < PEER_DATA_HEADER_BYTES || next > q->posted_bytes || bytes > q->posted_bytes - next)
+        if (next > q->posted_bytes || bytes > q->posted_bytes - next)
             return -1;
         next += bytes;
     }
@@ -280,12 +284,15 @@ static int control(struct peer_wim *t, unsigned op, struct peer_wim_qp *c)
         return -1;
 
     struct wim_request *d = &t->shared->control[t->tail % WIM_RING];
-    *d = (struct wim_request){.op = op,
+    /* Preserve the live producer_tail until the replacement payload is ready. */
+    const struct wim_request r = {.type = op,
                               .sequence = ++t->id,
                               .lane = c ? c->index : 0,
                               .generation = c ? c->generation : 0,
                               .control.data_fence = t->data_tail};
-    __atomic_store_n(&d->ticket, ++t->tail, __ATOMIC_RELEASE);
+    memcpy((uint8_t *)d + sizeof(d->producer_tail),
+           (const uint8_t *)&r + sizeof(r.producer_tail), sizeof(*d) - sizeof(d->producer_tail));
+    __atomic_store_n(&d->producer_tail, ++t->tail, __ATOMIC_RELEASE);
 
     uint64_t deadline = now() + 5000000000ull;
     uint64_t *ack = op == WIM_STOP ? &t->shared->stopped : &t->shared->control_ack;
@@ -356,12 +363,12 @@ static int enqueue(struct peer_wim_qp *c, struct wim_request *r)
     r->sequence = ++c->tail;
 
     struct wim_request *d = &c->ctx->shared->data.entry[c->ctx->data_tail % WIM_RING];
-    /* Reuse never bulk-writes the live ticket. Publish QPN and descriptor
+    /* Reuse never bulk-writes the live producer_tail. Publish QPN and descriptor
      * together before its context-wide release sequence. */
-    memcpy((uint8_t *)d + sizeof(d->ticket),
-           (const uint8_t *)r + sizeof(r->ticket),
-           sizeof(*d) - sizeof(d->ticket));
-    __atomic_store_n(&d->ticket, ++c->ctx->data_tail, __ATOMIC_RELEASE);
+    memcpy((uint8_t *)d + sizeof(d->producer_tail),
+           (const uint8_t *)r + sizeof(r->producer_tail),
+           sizeof(*d) - sizeof(d->producer_tail));
+    __atomic_store_n(&d->producer_tail, ++c->ctx->data_tail, __ATOMIC_RELEASE);
 
     return 0;
 }
@@ -688,8 +695,8 @@ int peer_wim_configure_native(struct peer_wim_qp *c,
                                  c->ctx->sf, &c->remote_map));
     uint32_t handle;
     TRY(doca_mmap_dev_get_dpa_handle(c->remote_map, c->ctx->sf, &handle));
-    struct wim_request r = {.op = WIM_CONFIGURE, .config.base = base,
-                            .config.key = handle, .bytes = capacity};
+    struct wim_request r = {.type = WIM_CONFIGURE, .config.base = base,
+                            .config.key = handle, .config.capacity = capacity};
     return enqueue(c, &r);
 fail:
     return -1;
@@ -772,11 +779,11 @@ int peer_wim_recv(struct peer_wim_qp *c, const struct ibv_recv_wr *wr)
         c->pending[WIM_RECV])
         return -1;
 
-    struct wim_request r = {.op = WIM_RECEIVE,
-                            .data.src = wr->sg_list->addr,
-                            .data.key = wr->sg_list->lkey,
-                            .bytes = wr->sg_list->length};
-    if (source_handle(c, r.data.src, r.bytes, r.data.key, &r.data.key) || enqueue(c, &r))
+    struct wim_request r = {.type = WIM_RECEIVE,
+                            .buffer.src = wr->sg_list->addr,
+                            .buffer.key = wr->sg_list->lkey,
+                            .buffer.bytes = wr->sg_list->length};
+    if (source_handle(c, r.buffer.src, r.buffer.bytes, r.buffer.key, &r.buffer.key) || enqueue(c, &r))
         return -1;
 
     c->pending[WIM_RECV] = r.sequence;
@@ -789,10 +796,11 @@ int peer_wim_recv(struct peer_wim_qp *c, const struct ibv_recv_wr *wr)
 
 static int submit_control(struct peer_wim_qp *c, struct wim_request *r, uint64_t wrid)
 {
-    unsigned slot = wim_control_slot(r->op);
+    unsigned slot = wim_control_slot(r->type);
     if (slot >= WIM_CONTROLS || c->pending[slot])
         return -1;
-    if (r->op != WIM_HEAD && source_handle(c, r->data.src, r->bytes, r->data.key, &r->data.key))
+    if (r->type != WIM_HEAD &&
+        source_handle(c, r->buffer.src, r->buffer.bytes, r->buffer.key, &r->buffer.key))
         return -1;
     if (enqueue(c, r))
         return -1;
@@ -812,7 +820,7 @@ int peer_wim_data(
     struct peer_wim_qp *c, uint64_t end, uint64_t source, uint32_t key, uint32_t bytes)
 {
     struct wim_request r = {
-        .op = WIM_DATA, .data.delta = end, .data.src = source, .data.key = key, .bytes = bytes};
+        .type = WIM_DATA, .data.src = source, .data.key = key, .data.bytes = bytes};
     if (source_handle(c, source, bytes, key, &r.data.key))
         return -1;
     if (peer_write_completion_post(&c->data_completion, bytes, end))
@@ -838,9 +846,18 @@ int peer_wim_admit(struct peer_wim_qp *c, unsigned entries)
            WIM_RING - entries;
 }
 
+int peer_wim_data_admit(struct peer_wim_qp *c, unsigned entries)
+{
+    int descriptors = peer_wim_admit(c, entries);
+    if (descriptors <= 0)
+        return descriptors;
+    uint32_t pending = c->data_completion.posted_id - c->data_completion.completed_id;
+    return pending <= c->data_completion.limit && entries <= c->data_completion.limit - pending;
+}
+
 int peer_wim_head(struct peer_wim_qp *c, uint64_t id, uint64_t delta)
 {
-    struct wim_request r = {.op = WIM_HEAD, .data.src = 1, .bytes = 8, .data.delta = delta};
+    struct wim_request r = {.type = WIM_HEAD, .credit.bytes = delta};
     return submit_control(c, &r, id);
 }
 
@@ -850,10 +867,10 @@ int peer_wim_send(struct peer_wim_qp *c, const struct ibv_send_wr *wr)
         wr->sg_list->length != peer_wim_hello_size(c))
         return -1;
 
-    struct wim_request r = {.op = WIM_SEND_BOOT,
-                            .data.src = wr->sg_list->addr,
-                            .bytes = wr->sg_list->length,
-                            .data.key = wr->sg_list->lkey};
+    struct wim_request r = {.type = WIM_SEND_BOOT,
+                            .buffer.src = wr->sg_list->addr,
+                            .buffer.bytes = wr->sg_list->length,
+                            .buffer.key = wr->sg_list->lkey};
     return submit_control(c, &r, wr->wr_id);
 }
 
@@ -869,7 +886,7 @@ int peer_wim_poll(struct peer_wim *t, int max, struct ibv_wc *out)
             c->error_reported = 1;
 
             /* Preserve all source holds until QP destroy on any fault. */
-            out[n++] = (struct ibv_wc){.wr_id = (uint64_t)c->generation << 39 | (uint64_t)i << 32,
+            out[n++] = (struct ibv_wc){.wr_id = peer_write_wr_id(0, c->generation, i, 0),
                                        .qp_num = c->qpn,
                                        .status = IBV_WC_GENERAL_ERR};
             continue;
@@ -1010,19 +1027,22 @@ void peer_wim_debug(struct peer_wim_qp *c)
 
     struct peer_wim *t = c->ctx;
     struct wim_status *o = &t->shared->status[c->index];
+    /* This runs on the transport worker, including during flow setup. SDK
+     * error queries take the global DPA lock and can stall data/control
+     * progress behind unrelated resource creation. Use the DPA-published
+     * status here, as the completion and counter paths already do. */
     fprintf(
         stderr,
-        "WRITE_IMM_NATIVE_STATE lane=%u generation=%u data=%llu/%llu error=%u tail=%llu head=%llu writes=%llu tail_sets=%llu head_sets=%llu cqes=%llu dpa_error=%s\n",
+        "WRITE_IMM_NATIVE_STATE lane=%u generation=%u data=%llu/%llu error=%u tail=%llu head=%llu writes=%llu tail_sets=%llu head_sets=%llu cqes=%llu\n",
         c->index,
         c->generation,
-        (unsigned long long)o->consumed,
+        (unsigned long long)__atomic_load_n(&o->consumed, __ATOMIC_ACQUIRE),
         (unsigned long long)c->tail,
-        o->error,
-        (unsigned long long)o->tail,
-        (unsigned long long)o->head,
-        (unsigned long long)o->data_posts,
-        (unsigned long long)o->tail_sets,
-        (unsigned long long)o->head_sets,
-        (unsigned long long)o->send_cqes,
-        doca_error_get_name(DMESH_DPA_CALL(doca_dpa_peek_at_last_error(t->base))));
+        __atomic_load_n(&o->error, __ATOMIC_ACQUIRE),
+        (unsigned long long)__atomic_load_n(&o->tail, __ATOMIC_ACQUIRE),
+        (unsigned long long)__atomic_load_n(&o->head, __ATOMIC_ACQUIRE),
+        (unsigned long long)__atomic_load_n(&o->data_posts, __ATOMIC_ACQUIRE),
+        (unsigned long long)__atomic_load_n(&o->tail_sets, __ATOMIC_ACQUIRE),
+        (unsigned long long)__atomic_load_n(&o->head_sets, __ATOMIC_ACQUIRE),
+        (unsigned long long)__atomic_load_n(&o->send_cqes, __ATOMIC_ACQUIRE));
 }

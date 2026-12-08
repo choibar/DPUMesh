@@ -109,7 +109,7 @@ struct peer_manager {
     struct peer_tls_ctx *tls;
     struct peer_associations *registry;
     struct session sessions[PEER_MANAGER_SESSIONS_MAX];
-    struct worker workers[PEER_ASSOC_LANES_MAX];
+    struct worker workers[PEER_SEC_LANES_MAX];
     struct pair *pairs;
     unsigned pair_cap;
     int crypto_down;
@@ -1917,7 +1917,7 @@ int peer_manager_new(const struct peer_manager_config *cfg,
     if (!cfg || !cfg->seed || !cfg->carrier || !cfg->carrier_ctx || !cfg->ops ||
         !cfg->ops->node_binding || !cfg->ops->node_by_key ||
         !peer_crypto_adapter_valid(&cfg->crypto) || !cfg->workers ||
-        cfg->workers > PEER_ASSOC_LANES_MAX || !cfg->node[0] || !cfg->cluster[0] ||
+        cfg->workers > PEER_SEC_LANES_MAX || !cfg->node[0] || !cfg->cluster[0] ||
         !memchr(cfg->node, 0, sizeof(cfg->node)) ||
         !memchr(cfg->cluster, 0, sizeof(cfg->cluster)) || !peer_sec_nonzero(cfg->boot, 16) ||
         !cfg->lease_ns || !cfg->carrier->connect || !cfg->carrier->progress || !cfg->carrier->close ||

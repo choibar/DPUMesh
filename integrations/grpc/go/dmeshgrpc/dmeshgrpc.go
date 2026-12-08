@@ -48,14 +48,17 @@ func DialOptions() []grpc.DialOption {
 // resolves to one address per stream the DPU asks for, and round_robin
 // spreads RPCs over them. It covers "dmesh:///<ip>:<port>" and, so that a
 // program need not rewrite its targets, "passthrough:///<ip>:<port>" and
-// "dns:///<ip>:<port>" (a bare "<ip>:<port>" included); a target that names
-// its service otherwise keeps its scheme's own resolver and one stream.
+// "dns:///<ip>:<port>" (a bare "<ip>:<port>" included). An OB-style
+// "static:///<ip>:<port>,<ip>:<port>" target follows each VIP's stream count
+// independently. RPCs are distributed over ready VIPs, then over the ready
+// streams for the chosen VIP. Other targets keep their scheme's own resolver.
 // DialOptions includes it. A client that dials with its own function passes
 // it next to that dialer, which then opens one more stream to the same
 // service for each address it is given ("conn/<k>/<ip>:<port>").
 func ScaleOption() grpc.DialOption {
 	installScale.Do(func() { dmeshgo.SetScaleHandler(applyScale) })
-	return grpc.WithResolvers(scaleBuilder{}, scaleBuilder{scheme: "passthrough"}, scaleBuilder{scheme: "dns"})
+	return grpc.WithResolvers(scaleBuilder{}, scaleBuilder{scheme: "passthrough"},
+		scaleBuilder{scheme: "dns"}, scaleBuilder{scheme: "static"})
 }
 
 var installScale sync.Once

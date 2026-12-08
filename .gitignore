@@ -1,5 +1,6 @@
 .vscode/*
 .claude/
+/measurement/two_node/ob/scripts/dpumesh/signer.seed
 
 # bench run artifacts: keep the dir + README, ignore per-run files
 bench-results/*

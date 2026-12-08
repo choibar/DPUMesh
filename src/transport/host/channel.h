@@ -69,8 +69,8 @@ int channel_backend_next(struct channel_dev *, uint32_t *worker, uint32_t *token
 enum { CHANNEL_REQ_PREPARE = 1, CHANNEL_REQ_SCALE = 2 };
 int channel_conn_announced(struct channel_conn *);
 int channel_conn_take_request(struct channel_conn *, int *kind, uint32_t *count, uint32_t *token);
-/* Answers on the flow: a spare has its server's first bytes (SPARE_READY,
- * on the spare), and how many clients took a SCALE (SCALE_ACK). */
+/* Answers on the flow: a native-ready spare is reserved for reconnect
+ * (SPARE_READY, on the spare), and how many clients took a SCALE (SCALE_ACK). */
 int channel_conn_spare_ready(struct channel_conn *);
 int channel_conn_scale_ack(struct channel_conn *, uint32_t token, uint32_t applied);
 void channel_backend_finish(struct channel_dev *, uint32_t worker, uint32_t token, int error);

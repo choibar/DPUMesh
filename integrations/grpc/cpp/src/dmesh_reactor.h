@@ -16,6 +16,8 @@
 
 namespace dpumesh::grpc {
 
+class PreparedFlows;
+
 // One shard of QPs and its single owner thread. The owner waits on its QPs'
 // fds, is the sole caller of dmesh_poll_qp() for them and owns their
 // lifecycle; no QP is destroyed while a returned event batch can still name
@@ -65,7 +67,8 @@ class DmeshReactor final {
 
   static absl::StatusOr<std::unique_ptr<DmeshReactor>> Create(
       DmeshApiOps* ops, dmesh_channel_t* channel, int post_max,
-      std::shared_ptr<Executor> callback_executor, Options options);
+      std::shared_ptr<Executor> callback_executor, Options options,
+      std::shared_ptr<PreparedFlows> prepared = nullptr);
 
   ~DmeshReactor();
 

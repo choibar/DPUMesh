@@ -7,11 +7,17 @@
 
 /* Policy sees immutable snapshots, never DOCA resources. Admission and slot
  * reservation remain the dispatcher's responsibility. All workers in a
- * dispatcher belong to the same device domain. */
+ * dispatcher belong to the same device domain. These counters describe only
+ * this local node. Peer telemetry lives in peer_lb_remote_worker and must not
+ * be accumulated into or substituted for these counters. */
 struct dmesh_flow_spec {
     uint64_t session_id, session_epoch;
     uint32_t flow_id, generation, mode, service_ip;
     uint16_t service_port;
+    /* Internal selection context, not wire metadata. A migration must beat
+     * this worker's load even when it is full or excluded from destinations. */
+    bool migration;
+    uint32_t current_worker;
 };
 struct dmesh_worker_load {
     bool eligible;
@@ -34,6 +40,7 @@ struct dmesh_worker_load {
      * mean measured flow), and what its thread retired in all
      * (DMESH_WORKER_INSTR=1, else 0). */
     uint64_t pending_instr_ps, worker_instr_ps;
+    bool busy_valid, worker_instr_valid;
 };
 struct dmesh_placement_policy {
     int (*select)(const struct dmesh_flow_spec *, const struct dmesh_worker_load *,

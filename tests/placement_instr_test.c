@@ -4,6 +4,32 @@
  * looked least loaded at the last sample. */
 #include <assert.h>
 #include "src/transport/dpu/dispatcher.c"
+static unsigned publications;
+static uint64_t published_period;
+static size_t failed_lane = SIZE_MAX;
+static void publish(void *ctx,const struct dmesh_worker_load *w,size_t n,uint64_t period)
+{ (void)ctx;(void)w;(void)n;publications++;published_period=period; }
+static bool remote_destination(void *ctx,const struct dmesh_flow_spec *f,struct dmesh_worker_load *w,size_t n)
+{
+    (void)ctx; (void)f;
+    if (failed_lane < n) w[failed_lane].eligible = false;
+    return true;
+}
+static const struct dmesh_dispatch_peer_ops remote_ops={.filter_workers=remote_destination,.load_publish=publish};
+
+static void *check_control_cpu(void *ctx)
+{ assert(sched_getcpu()==*(int *)ctx);return NULL; }
+static void affinity_test(void)
+{
+    cpu_set_t allowed;assert(!sched_getaffinity(0,sizeof(allowed),&allowed));
+    int cpu=0;while(cpu<CPU_SETSIZE && !CPU_ISSET(cpu,&allowed))cpu++;
+    assert(cpu<CPU_SETSIZE);char value[32];snprintf(value,sizeof(value),"%d",cpu);
+    setenv("DPUMESH_PEER_POOL","node-h2",1);setenv("DMESH_CONTROL_CPU",value,1);
+    pthread_attr_t attr;assert(!pthread_attr_init(&attr));assert(!control_thread_attr(&attr));
+    pthread_t thread;assert(!pthread_create(&thread,&attr,check_control_cpu,&cpu));assert(!pthread_join(thread,NULL));
+    setenv("DMESH_CONTROL_CPU","-1",1);assert(control_thread_attr(&attr)==EINVAL);
+    unsetenv("DMESH_CONTROL_CPU");unsetenv("DPUMESH_PEER_POOL");pthread_attr_destroy(&attr);
+}
 
 doca_error_t dmesh_session_send(struct objects *o, struct dmesh_session *s, uint16_t type,
     uint32_t id, uint32_t generation, const void *payload, size_t length, int32_t status)
@@ -14,6 +40,7 @@ doca_error_t dmesh_session_send(struct objects *o, struct dmesh_session *s, uint
 
 int main(void)
 {
+    affinity_test();
     struct dmesh_dispatcher d = {.count = 3, .control_count = 3, .policy = dmesh_placement_least_instructions};
     d.fd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
     d.controls = calloc(d.count, sizeof(*d.controls));
@@ -65,24 +92,31 @@ int main(void)
     pending_instr(&d);
     assert(d.loads[0].pending_instr_ps == 0 && d.loads[1].pending_instr_ps == d.flow_instr_mean);
 
-    /* Migration takes the policy's choice too, the not-yet-reconnected
-     * migration counting on its target: two measured flows (250M each) leave
-     * w0 in one pass; with w1 at 300M and w2 at 100M, the first goes to w2,
-     * which then stands at 350M, so the second goes to w1. (The old rule sent
-     * both to the next worker, w1.) */
+    /* A target's reported load includes the cost of outstanding steers.
+     * The first reconnect goes to w2 (100M + 250M), then w1 (300M + 250M)
+     * beats w2 (100M + 250M pending + 250M). */
     find(&d, s, 3)->stat_valid = true;
-    d.loads[0].flow_instr_ps = 500000000;
-    d.loads[1].flow_instr_ps = 300000000;
-    d.loads[2].flow_instr_ps = 100000000;
-    d.migrate_period_ms = 1; d.steer_ms = 5000;
+    uint64_t now = membership_now_ms();
+    d.load_ms = 1000;
+    d.steer_ms = 5000;
+    atomic_store(&d.workers[1].self_instr_ms, now);
+    atomic_store(&d.workers[1].self_instr_ps, 300000000);
+    atomic_store(&d.workers[2].self_instr_ms, now);
+    atomic_store(&d.workers[2].self_instr_ps, 100000000);
     for (uint32_t i = 0; i < 2; ++i) {
         struct assignment *a = &d.flows[10 + i];
         *a = (struct assignment){.used = true, .ready = true, .control = d.controls[0], .session = s,
             .key = {1, s->epoch, 10 + i, 1}, .location = {.worker = 0, .slot = 10 + i, .ownership_epoch = 1},
-            .mode = DMESH_FLOW_MODE_CLIENT, .pair = 0x10 + i,
+            .mode = DMESH_FLOW_MODE_CLIENT, .pair = 0x10 + i, .dst_ip = 0x0109630a + i,
             .stat_valid = true, .rps = 1000, .instr_per_req = 250000};
     }
-    migrate_due(&d);
+    unsigned assigned = d.loads[2].assigned;
+    d.loads[2].assigned = d.loads[2].capacity;
+    assert(!migrate_flow(&d, 10, now, 550000000, 250000000)); /* w1 exactly at limit */
+    assert(!d.flows[10].draining);
+    d.loads[2].assigned = assigned;
+    assert(migrate_flow(&d, 10, now, 550000000, 250000000));
+    assert(migrate_flow(&d, 11, now, 800000000, 250000000));
     int to[2] = {-1, -1};
     for (unsigned j = 0; j < DMESH_MAX_CONNECTIONS; ++j)
         if (d.steers[j].session && d.steers[j].replaced_key.flow_id >= 10)
@@ -90,7 +124,36 @@ int main(void)
     assert(to[0] == 2 && to[1] == 1);
     assert(d.flows[10].draining && d.flows[11].draining);
 
+    /* A remote destination uses the same local flow policy and cursor. */
+    d.peer_ops = &remote_ops;
+    d.flowstat_ms = 250;
+    for (size_t w = 0; w < d.count; ++w) {
+        d.loads[w].flow_instr_ps = w == 1 ? 0 : 1000000000;
+        d.workers[w].objs = d.controls[w];
+    }
+    open.flow_id = 30;
+    metadata.flow.dst_port = 9999;
+    dmesh_dispatcher_request(d.controls[0], s, &open, &metadata);
+    assert(find(&d, s, 30)->location.worker == 1 && d.cursor == 2);
+
+    /* Scale-out bypasses ordinary placement but still excludes a failed
+     * lane, even when that worker is the least loaded fresh candidate. */
+    failed_lane = 0;
+    d.scales[0] = (struct scale){.session = s, .session_epoch = s->epoch,
+        .dst_ip = metadata.flow.dst_ip, .dst_port = metadata.flow.dst_port, .count = 2};
+    open.flow_id = 31;
+    dmesh_dispatcher_request(d.controls[0], s, &open, &metadata);
+    assert(find(&d, s, 31) && find(&d, s, 31)->location.worker == 2);
+    failed_lane = SIZE_MAX;
+
+    d.flowstat_ms = 0;
+    flowstat_due(&d);assert(!publications);
+    d.flowstat_ms=250;flowstat_due(&d);
+    assert(publications==1 && published_period==250000000ull);
+    flowstat_due(&d);assert(publications==1); /* no independent remote timer */
+    d.flowstat_next_ms=0;flowstat_due(&d);assert(publications==2);
+
     printf("least-instr placement: unmeasured flows assumed at the mean, opens spread, "
-           "migrations go to the least loaded other worker: PASS\n");
+           "remote OPEN and local migration, shared timer, control CPU isolation: PASS\n");
     return 0;
 }

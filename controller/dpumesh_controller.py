@@ -12,8 +12,8 @@ The document grammar is design/CONTROL.md's, one record per line:
 
     version=<u64, strictly increasing>
     node=<name>,<rdma-ip>:<port>,<dpu-pub-hex64>
-    pod=<pod-uid>,<node>,<namespace>,<service-account>,<pod-ipv4>
-    service=<namespace>/<name>,<cluster-ipv4>:<port>
+    pod=<pod-uid>,<node>,<namespace>,<service-account>,<pod-ipv4>[,<pod-name>]
+    service=<namespace>/<name>,<cluster-ipv4>:<port>[,<service-uid>]
     endpoint=<namespace>/<name>,<pod-uid>
     protected=<namespace>/<name>
     function=<node>,<vhca>,<pod-uid>,<pod-name>,<service-name|->
@@ -353,6 +353,111 @@ def function_lines(pods: list[dict[str, Any]], services: list[dict[str, Any]],
         )
     return lines
 
+def node_pool_records(path: Path | None, node_lines: list[str]) -> list[str]:
+    """Operator-declared directions; never infer H2 roles from node order/Pods.
+
+    File rows: request-source,request-destination,workers,revision[,bidirectional]. Every
+    unordered configured node pair must occur exactly once, including idle ones.
+    """
+    if path is None:
+        return []
+    names = {line[5:].split(",", 1)[0] for line in node_lines}
+    seen: set[frozenset[str]] = set()
+    worker_counts: set[int] = set()
+    result: list[str] = []
+    for line in path.read_text(encoding="ascii").splitlines():
+        if not line or line.startswith("#"):
+            continue
+        fields = line.split(",")
+        if len(fields) != 4 and (len(fields) != 5 or fields[4] != "bidirectional"):
+            raise ControllerError("node-pools file requires source,destination,workers,revision[,bidirectional]")
+        source, destination, workers, revision = fields[:4]
+        pair = frozenset((source, destination))
+        if source not in names or destination not in names or len(pair) != 2 or pair in seen:
+            raise ControllerError("node-pools file contains unknown, self, duplicate or reverse pair")
+        if not workers.isascii() or not workers.isdecimal() or str(int(workers)) != workers or not 1 <= int(workers) <= 16:
+            raise ControllerError("invalid node-pool worker count")
+        if not revision.isascii() or not revision.isdecimal() or str(int(revision)) != revision or not 1 <= int(revision) < 2**64:
+            raise ControllerError("invalid node-pool revision")
+        seen.add(pair)
+        worker_counts.add(int(workers))
+        result.append("node_pool=" + line)
+    if len(seen) != len(names) * (len(names) - 1) // 2:
+        raise ControllerError("node-pools file omits a required node pair")
+    if len(worker_counts) > 1:
+        raise ControllerError("node-pools file has inconsistent worker counts")
+    return sorted(result)
+
+
+def validate_call_graph(path: Path | None, pool_lines: list[str],
+                        pods: list[dict[str, Any]], services: list[dict[str, Any]]) -> None:
+    """Check every possible replica placement, including unready/rolling Pods.
+
+    Each row names source-Service,destination-Service. Service selectors define
+    workload groups; runtime source registration need not be a Service endpoint.
+    This is an operator-declared complete call graph, not inferred from traffic.
+    """
+    if not pool_lines:
+        if path is not None:
+            raise ControllerError("call graph requires node-pools file")
+        return
+    if path is None:
+        if any(int(line.split(",")[2]) > 1 for line in pool_lines):
+            raise ControllerError("multi-worker node pools require --call-graph-file")
+        return  # Existing single-worker baseline configuration.
+    data = path.read_text(encoding="ascii")
+    if len(data) > SERVICE_TARGETS_MAX_BYTES:
+        raise ControllerError("call graph exceeds 1MiB")
+    edges: set[tuple[str, str]] = set()
+    for row in data.splitlines():
+        if not row or row.startswith("#"):
+            continue
+        edge = tuple(row.split(","))
+        if (len(edge) != 2 or edge in edges
+                or any(len(key.split("/")) != 2
+                       or not all(SERVICE_NAME_RE.fullmatch(part) for part in key.split("/"))
+                       for key in edge)):
+            raise ControllerError("call graph requires unique source-Service,destination-Service groups")
+        edges.add(edge)
+        if len(edges) > GEN_SERVICE_MAX:
+            raise ControllerError("call graph exceeds edge cap")
+    directions = set()
+    for line in pool_lines:
+        source, destination, _, _, *mode = line.removeprefix("node_pool=").split(",")
+        directions.add((source, destination))
+        if mode == ["bidirectional"]:
+            directions.add((destination, source))
+    nodes = {node for pair in directions for node in pair}
+    # An absent Service/Pod contributes no placements, so idle nodes still
+    # prewarm. When it appears the next complete snapshot is checked again.
+    groups: dict[str, set[str]] = {key: set() for edge in edges for key in edge}
+    for service in services:
+        meta, spec = service.get("metadata", {}), service.get("spec", {})
+        key = f'{meta.get("namespace", "")}/{meta.get("name", "")}'
+        if key not in groups:
+            continue
+        selector = spec.get("selector")
+        if not isinstance(selector, dict) or not selector:
+            raise ControllerError(f"call graph group {key} requires a Service selector")
+        for pod in pods:
+            pm, ps = pod.get("metadata", {}), pod.get("spec", {})
+            if pm.get("namespace") != meta.get("namespace"):
+                continue
+            labels = pm.get("labels") or {}
+            if not all(labels.get(k) == v for k, v in selector.items()):
+                continue
+            node = ps.get("nodeName")
+            if node:
+                if node not in nodes:
+                    raise ControllerError(f"call graph workload {key} is on unknown node {node}")
+                groups[key].add(node)
+    for source, destination in edges:
+        for a in groups[source]:
+            for b in groups[destination]:
+                if a != b and (a, b) not in directions:
+                    raise ControllerError(f"call graph direction violation: {source}->{destination}, {a}->{b}")
+
+
 def build_body(
     version: int,
     node_lines: list[str],
@@ -361,6 +466,7 @@ def build_body(
     slices: list[dict[str, Any]],
     protected: list[str],
     log=lambda message: None,
+    node_pool: bool = False,
     claims: list[dict[str, Any]] | None = None,
 ) -> str:
     lines = [f"version={version}"]
@@ -371,6 +477,7 @@ def build_body(
     lines.extend(node_lines)
 
     pod_uids: set[str] = set()
+    pod_placements: dict[str, tuple[str,str,str]] = {}
     for pod in pods:
         metadata = pod.get("metadata", {})
         spec = pod.get("spec", {})
@@ -385,13 +492,18 @@ def build_body(
         if uid in pod_uids:
             continue
         pod_uids.add(uid)
-        lines.append(f"pod={uid},{node},{namespace},{account},{ip}")
+        pod_placements[uid] = (ip,node,namespace)
+        name = str(metadata.get("name") or "")
+        suffix = f",{name}" if name else ""
+        lines.append(f"pod={uid},{node},{namespace},{account},{ip}{suffix}")
     if len(pod_uids) > GEN_POD_MAX:
         raise ControllerError(
             f"{len(pod_uids)} pods exceed GEN_POD_MAX={GEN_POD_MAX}; refused, not truncated"
         )
 
     service_keys: set[str] = set()
+    service_ports: dict[str, int] = {}
+    service_uids: dict[str, str] = {}
     for service in services:
         metadata = service.get("metadata", {})
         spec = service.get("spec", {})
@@ -403,8 +515,16 @@ def build_body(
         port = ports[0].get("port")
         if not isinstance(port, int) or not 0 < port < 65536:
             continue
+        supported = (len(ports) == 1 and ports[0].get("protocol", "TCP") == "TCP"
+                     and ports[0].get("targetPort", port) == port)
+        if node_pool and not supported:
+            log(f"skipping unsupported node-pool Service ports: {key}")
         service_keys.add(key)
-        lines.append(f"service={key},{cluster_ip}:{port}")
+        service_ports[key] = port if supported else 0
+        uid = str(metadata.get("uid") or "")
+        service_uids[key] = uid
+        suffix = f",{uid}" if POD_UID_RE.fullmatch(uid) else ""
+        lines.append(f"service={key},{cluster_ip}:{port}{suffix}")
     if len(service_keys) > GEN_SERVICE_MAX:
         raise ControllerError(
             f"{len(service_keys)} services exceed GEN_SERVICE_MAX={GEN_SERVICE_MAX};"
@@ -419,6 +539,15 @@ def build_body(
         key = f"{namespace}/{service_name}"
         if not service_name or key not in service_keys:
             continue
+        if node_pool:
+            ports = endpoint_slice.get("ports") or []
+            if (endpoint_slice.get("addressType") != "IPv4" or len(ports) != 1
+                    or ports[0].get("protocol", "TCP") != "TCP"
+                    or ports[0].get("port") != service_ports[key]
+                    or not any(r.get("kind") == "Service" and r.get("uid") == service_uids[key]
+                               for r in metadata.get("ownerReferences") or [])):
+                log(f"skipping unsupported node-pool EndpointSlice ports: {key}")
+                continue
         for endpoint in endpoint_slice.get("endpoints") or []:
             if (endpoint.get("conditions") or {}).get("ready") is not True:
                 continue
@@ -428,6 +557,13 @@ def build_body(
                 if uid:
                     log(f"skipping endpoint {key} -> {uid}: pod not placed yet")
                 continue
+            if node_pool:
+                pod_ip,pod_node,pod_namespace = pod_placements[uid]
+                if (namespace != pod_namespace or target.get("namespace", namespace) != pod_namespace
+                        or endpoint.get("addresses") != [pod_ip]
+                        or endpoint.get("nodeName", pod_node) != pod_node):
+                    log(f"skipping mismatched node-pool EndpointSlice placement: {key} -> {uid}")
+                    continue
             if (key, uid) in seen_endpoints:
                 continue
             seen_endpoints.add((key, uid))
@@ -468,10 +604,10 @@ def service_targets_body(version: int, topology: str) -> str:
         if line.startswith("service="):
             key, separator, address = line[len("service="):].partition(",")
             if separator:
-                services[key] = address
+                services[key] = address.partition(",")[0]
         elif line.startswith("pod="):
             fields = line[len("pod="):].split(",")
-            if len(fields) == 5:
+            if len(fields) in (5, 6):
                 pod_ips[fields[0]] = fields[4]
         elif line.startswith("endpoint="):
             key, separator, uid = line[len("endpoint="):].partition(",")
@@ -532,7 +668,7 @@ def pod_placements(document: str) -> dict[str, str]:
     for line in document.splitlines():
         if line.startswith("pod="):
             fields = line[len("pod="):].split(",")
-            if len(fields) == 5:
+            if len(fields) in (5, 6):
                 placements[fields[0]] = fields[1]
         elif line.startswith("signature="):
             break
@@ -582,8 +718,14 @@ class Controller:
             slices,
             self.args.protected,
             log=lambda message: print(f"dpumesh-controller: {message}", file=sys.stderr, flush=True),
+            node_pool=bool(getattr(self.args, "node_pools_file", None)),
             claims=claims,
         )
+        pool_lines = node_pool_records(getattr(self.args, "node_pools_file", None), node_lines)
+        validate_call_graph(getattr(self.args, "call_graph_file", None), pool_lines, pods, services)
+        if pool_lines:
+            # Included inside the existing Ed25519-signed topology prefix.
+            body += "\n".join(pool_lines) + "\n"
         key_id, key = load_active_key(self.args.key_dir)
         with self.state_lock:
             held = self.document
@@ -828,6 +970,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--feed-key-dir", type=Path, required=True,
                         help="controller-only HMAC keys for node-scoped feeds")
     parser.add_argument("--nodes-file", type=Path, required=True)
+    parser.add_argument("--node-pools-file", type=Path,
+                        help="signed node-H2 directions: source,destination,workers,revision[,bidirectional] per row")
+    parser.add_argument("--call-graph-file", type=Path,
+                        help="complete source-Service,destination-Service graph; required for multi-worker node pools")
     parser.add_argument("--output", type=Path, default=Path("/run/dpumesh/topology.v1"))
     parser.add_argument("--interval", type=float, default=GENERATION_INTERVAL)
     parser.add_argument(

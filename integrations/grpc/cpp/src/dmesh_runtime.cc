@@ -9,6 +9,7 @@
 #include "absl/status/status.h"
 #include "absl/strings/str_cat.h"
 #include "thread_executor.h"
+#include "prepared_flows.h"
 
 namespace dpumesh::grpc {
 
@@ -88,10 +89,11 @@ absl::StatusOr<std::shared_ptr<DmeshRuntime>> DmeshRuntime::Create(
   auto runtime = std::shared_ptr<DmeshRuntime>(new DmeshRuntime(
       std::move(ops), channel, post_max, std::move(callback_executor)));
   runtime->reactors_.reserve(options.reactor_count);
+  auto prepared = std::make_shared<PreparedFlows>(runtime->ops_.get());
   for (size_t i = 0; i < options.reactor_count; ++i) {
     auto reactor = DmeshReactor::Create(
         runtime->ops_.get(), channel, post_max, runtime->callback_executor_,
-        options.reactor);
+        options.reactor, prepared);
     if (!reactor.ok()) {
       runtime.reset();
       return reactor.status();

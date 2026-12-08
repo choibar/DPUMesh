@@ -30,6 +30,8 @@ class FakeDmeshState final {
 
   void SetPostMax(int post_max);
   void FailNextCreateQp(int error_number);
+  void BlockCreates(bool blocked);
+  size_t create_call_count() const;
   void FailNextAlloc(dmesh_qp_t* qp, int error_number);
   void SetAllocError(dmesh_qp_t* qp, int error_number);
   void FailNextPost(dmesh_qp_t* qp, int error_number);
@@ -58,6 +60,8 @@ class FakeDmeshState final {
   void InjectFin(dmesh_qp_t* qp);
   void InjectTxReady(dmesh_qp_t* qp);
   void InjectTxError(dmesh_qp_t* qp);
+  void InjectPrepare(dmesh_qp_t* qp, const std::string& target);
+  size_t spare_ready_count() const;
   // A stream for the channel to accept, holding first_bytes as a receive.
   dmesh_qp_t* InjectConnectionRequest(const std::string& first_bytes);
 

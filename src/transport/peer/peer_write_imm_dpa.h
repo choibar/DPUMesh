@@ -16,7 +16,7 @@ static inline unsigned wim_hello_size(void)
     return PEER_WRITE_IMM_HELLO;
 }
 
-enum {
+enum wim_request_type {
     WIM_INSTALL = 1,
     WIM_REMOVE,
     WIM_RESUME,
@@ -29,30 +29,51 @@ enum {
     WIM_FENCE_SNAPSHOT
 };
 
-/* One cache line per immutable submission: 32B header + 32B operation payload.
- * ticket publishes the context FIFO; sequence also identifies per-QP controls.
+/* One isolated cache line per ARM->DPA submission: 32B header + 32B payload.
+ * producer_tail is this descriptor's snapshot of its FIFO's cumulative published
+ * tail. ARM release-stores it last; DPA expects consumer head + 1 before copying.
+ * sequence tracks per-QP order and identifies control completions.
  * Remote metadata is installed once by CONFIGURE, in the same FIFO as DATA.
- * Private ARM->DPA ABI; never exported to a Host/Pod. */
+ * DATA carries no cumulative byte end: the DPA derives it from tx_tail + bytes.
+ * Every ring entry and pending copy has 64B size/alignment; adjacent commands
+ * must not share a cache line. Release publication and descriptor-credit
+ * ordering remain necessary in addition to cache-line isolation.
+ * type selects exactly one command payload for both I/O and lifecycle FIFOs.
+ * Private ARM->DPA ABI v3; rebuild both sides. Never exported to a Host/Pod. */
+#define WIM_SUBMISSION_ABI_VERSION 3u
 struct wim_request {
-    uint64_t ticket, sequence;
+    uint64_t producer_tail;
+    uint64_t sequence; /* Per-QP sequence for I/O; completion ID for lifecycle controls. */
     uint32_t qpn, generation;
-    uint16_t op, lane;
-    uint32_t bytes;
+    uint16_t type, lane;
+    uint32_t reserved;
 
     union {
         struct {
-            uint64_t src, delta; /* DATA: absolute byte end; HEAD: returned bytes. */
+            uint64_t src;
             uint32_t key, id; /* DATA-only logical WRITE ID, modulo 2^32. */
-            uint32_t reserved[2];
+            uint32_t bytes, reserved[3];
         } data;
 
         struct {
+            uint64_t src;
+            uint32_t key, bytes; /* RECEIVE / SEND_BOOT buffer. */
+            uint64_t reserved[2];
+        } buffer;
+
+        struct {
             uint64_t base;
-            uint32_t key, reserved[5];
+            uint32_t key, capacity;
+            uint64_t reserved[2];
         } config;
 
         struct {
-            uint64_t data_fence; /* REMOVE must first import this context ticket. */
+            uint64_t bytes; /* HEAD: returned RX bytes, not a DATA byte end. */
+            uint64_t reserved[3];
+        } credit;
+
+        struct {
+            uint64_t data_fence; /* REMOVE waits until this FIFO tail is imported. */
             uint64_t reserved[3];
         } control;
     };
@@ -142,10 +163,15 @@ struct wim_shared {
 
 _Static_assert(sizeof(struct wim_fence_snapshot) == 64, "one snapshot cache line per context");
 
-_Static_assert(sizeof(struct wim_request) == 64, "one cache line per descriptor");
-_Static_assert(_Alignof(struct wim_request) == 64, "descriptor cache line alignment");
-_Static_assert(offsetof(struct wim_request, ticket) == 0, "publication ticket ABI");
+_Static_assert(sizeof(struct wim_request) == 64, "one cache line per command descriptor");
+_Static_assert(_Alignof(struct wim_request) == 64, "command cache line alignment");
+_Static_assert(sizeof(struct wim_ring) == 64u * WIM_RING, "cache-isolated FIFO stride");
+_Static_assert(offsetof(struct wim_request, producer_tail) == 0, "publication tail ABI");
+_Static_assert(offsetof(struct wim_request, type) == 24, "command type ABI");
 _Static_assert(offsetof(struct wim_request, data) == 32, "32B header plus 32B payload");
+_Static_assert(offsetof(struct wim_request, data) == offsetof(struct wim_request, control),
+               "DATA and lifecycle commands share one payload union");
+_Static_assert(offsetof(struct wim_shared, control) % 64 == 0, "lifecycle producer cache line");
 _Static_assert(offsetof(struct wim_shared, data_credit) % 64 == 0, "consumer cache line");
 _Static_assert(offsetof(struct wim_shared, data) % 64 == 0, "producer cache line");
 
@@ -194,6 +220,9 @@ int peer_wim_configure_native(
 int peer_wim_destroy(struct peer_wim_qp *);
 /* Entries includes any descriptor reserved by a currently held frame lease. */
 int peer_wim_admit(struct peer_wim_qp *, unsigned entries);
+/* DATA additionally needs a logical-completion slot. Credit/control admission
+ * must remain possible when this independent request budget is exhausted. */
+int peer_wim_data_admit(struct peer_wim_qp *, unsigned entries);
 int peer_wim_data(struct peer_wim_qp *, uint64_t, uint64_t, uint32_t, uint32_t);
 int peer_wim_head(struct peer_wim_qp *, uint64_t, uint64_t);
 int peer_wim_recv(struct peer_wim_qp *, const struct ibv_recv_wr *);

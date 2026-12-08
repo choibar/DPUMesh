@@ -39,24 +39,44 @@ var scaling = struct {
 }{targets: make(map[string]*scaleTarget)}
 
 type scaleResolver struct {
-	target string
-	cc     resolver.ClientConn
+	targets            []string
+	useTargetAuthority bool
+	cc                 resolver.ClientConn
 }
 
 func (*scaleResolver) ResolveNow(resolver.ResolveNowOptions) {}
 
 func (r *scaleResolver) Close() {
 	scaling.Lock()
-	if st := scaling.targets[r.target]; st != nil {
-		delete(st.resolvers, r)
+	for _, target := range r.targets {
+		delete(scaling.targets[target].resolvers, r)
 	}
 	scaling.Unlock()
 }
 
-func (r *scaleResolver) push(count int) {
+// Build and applyScale serialize updates with scaling.apply. Read all counts
+// under scaling's state lock, then drop it before calling back into gRPC, which
+// may close a resolver while it holds its own lock.
+func (r *scaleResolver) push() {
+	var addresses []resolver.Address
+	scaling.Lock()
+	for _, target := range r.targets {
+		streams := scaleAddresses(target, scaling.targets[target].count)
+		if r.useTargetAuthority {
+			for i := range streams {
+				streams[i].ServerName = target
+			}
+		}
+		addresses = append(addresses, streams...)
+	}
+	scaling.Unlock()
+	config := roundRobin
+	if len(r.targets) > 1 {
+		config = vipRoundRobinConfig
+	}
 	_ = r.cc.UpdateState(resolver.State{
-		Addresses:     scaleAddresses(r.target, count),
-		ServiceConfig: r.cc.ParseServiceConfig(roundRobin),
+		Addresses:     addresses,
+		ServiceConfig: r.cc.ParseServiceConfig(config),
 	})
 }
 
@@ -75,8 +95,8 @@ func scaleAddresses(target string, count int) []resolver.Address {
 	return out
 }
 
-// scaleBuilder builds the scale resolver for Scheme or, with scheme set, for
-// another scheme's targets that are an "<ip>:<port>" service address.
+// scaleBuilder builds the scale resolver for Scheme, single VIP targets in
+// passthrough or DNS, and the VIP lists used by OB's static resolver.
 type scaleBuilder struct{ scheme string }
 
 func (b scaleBuilder) Scheme() string {
@@ -98,30 +118,58 @@ func serviceAddress(target string) bool {
 
 func (b scaleBuilder) Build(t resolver.Target, cc resolver.ClientConn, opts resolver.BuildOptions) (resolver.Resolver, error) {
 	target := t.Endpoint()
-	if b.scheme != "" && !serviceAddress(target) {
-		// Not a service address: the scheme's registered resolver names it.
+	targets := []string{target}
+	if b.scheme == "static" {
+		targets = staticServiceAddresses(target)
+	} else if b.scheme != "" && !serviceAddress(target) {
+		targets = nil
+	}
+	if len(targets) == 0 {
+		// The application's registered resolver handles targets outside this VIP format.
 		if g := resolver.Get(b.scheme); g != nil {
 			return g.Build(t, cc, opts)
 		}
 		return nil, fmt.Errorf("dmeshgrpc: no resolver for scheme %q", b.scheme)
 	}
-	if _, err := splitTarget(target); err != nil {
-		return nil, err
+	if b.scheme == "" {
+		if _, err := splitTarget(target); err != nil {
+			return nil, err
+		}
 	}
-	r := &scaleResolver{target: target, cc: cc}
+	r := &scaleResolver{targets: targets, useTargetAuthority: b.scheme == "static", cc: cc}
 	scaling.apply.Lock()
 	defer scaling.apply.Unlock()
 	scaling.Lock()
-	st := scaling.targets[target]
-	if st == nil {
-		st = &scaleTarget{count: 1, resolvers: make(map[*scaleResolver]struct{})}
-		scaling.targets[target] = st
+	for _, vip := range targets {
+		st := scaling.targets[vip]
+		if st == nil {
+			st = &scaleTarget{count: 1, resolvers: make(map[*scaleResolver]struct{})}
+			scaling.targets[vip] = st
+		}
+		st.resolvers[r] = struct{}{}
 	}
-	st.resolvers[r] = struct{}{}
-	count := st.count
 	scaling.Unlock()
-	r.push(count)
+	r.push()
 	return r, nil
+}
+
+func staticServiceAddresses(endpoint string) []string {
+	var addresses []string
+	seen := make(map[string]bool)
+	for _, entry := range strings.Split(endpoint, ",") {
+		address := strings.TrimSpace(entry)
+		if address == "" {
+			continue
+		}
+		if !serviceAddress(address) {
+			return nil
+		}
+		if !seen[address] {
+			seen[address] = true
+			addresses = append(addresses, address)
+		}
+	}
+	return addresses
 }
 
 // applyScale sets target's stream count for every ClientConn of it and
@@ -151,7 +199,7 @@ func applyScale(target string, count int, seq uint32) int {
 	}
 	scaling.Unlock()
 	for _, r := range rs {
-		r.push(count)
+		r.push()
 	}
 	return len(rs)
 }

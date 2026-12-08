@@ -29,6 +29,9 @@ import (
 )
 
 const method = "/dmesh.ChannelBench/Echo"
+
+var nodePoolFixture = os.Getenv("DPUMESH_NODE_POOL_FIXTURE") == "1"
+
 const payloadBytes = 64
 
 type rawCodec struct{}
@@ -64,6 +67,9 @@ var service = grpc.ServiceDesc{
 			var in []byte
 			if err := decode(&in); err != nil {
 				return nil, err
+			}
+			if nodePoolFixture {
+				log.Printf("NODE_POOL_HOST_RPC_READ bytes=%d", len(in))
 			}
 			handler := func(_ context.Context, request any) (any, error) { return request, nil }
 			if interceptor != nil {
@@ -110,9 +116,18 @@ func (t *closeTracker) wait(ctx context.Context) error {
 
 type observedConn struct {
 	net.Conn
-	tracker *closeTracker
-	once    sync.Once
-	err     error
+	tracker   *closeTracker
+	once      sync.Once
+	err       error
+	firstRead sync.Once
+}
+
+func (c *observedConn) Read(buf []byte) (int, error) {
+	n, err := c.Conn.Read(buf)
+	if n > 0 && nodePoolFixture {
+		c.firstRead.Do(func() { log.Printf("NODE_POOL_HOST_READ conn=%p bytes=%d", c, n) })
+	}
+	return n, err
 }
 
 func (c *observedConn) Close() error {
@@ -138,12 +153,17 @@ func (l observedListener) Accept() (net.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	return l.tracker.observe(c), nil
+	observed := l.tracker.observe(c)
+	if nodePoolFixture {
+		log.Printf("NODE_POOL_HOST_ACCEPT conn=%p", observed)
+	}
+	return observed, nil
 }
 
 type peer struct {
-	conn  *grpc.ClientConn
-	dials atomic.Int64
+	conn            *grpc.ClientConn
+	dials           atomic.Int64
+	allowReconnects bool
 }
 
 // dialer opens one connection: a native DPUMesh stream, or TCP with -tcp.
@@ -201,20 +221,21 @@ func invoke(ctx context.Context, p *peer, request []byte, reply *[]byte, limit t
 	if !bytes.Equal(request, *reply) {
 		return fmt.Errorf("payload mismatch: %d bytes sent, %d received", len(request), len(*reply))
 	}
-	if dials := p.dials.Load(); dials != 1 {
+	if dials := p.dials.Load(); dials != 1 && !p.allowReconnects {
 		return fmt.Errorf("unexpected reconnect: %d dial attempts", dials)
 	}
 	return nil
 }
 
 type config struct {
-	connections int
-	concurrency int
-	warmup      time.Duration
-	duration    time.Duration
-	rpcTimeout  time.Duration
-	startFile   string
-	tcp         string // host:port; empty uses the native transport
+	allowReconnects bool
+	connections     int
+	concurrency     int
+	warmup          time.Duration
+	duration        time.Duration
+	rpcTimeout      time.Duration
+	startFile       string
+	tcp             string // host:port; empty uses the native transport
 }
 
 // Split a fixed offered concurrency across connections, e.g. 64 -> 22/21/21.
@@ -243,6 +264,7 @@ type workerResult struct {
 }
 
 type result struct {
+	AllowReconnects    bool      `json:"allow_reconnects"`
 	Event              string    `json:"event"`
 	OK                 bool      `json:"ok"`
 	Connections        int       `json:"connections"`
@@ -360,7 +382,7 @@ func processCPUSeconds() (float64, error) {
 }
 
 func runClient(ctx context.Context, dial dialer, c config) (r result, runErr error) {
-	r = result{Event: "result", Connections: c.connections, Concurrency: c.concurrency,
+	r = result{Event: "result", AllowReconnects: c.allowReconnects, Connections: c.connections, Concurrency: c.concurrency,
 		ConcurrencyPerConn: distribute(c.concurrency, c.connections), PayloadBytes: payloadBytes,
 		WarmupSeconds: c.warmup.Seconds(), DurationSeconds: c.duration.Seconds()}
 	tracker := newCloseTracker()
@@ -379,7 +401,7 @@ func runClient(ctx context.Context, dial dialer, c config) (r result, runErr err
 		for _, p := range peers {
 			dials := p.dials.Load()
 			r.NativeDials = append(r.NativeDials, dials)
-			if dials != 1 {
+			if dials != 1 && !c.allowReconnects {
 				runErr = errors.Join(runErr, fmt.Errorf("expected one native dial per connection, got %d", dials))
 			}
 			if dials > 1 {
@@ -396,6 +418,7 @@ func runClient(ctx context.Context, dial dialer, c config) (r result, runErr err
 		if err != nil {
 			return r, err
 		}
+		p.allowReconnects = c.allowReconnects
 		peers = append(peers, p)
 		payload := bytes.Repeat([]byte{byte(i + 1)}, payloadBytes)
 		var reply []byte
@@ -517,7 +540,7 @@ func runClient(ctx context.Context, dial dialer, c config) (r result, runErr err
 	return r, runErr
 }
 
-func runServer(ctx context.Context, tcp string) error {
+func runServer(ctx context.Context, tcp string, options ...grpc.ServerOption) error {
 	var listener net.Listener
 	var err error
 	if tcp != "" {
@@ -529,7 +552,8 @@ func runServer(ctx context.Context, tcp string) error {
 		return err
 	}
 	tracker := newCloseTracker()
-	s := grpc.NewServer(grpc.ForceServerCodec(rawCodec{}), grpc.ConnectionTimeout(24*time.Hour))
+	options = append(options, grpc.ForceServerCodec(rawCodec{}), grpc.ConnectionTimeout(24*time.Hour))
+	s := grpc.NewServer(options...)
 	s.RegisterService(&service, echoServer{})
 	done := make(chan error, 1)
 	go func() { done <- s.Serve(observedListener{Listener: listener, tracker: tracker}) }()
@@ -565,8 +589,13 @@ func runServer(ctx context.Context, tcp string) error {
 }
 
 func main() {
-	mode := flag.String("mode", "client", "client or server")
+	mode := flag.String("mode", "client", "client, server, mux-client or mux-server")
 	c := config{}
+	m := muxConfig{}
+	flag.StringVar(&m.tag, "mux-tag", "", "unique 1..64 byte payload tag for mux-client")
+	flag.StringVar(&m.server, "mux-server", "", "destination identity required by both MUX roles")
+	flag.StringVar(&m.releaseFile, "mux-release-file", "", "mux-server holds replies until this file exists")
+	flag.BoolVar(&c.allowReconnects, "allow-reconnects", false, "allow migration reconnects while retaining RPC, payload and teardown checks")
 	flag.IntVar(&c.connections, "connections", 1, "number of gRPC/native connections (1..16)")
 	flag.IntVar(&c.concurrency, "concurrency", 64, "total concurrent RPC loops, divided across connections")
 	flag.DurationVar(&c.warmup, "warmup", 3*time.Second, "warmup before measurement")
@@ -579,13 +608,29 @@ func main() {
 	ip := os.Getenv("DPUMESH_SERVICE_IP")
 	port, err := strconv.Atoi(os.Getenv("DPUMESH_SERVICE_PORT"))
 	// Only the native client dials an address; the server serves DPUMESH_SERVICE.
-	if *mode == "client" && c.tcp == "" && (err != nil || ip == "" || port < 1 || port > 65535) || c.connections < 1 || c.connections > 16 ||
+	if (*mode == "client" || *mode == "mux-client") && c.tcp == "" && (err != nil || ip == "" || port < 1 || port > 65535) || c.connections < 1 || c.connections > 16 ||
 		c.concurrency < c.connections || c.warmup < 0 || c.duration <= 0 || c.rpcTimeout <= 0 || *timeout <= 0 {
 		log.Fatal("set DPUMESH_SERVICE_IP/PORT for the client, connections 1..16, concurrency >= connections, and valid durations")
+	}
+	if (*mode == "mux-client" || *mode == "mux-server") && (m.server == "" || (*mode == "mux-client" && (len(m.tag) == 0 || len(m.tag) > payloadBytes))) {
+		log.Fatal("MUX modes require -mux-server; mux-client requires a unique 1..64 byte -mux-tag")
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	switch *mode {
+	case "mux-server":
+		err = runServer(ctx, c.tcp, grpc.UnaryInterceptor(m.intercept))
+	case "mux-client":
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, *timeout)
+		defer cancel()
+		dial := nativeDialer(ip, port)
+		if c.tcp != "" {
+			dial = tcpDialer(c.tcp)
+		}
+		var r result
+		r, err = runMuxClient(ctx, dial, c, m)
+		err = errors.Join(err, emit(r))
 	case "server":
 		err = runServer(ctx, c.tcp)
 		if err == nil {

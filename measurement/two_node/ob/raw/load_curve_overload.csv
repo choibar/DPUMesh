@@ -1,0 +1,10 @@
+mesh,config,policies,first_not_clean_rps,highest_clean_rps
+No sidecar,N0-nosidecar,base,7750,7500
+Linkerd,L2-l7,base,6750,6500
+Linkerd,L2all-all,all,4750,4500
+Istio sidecar,I2-l7,base,5250,5000
+Istio sidecar,I2all-all,all,4250,4000
+Istio ambient,A2-l7,base,7000,6750
+Istio ambient,A2all-all,all,5500,5250
+Cilium,C2-l7,base,5250,5000
+Cilium,C2all-all,all,2500,2250

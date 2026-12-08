@@ -281,9 +281,9 @@ struct dmesh_doca_dpa_thread *
 dmesh_dpa_thread_pool_alloc(struct objects *objs, struct dmesh_conn *conn)
 {
     struct dmesh_dpa_thread_pool *pool = objs->dpa_pool;
-    int i;
+    int i, limit;
 
-    if (pool == NULL || pool->size == 0 || conn == NULL)
+    if (pool == NULL || conn == NULL)
         return NULL;
 
     /* already assigned to this connection? return the same thread */
@@ -292,7 +292,13 @@ dmesh_dpa_thread_pool_alloc(struct objects *objs, struct dmesh_conn *conn)
             return &pool->threads[i];
     }
 
-    for (i = 0; i < pool->size; i++) {
+    /* Mux mode leaves this pool empty. A legacy, non-multiplexed connection
+     * can still acquire one thread on demand without pre-creating the rest.
+     * Checked cleanup also handles a partially created slot after a failure. */
+    limit = pool->size;
+    if (pool->dpa != NULL && limit < DPA_THREAD_POOL_SIZE)
+        ++limit;
+    for (i = 0; i < limit; i++) {
         if (pool->owner[i] == NULL) {
             /* A recycled slot has its thread destroyed by teardown; recreate a
              * fresh one before handing it out. */
@@ -306,6 +312,8 @@ dmesh_dpa_thread_pool_alloc(struct objects *objs, struct dmesh_conn *conn)
                 }
             }
             pool->owner[i] = conn;
+            if (i == pool->size)
+                ++pool->size;
             DOCA_LOG_INFO("Assigned DPA pool thread %d to connection %p", i, (void *)conn);
             return &pool->threads[i];
         }

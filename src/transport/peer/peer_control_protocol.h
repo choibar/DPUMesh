@@ -14,9 +14,13 @@
 
 /* Version 3 requires dmesh4/1 and bilateral connection retirement. Reject legacy
  * control peers before creating/activating a QP; never sniff DATA formats. */
-#define PEER_SEC_VERSION 3u
+/* Version 4 adds authenticated worker-load snapshots. Both control peers must
+ * be upgraded; reject an older peer at HELLO, before admitting data lanes. */
+/* Version 5 adds association-scoped lane quarantine. Both ends must isolate
+ * the same failed H2 lane without revoking the other lanes' association. */
+#define PEER_SEC_VERSION 5u
 #define PEER_SEC_HEADER_LEN 64u
-#define PEER_SEC_BODY_MAX 16384u
+#define PEER_SEC_BODY_MAX 32768u /* 32 complete native QP exports */
 #define PEER_SEC_FRAME_MAX (PEER_SEC_HEADER_LEN + PEER_SEC_BODY_MAX)
 #define PEER_SEC_NAME_MAX 254u
 #define PEER_SEC_UID_MAX 128u
@@ -44,7 +48,10 @@ enum peer_sec_type {
     PEER_SEC_REVOKE,
     PEER_SEC_ERROR,
     PEER_SEC_PING,
-    PEER_SEC_PONG
+    PEER_SEC_PONG,
+    PEER_SEC_NODE_PARAMS,
+    PEER_SEC_WORKER_LOAD,
+    PEER_SEC_NODE_LANE_FAILED
 };
 
 #define PEER_NATIVE_SETUP_MAX 768u
@@ -73,6 +80,7 @@ struct peer_sec_hello {
     uint8_t boot[16];
     uint8_t nonce[16];
     uint16_t workers;
+    uint16_t node_h2_version; /* zero: pair mode; PEER_NODE_H2_VERSION: node-H2 endpoint headers */
 };
 
 struct peer_sec_endpoint {
@@ -93,7 +101,13 @@ struct peer_sec_binding {
     uint8_t association[16];
     uint64_t epoch;
     uint32_t spi[2]; /* direction 0->1, then 1->0; reserved by receivers */
+    uint16_t node_h2_version, workers, request_source;
+    uint64_t pool_revision;
 };
+
+/* The low bit names the primary source in canonical node order. Values 2/3
+ * additionally bind the opposite role of the second bank into the exporter. */
+#define PEER_NODE_BIDIRECTIONAL 2u
 
 struct peer_sec_lane {
     uint64_t id;
@@ -141,7 +155,7 @@ struct peer_sec_lane_params {
     uint32_t rx_spi;                             /* ACCEPT only */
     struct dmesh_peer_registration registration; /* ACCEPT only */
     uint16_t mtu, lane_count;
-    struct peer_sec_half_lane lane[PEER_SEC_LANES_MAX];
+    struct peer_sec_half_lane lane[PEER_ASSOC_LANES_MAX];
 };
 
 enum peer_sec_error {

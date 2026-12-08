@@ -2,6 +2,9 @@
 #include "peer_crypto_client.h"
 #include "peer_dpa_owner.h"
 #include "peer_manager.h"
+#include "peer_node_pool.h"
+#include "peer_p2c.h"
+#include "peer_node_carrier.h"
 #include "peer_write_imm_dpa.h"
 #include "../common/dpa_runtime.h"
 
@@ -25,12 +28,15 @@ struct peer_node_worker {
     struct peer_pair_transport *transport;
     struct peer_dpa_owner *dpa;
     struct peer_connection_worker *connections;
+    struct peer_node_pool_worker *pool;
     _Atomic int stopped;
 };
 struct peer_node {
     struct local_control_session *local_control;
     struct peer_authority *authority;
     struct peer_manager *manager;
+    struct peer_node_pool *pool;
+    struct peer_pair_driver raw_driver[MAX_WORKERS];
     struct peer_crypto_client *crypto;
     struct ibv_context *verbs;
     struct dmesh_dpa_runtime *runtime;
@@ -43,6 +49,8 @@ struct peer_node {
 };
 static pthread_mutex_t route_lock = PTHREAD_MUTEX_INITIALIZER;
 static struct peer_node *route_node;
+static _Atomic int node_pool_ready;
+static _Atomic uint64_t node_pool_ready_until;
 
 int peer_node_remote(uint32_t ip, uint16_t port)
 {
@@ -64,12 +72,41 @@ int peer_node_remote(uint32_t ip, uint16_t port)
     pthread_mutex_unlock(&route_lock);
     return result;
 }
+int peer_node_managed(uint32_t ip)
+{
+    pthread_mutex_lock(&route_lock);
+    struct peer_authority_view *v=route_node?peer_authority_acquire(route_node->authority):NULL;
+    const struct dmesh_topology_tables *t=peer_authority_tables(v);
+    int result=0;
+    for(size_t i=0;t && i<t->pod_count;i++) result |= htonl(t->pods[i].ip_be)==ip;
+    for(size_t i=0;t && i<t->service_count;i++) result |= htonl(t->services[i].cluster_ip_be)==ip;
+    peer_authority_release(v);
+    pthread_mutex_unlock(&route_lock);
+    return result;
+}
 
+int peer_node_rpc_local(unsigned worker,const struct peer_flow_origin *origin,uint32_t original_ip,
+    uint16_t original_port,uint32_t endpoint_ip,uint16_t endpoint_port,struct peer_node_rpc *out)
+{
+    pthread_mutex_lock(&route_lock);
+    int rc=EACCES;
+    if(route_node && route_node->pool && worker<route_node->count)
+        rc=peer_node_pool_rpc_local(route_node->workers[worker].pool,origin,original_ip,original_port,
+            endpoint_ip,endpoint_port,out);
+    pthread_mutex_unlock(&route_lock);return rc;
+}
 static uint64_t now_ns(void)
 {
     struct timespec t;
     clock_gettime(CLOCK_MONOTONIC, &t);
     return (uint64_t)t.tv_sec * 1000000000ull + t.tv_nsec;
+}
+int peer_node_transport_ready(void)
+{
+    const char *mode=getenv("DPUMESH_PEER_POOL");
+    if (!mode || strcmp(mode,"node-h2")) return 1;
+    return atomic_load_explicit(&node_pool_ready,memory_order_acquire) &&
+        now_ns()<atomic_load_explicit(&node_pool_ready_until,memory_order_acquire);
 }
 static int number(const char *name, unsigned fallback, unsigned min, unsigned max, unsigned *out)
 {
@@ -115,8 +152,21 @@ int peer_node_new(struct local_control_session *local_control, struct doca_dev *
     const char *node = getenv("DPUMESH_NODE_NAME"), *cluster = getenv("DPUMESH_CLUSTER_ID");
     const char *key_path = getenv("DPUMESH_NODE_KEY");
     const char *crypto = getenv("DPUMESH_PEER_CRYPTO");
+    const char *pool_mode = getenv("DPUMESH_PEER_POOL");
+    int node_pool = pool_mode && !strcmp(pool_mode, "node-h2");
+    int p2c = peer_p2c_mode();
+    if (p2c < 0 || (p2c && (!node_pool || count < 2))) {
+        fprintf(stderr, "[peer node] DPUMESH_PEER_MAPPING accepts fixed or p2c; p2c requires node-h2 and at least two workers\n");
+        return EINVAL;
+    }
+    unsigned alpha_bps = 0;
+    if (p2c && peer_p2c_read_alpha(&alpha_bps)) {
+        fprintf(stderr, "[peer node] DPUMESH_PEER_P2C_ALPHA must be a number between 0 and 1\n");
+        return EINVAL;
+    }
     unsigned gid, mtu, first_eu;
     if (!local_control || !count || count > MAX_WORKERS || !devices || !listener ||
+        (pool_mode && *pool_mode && !node_pool) ||
         !node || !cluster || !key_path || !device || !crypto || strncmp(crypto, "unix:", 5) || !crypto[5] ||
         number("DPUMESH_PEER_GID_INDEX", 0, 0, 255, &gid) ||
         number("DPUMESH_PEER_MTU", 1024, 256, 4096, &mtu) ||
@@ -164,6 +214,11 @@ int peer_node_new(struct local_control_session *local_control, struct doca_dev *
         if (peer_dpa_owner_new(w->dev, dmesh_dpa_runtime_context(n->runtime), i, count,
                                first_eu + i, &w->dpa)) goto done;
         const struct peer_dpa_runtime *dpa = peer_dpa_owner_runtime(w->dpa);
+        if (node_pool) {
+            if (peer_node_write_imm_dpa_driver_new(n->verbs, 1, gid, mtu,
+                PEER_WRITE_RING_DEFAULT, dpa, &n->raw_driver[i], error, sizeof(error))) goto done;
+            continue;
+        }
         int failed = peer_pair_write_imm_dpa_new(&cfg, n->verbs, 1, gid, mtu,
             PEER_WRITE_RING_DEFAULT, dpa, &w->transport, error, sizeof(error));
         if (failed || peer_connection_worker_new(n->authority, node, key, w->transport, listener, &w->connections))
@@ -176,13 +231,25 @@ int peer_node_new(struct local_control_session *local_control, struct doca_dev *
     snprintf(cfg.cluster, sizeof(cfg.cluster), "%s", cluster);
     if (RAND_bytes(cfg.boot, sizeof(cfg.boot)) != 1 ||
         peer_carrier_tcp_new(ip, port, &cfg.carrier, &cfg.carrier_ctx, error, sizeof(error))) goto done;
-    if (peer_manager_new(&cfg, &n->manager, error, sizeof(error))) {
+    if (node_pool) {
+        struct peer_node_pool_config pool_cfg = {.authority=n->authority,.seed=seed,.workers=count,.p2c=p2c,
+            .p2c_alpha_bps=alpha_bps,.mtu=mtu,.control=cfg.carrier,.control_ctx=cfg.carrier_ctx,
+            .crypto=cfg.crypto};
+        memcpy(pool_cfg.drivers,n->raw_driver,sizeof(pool_cfg.drivers));
+        strcpy(pool_cfg.node,node); strcpy(pool_cfg.cluster,cluster); memcpy(pool_cfg.boot,cfg.boot,16);
+        if (peer_node_pool_new(&pool_cfg,&n->pool)) {
+            cfg.carrier->ctx_free(cfg.carrier_ctx);
+            goto done;
+        }
+        memset(n->raw_driver,0,sizeof(n->raw_driver));
+        for(unsigned i=0;i<count;i++) n->workers[i].pool=peer_node_pool_worker(n->pool,i);
+    } else if (peer_manager_new(&cfg, &n->manager, error, sizeof(error))) {
         cfg.carrier->ctx_free(cfg.carrier_ctx);
         goto done;
     }
-    for (unsigned i = 0; i < count; ++i)
+    for (unsigned i = 0; !node_pool && i < count; ++i)
         if (peer_manager_attach_worker(n->manager, i, n->workers[i].transport)) goto done;
-    if (peer_manager_start(n->manager)) goto done;
+    if (!node_pool && peer_manager_start(n->manager)) goto done;
     pthread_mutex_lock(&route_lock);
     if (route_node) {
         pthread_mutex_unlock(&route_lock);
@@ -190,7 +257,9 @@ int peer_node_new(struct local_control_session *local_control, struct doca_dev *
     }
     route_node = n;
     pthread_mutex_unlock(&route_lock);
-    fprintf(stderr, "[peer node] backend=rdma-write-imm+dpa workers=%u rdma_engines=%u "
+    if (node_pool)
+        fprintf(stderr,"[peer node] backend=rdma-write-imm+dpa admission=node-pool codec=node-h2/3 workers=%u rdma_engines=%u qps_per_peer_worker=%u h2_per_lane=1 prewarm=required-peers\n",count,count,1u+p2c);
+    else fprintf(stderr, "[peer node] backend=rdma-write-imm+dpa workers=%u rdma_engines=%u "
             "peer_budget=%u qps_per_peer=%u qps_per_worker=%u qp_budget=%u "
             "admission=pod-pair codec=dmesh4/1 header_bytes=4 "
             "reuse=bilateral-drain/1 topology=authenticated\n", count, count, PEER_RDMA_PEERS, PEER_RDMA_QPS_PER_PEER,
@@ -209,17 +278,23 @@ struct peer_node_worker *peer_node_worker(struct peer_node *n, unsigned i)
 { return n && i < n->count ? &n->workers[i] : NULL; }
 struct peer_connection_worker *peer_node_connections(struct peer_node_worker *w)
 { return w ? w->connections : NULL; }
+struct peer_node_pool_worker *peer_node_pool_io(struct peer_node_worker *w)
+{ return w ? w->pool : NULL; }
 int peer_node_worker_progress(struct peer_node_worker *w)
 {
     if (!w || atomic_load(&w->stopped)) return 0;
     int msgq = w->dpa ? peer_dpa_owner_progress(w->dpa) : 0;
+    if (w->pool) {
+        if (msgq < 0) (void)peer_node_pool_worker_stop(w->pool);
+        return peer_node_pool_worker_progress(w->pool) + (msgq > 0);
+    }
     if (msgq < 0) peer_connection_worker_stop(w->connections);
     return peer_connection_worker_progress(w->connections) + (msgq > 0);
 }
 int peer_node_worker_fds(struct peer_node_worker *w, int *carrier, int *msgq)
 {
     if (!w || !carrier || !msgq) return -EINVAL;
-    *carrier = peer_pair_transport_epfd(w->transport);
+    *carrier = w->pool ? peer_node_pool_worker_fd(w->pool) : peer_pair_transport_epfd(w->transport);
     *msgq = w->dpa ? peer_dpa_owner_fd(w->dpa) : -1;
     return 0;
 }
@@ -230,6 +305,7 @@ int peer_node_worker_disarm(struct peer_node_worker *w)
 int peer_node_worker_stop(struct peer_node_worker *w)
 {
     if (!w || atomic_load(&w->stopped)) return 0;
+    if (w->pool && peer_node_pool_worker_stop(w->pool)) return EBUSY;
     peer_connection_worker_stop(w->connections);
     /* The Rust owner has to detach all IO first. Failed DMA retirement retains
      * the worker; never free a live device mapping to force shutdown. */
@@ -245,10 +321,17 @@ int peer_node_worker_stop(struct peer_node_worker *w)
 }
 void peer_node_control_progress(struct peer_node *n)
 {
-    if (!n || !n->manager) return;
+    if (!n || (!n->manager && !n->pool)) return;
     uint64_t now = now_ns();
     if (now < n->next_control) return;
     n->next_control = now + 100000000ull;
+    if (n->pool) {
+        peer_node_pool_progress(n->pool,local_control_session_healthy(n->local_control) ?
+            now+30000000000ull : now);
+        atomic_store_explicit(&node_pool_ready_until,now+300000000ull,memory_order_release);
+        atomic_store_explicit(&node_pool_ready,peer_node_pool_transport_ready(n->pool),memory_order_release);
+        return;
+    }
     if (local_control_session_healthy(n->local_control)) {
         /* Internal lease sequence, not the signed document's version. The
          * latter may stay unchanged while the authenticated watch is healthy. */
@@ -273,12 +356,26 @@ void peer_node_control_progress(struct peer_node *n)
         }
     }
 }
+void peer_node_load_publish(struct peer_node *n,const struct dmesh_worker_load *w,size_t count,uint64_t period)
+{
+    if(n && n->pool) {
+        peer_node_pool_load_publish(n->pool,w,count,period);
+        /* Flush a new sample on the next dispatcher turn; retain the existing
+         * 100ms control maintenance cadence between statistics publications. */
+        n->next_control=0;
+    }
+}
+bool peer_node_filter_workers(struct peer_node *n,const struct dmesh_flow_spec *f,
+                              struct dmesh_worker_load *w,size_t count)
+{ return n && n->pool && peer_node_pool_filter_workers(n->pool,f,w,count); }
 int peer_node_free(struct peer_node **ptr)
 {
     if (!ptr || !*ptr) return 0;
     struct peer_node *n = *ptr;
     for (unsigned i = 0; i < n->count; ++i)
         if (!atomic_load(&n->workers[i].stopped)) return EBUSY;
+    for(unsigned i=0;i<n->count;i++) if (n->raw_driver[i].ctx) return EBUSY; /* failed setup retains SDK ownership */
+    if (peer_node_pool_free(&n->pool)) return EBUSY;
     if (n->manager) {
         peer_manager_stop(n->manager);
         if (peer_manager_free(n->manager)) return EBUSY;

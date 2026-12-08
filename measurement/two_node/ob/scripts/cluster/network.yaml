@@ -1,0 +1,12 @@
+# Cilium VXLAN uses the worker InternalIPs on the directly connected PF0 subnet.
+interface: ens4f0np0
+minimum_speed_mbps: 200000
+routing_mode: tunnel
+tunnel_protocol: vxlan
+workers:
+  jet1:
+    node_ip: 10.200.0.1
+    data_address: 10.200.0.1/24
+  jet2:
+    node_ip: 10.200.0.2
+    data_address: 10.200.0.2/24

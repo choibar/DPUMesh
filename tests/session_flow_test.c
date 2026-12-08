@@ -23,7 +23,7 @@ static struct {
     doca_dpa_func_t *func;
     doca_dpa_dev_uintptr_t local_storage;
     doca_error_t tls_error, destroy_error;
-    unsigned starts, frees;
+    unsigned starts, frees, allocations;
     bool destroyed;
     struct dpa_bench_state storage;
 } creation;
@@ -32,6 +32,7 @@ doca_error_t doca_dpa_mem_alloc(struct doca_dpa *dpa, size_t size, doca_dpa_dev_
 {
     assert(creation.enabled && dpa == (void *)&creation);
     assert(size <= sizeof(creation.storage));
+    ++creation.allocations;
     creation.allocated = size;
     creation.local_storage = 0;
     creation.func = NULL;
@@ -283,6 +284,44 @@ static void test_pool_ownership_is_per_flow(void)
     free(objs);
 }
 
+static void test_pool_allocates_legacy_threads_on_demand(void)
+{
+    struct objects *objs = calloc(1, sizeof(*objs));
+    struct dmesh_dpa_thread_pool pool = {.dpa = (void *)&creation};
+    assert(objs);
+    objs->dpa_pool = &pool;
+    struct dmesh_conn *a = &objs->conns[0], *b = &objs->conns[1];
+    creation.enabled = true;
+    unsigned allocations = creation.allocations;
+
+    /* A mux worker owns the context but starts with no per-flow threads.
+     * A failed legacy allocation remains unowned and can be retried. */
+    creation.tls_error = DOCA_ERROR_DRIVER;
+    assert(dmesh_dpa_thread_pool_alloc(objs, a) == NULL);
+    assert(!pool.size && !pool.owner[0] && pool.threads[0].thread);
+    creation.destroy_error = DOCA_ERROR_DRIVER;
+    assert(dmesh_dpa_thread_pool_alloc(objs, a) == NULL);
+    assert(creation.allocations == allocations + 1 && !pool.size);
+    creation.tls_error = creation.destroy_error = DOCA_SUCCESS;
+
+    struct dmesh_doca_dpa_thread *thread = dmesh_dpa_thread_pool_alloc(objs, a);
+    assert(thread == &pool.threads[0] && thread->started);
+    assert(pool.size == 1 && pool.owner[0] == a);
+    assert(creation.allocations == allocations + 2 && creation.func == run_dma_manager);
+    for (int i = 1; i < DPA_THREAD_POOL_SIZE; ++i)
+        assert(!pool.threads[i].thread && !pool.threads[i].local_storage && !pool.owner[i]);
+
+    /* Repeated allocation and a later owner reuse the one prepared thread. */
+    assert(dmesh_dpa_thread_pool_alloc(objs, a) == thread);
+    dmesh_dpa_thread_pool_release(objs, a);
+    assert(dmesh_dpa_thread_pool_alloc(objs, b) == thread);
+    assert(pool.size == 1 && creation.allocations == allocations + 2);
+    dmesh_dpa_thread_pool_release(objs, b);
+    assert(dmesh_doca_dpa_thread_destroy_checked(thread) == DOCA_SUCCESS);
+    creation.enabled = false;
+    free(objs);
+}
+
 int main(void)
 {
     test_flow_identity();
@@ -290,6 +329,7 @@ int main(void)
     test_session_disconnect_fanout();
     test_pool_ownership_is_per_flow();
     test_native_and_benchmark_arguments();
+    test_pool_allocates_legacy_threads_on_demand();
     puts("session_flow_test: PASS");
     return 0;
 }

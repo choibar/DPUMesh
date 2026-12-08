@@ -1,0 +1,9 @@
+mesh,rate_rps,server,fill,height_cores,label_above_bar
+Linkerd,500,frontend server (jet1),solid #2a78d6 alpha 0.55,0.775302538024766,0.78
+Linkerd,500,backend server (jet2),solid #2a78d6,1.245243892309733,1.25
+Istio sidecar,500,frontend server (jet1),solid #eb6834 alpha 0.55,1.1918516346484354,1.19
+Istio sidecar,500,backend server (jet2),solid #eb6834,2.0124661707171643,2.01
+Istio ambient,500,frontend server (jet1),solid #1baf7a alpha 0.55,2.0828927307064498,2.08
+Istio ambient,500,backend server (jet2),solid #1baf7a,0.5285577936045733,0.53
+Cilium,500,frontend server (jet1),solid #eda100 alpha 0.55,0.20362229601487836,0.20
+Cilium,500,backend server (jet2),solid #eda100,1.375468125739602,1.38

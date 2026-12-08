@@ -22,6 +22,7 @@ class DmeshApiOps {
   virtual dmesh_qp_t* CreateQp(dmesh_channel_t* channel,
                                const char* target) = 0;
   virtual int QpFd(dmesh_qp_t* qp) = 0;
+  virtual int SpareReady(dmesh_qp_t* qp) = 0;
   virtual int DestroyQp(dmesh_qp_t* qp) = 0;
   virtual int AbortQp(dmesh_qp_t* qp) = 0;
   virtual void* Alloc(dmesh_qp_t* qp, uint32_t len) = 0;

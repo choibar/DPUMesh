@@ -186,8 +186,9 @@ int dmesh_flush(dmesh_qp_t *c);
 int dmesh_poll_qp(dmesh_qp_t *qp, dmesh_event_t *events, int max_events);
 
 /* Tell the DPU that this client QP, opened for a PREPARE, is a ready spare
- * (its server's first bytes have arrived); the DPU then drains the stream
- * the spare replaces. */
+ * (native OPEN/READY completed and it is available to the reconnecting
+ * client); the DPU then drains the stream the spare replaces. A binding may
+ * additionally warm the application handshake before answering. */
 int dmesh_spare_ready(dmesh_qp_t *c);
 
 /* Answer a SCALE event on the QP it came on: applied is how many of the

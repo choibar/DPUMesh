@@ -3,7 +3,7 @@
 This fixture keeps DPUMesh's native Comch session/flow dispatcher and Linkerd
 `DMESH_SHARDED=1` execution path. It adds the jukebox peer transport beneath
 Linkerd's connector. Each worker keeps its own current-thread Tokio runtime. With `DMESH_SHARDED=1`,
-tracing subscribers and datapath metrics default to worker scope; the fixture
+tracing subscribers and datapath metrics default to private scope; the fixture
 explicitly selects shared scope. See the proxy README for scope configuration.
 
 The path is:
@@ -21,8 +21,141 @@ The current Pod-pair data codec is `dmesh4/1`: a four-byte type/namespace/slot/
 length header with no stream generation. Control protocol v3 and the matched
 ARM/DPA ABI are required on both peers; legacy formats are rejected. A handle
 is reused only after reader/custody/NIC fences and bilateral READY/RELEASE/ACK.
-See [the wire/lifecycle contract](../../design/DMESH4.md). Node-pool sharing
-remains a separate proposal.
+See [the pair wire/lifecycle contract](../../design/DMESH4.md). The optional
+node-H2 mode is described below.
+
+## Stage B node-H2 fixture
+
+Build ARM and DPA together. Configure the controller with `--node-pools-file`
+and explicit rows such as `jet2,jet1,1,1` (source, destination, workers, pool
+revision). Every configured unordered node pair must occur exactly once,
+including peers without Pods. These records are included in the signed topology.
+Direction/worker changes require a newer pool revision. Worker counts must
+match on both nodes; there is no minimum/remap of workers.
+
+Run both DPUs with `DPUMESH_PEER_POOL=node-h2`, `DMESH_NUM_WORKERS=1`, and
+`DPUMESH_NODE_POOL_FIXTURE=1`. The latter enables **development fixture policy**
+and a probe listener on DPU loopback port 17270. The Stage C source Host/VIP
+and per-request Linkerd policy path below runs with this flag disabled. With no receiving
+adapter, incoming streams are refused.
+
+Before starting application Pods, verify `/ready` is 503 with a required peer
+absent, then 200 on both nodes after `PINNED_CONTROL_READY`, bilateral IPsec,
+`RDMA_BOOTSTRAP_READY` and H2 SETTINGS/ACK. Only one live control TCP connection
+and one QP/H2 lane per peer are required. Pod creation must not recreate them.
+
+Start the native Host `channel-bench` server with `DPUMESH_NODE_POOL_FIXTURE=1`
+to record `NODE_POOL_HOST_ACCEPT`, `NODE_POOL_HOST_READ`, and
+`NODE_POOL_HOST_RPC_READ`. On the source DPU, run:
+
+```sh
+python3 bench/peer-e2e/node_pool_probe.py --peer jet1 \
+  --source-uid SOURCE_POD_UID --destination-uid SERVER_POD_UID --port 50051
+```
+
+The probe verifies a 64B gRPC echo and its success trailers. Its loopback command
+does not carry D2D data: H2 bytes use inline-IPsec WRITE_WITH_IMM+DPA, and the
+destination dynamically creates its worker-local native Host DMA backend.
+The probe injects the source RPC on the DPU; it does not validate the source
+Host DMA/Linkerd policy path. Stop both runtimes and experiment helpers after
+testing. Hardware evidence is kept separately from memory-carrier unit tests.
+
+## Stage C Host/VIP and request policy
+
+Use node-H2 mode with `DPUMESH_NODE_POOL_FIXTURE=0`. The normal DMA acceptor
+installs the receiving request adapter on its worker. Source requests carry
+their verified registration and original destination through outbound policy,
+discovery and replica selection. The connector validates that selection against
+the signed Service UID, endpoint Pod UID and port before opening a stream on
+the already prewarmed H2. A missing lane or managed topology mismatch fails;
+there is no managed TCP fallback or request-triggered D2D handshake.
+
+The controller emits signed Pod names and Service UIDs. Its node-pool mode
+advertises endpoints only for one IPv4/TCP port with equal Service/endpoint
+port, matching EndpointSlice Service owner UID, namespace, Pod UID/IP/node.
+Unsupported Service VIPs remain managed but have no admissible endpoint.
+
+Each receiving RPC reconstructs source IP/ServiceAccount identity and uses
+the signed destination Pod name/namespace to discover its actual Linkerd
+inbound HTTP policy. Policy stores start denied; method/path/header checks,
+filters and local rate limits run before Host backend creation. A controller
+stream ending or policy update retires affected RPCs. Cached Host H2 backends
+retain only the destination registration, and apply no first-caller identity.
+
+For a development VIP test, `DMESH_ROUTES` may point to the existing validated
+routing manifest consumed by mock policy/destination services; `run-dpu.sh`
+then unsets the incompatible direct-endpoint `MOCK_POLICY_ECHO_TARGET` setting.
+Manifest selections are still checked against signed Kubernetes authority.
+Use the native Host `channel-bench` client with `DPUMESH_SERVICE_IP` set to the
+Service VIP and `DPUMESH_SERVICE_PORT` to its port. This exercises source Host
+DMA and real Linkerd policy code with fixture control-plane responses.
+Initial coverage is one worker and HTTP/2; no large-layout performance claim
+follows from this test. Stop all experiment helpers and restore controller
+selection after testing.
+
+## Stage D worker and peer expansion
+
+Node-H2 accepts 1..16 workers. For 16, use `DMESH_NUM_WORKERS=16`, 16 distinct
+CPUs in `PROXY_CPUS`, `DPUMESH_PEER_POOL=node-h2`, and
+`DPUMESH_NODE_POOL_FIXTURE=0`. Each `(Wi, peer node)` has exactly one QP/H2;
+all lanes share one pinned control session and one bilateral IPsec association
+per node pair. Readiness requires every required peer's every worker lane.
+
+Use controller `--node-pools-file` rows such as `jet2,jet1,16,1` and
+`--call-graph-file` rows such as
+`dpumesh-native-peer/native-peer-client,dpumesh-native-peer/native-peer-server`.
+The graph is an operator-declared complete graph of Service selector groups.
+All placed matching Pods, including unready and rolling replicas, participate
+in the node-direction check. Unsupported selectorless groups, mixed worker
+counts, and opposite-direction candidates reject publication of the whole
+new generation. No Services/Pods yet means empty placement sets and still
+allows request-independent prewarm. A Service DAG does not by itself ensure
+valid node-pair directions. Multi-worker node mode requires the graph input.
+
+Admission is bounded at 128 live RPCs per worker, 64 per peer, and 16 per
+source/destination Pod. Permits survive body/IO retirement. The 32-backend
+worker cache and 2MiB body limit remain in force. These quotas isolate
+admission; they do not claim measured bandwidth fairness.
+
+`make test` runs 3-node signed-authority/pinned-TLS fixtures at W=1/4/16,
+including delayed peer bootstrap, worker mismatch, affinity and Pod-independent
+QP resource counts. Their NIC and crypto completions are fake; distinguish
+them from hardware evidence. On hardware, count one `PINNED_CONTROL_READY`
+per peer and one `RDMA_BOOTSTRAP_READY`/`native node-H2 READY` per worker/peer,
+then verify those counts remain unchanged across Pod-pair growth.
+
+The 2026-11-20 hardware run used two DPUs, W=16 and two caller x two destination
+Pods. Four native Host/VIP probes completed
+35,753 RPCs without errors or reconnects. Every Pod exercised all 16 workers;
+each destination Host recorded 16 Accepts/first Reads, while each DPU retained
+16 QPs/H2 connections and one control session. See the local artifact
+[`report.txt`](../../bench-results/native-node-pool-d-20261120/report.txt).
+The cross-pair client processes started together, but connection setup skew
+made their one-second measurement windows disjoint. These receipts establish
+shared worker/H2 reuse, not simultaneous in-flight multiplexing of distinct
+Pod RPCs. That requires a synchronized test with stream lifetime evidence.
+
+A separate W=1 hardware probe on 2026-11-20 supplies that evidence. Both DPUs
+used `DMESH_NUM_WORKERS=1` and `PROXY_CPUS=4`, with two caller Pods and two
+destination Pods. A destination Host held RPC A after receiving its request;
+RPC B completed before A was released. Reversing the waiting/responding roles
+also passed. The same worker 0 / lane slot 0 / instance 2 recorded
+`open 1, open 3, response 3, response 1`, then
+`open 5, open 7, response 7, response 5`. All four unique 64-byte echoes and
+destination response identities matched, with zero errors/reconnects.
+QP/H2/control counts remained one per DPU; each destination recorded one
+Host Accept/first Read and two RPC reads. See the
+[probe instructions](../../integrations/grpc/go/cmd/channel-bench/README.md#deterministic-mux-overlap-probe)
+and local [MUX report](../../bench-results/native-node-pool-mux-20261120/report.txt).
+This proves concurrent in-flight RPC multiplexing and response demultiplexing;
+it does not measure bulk DATA interleaving, bandwidth fairness or sustained load.
+After starting the DPUs, wait for both Hosts' device-plugin channel health to
+recover before creating application Pods: feed retry backoff can outlast DPU
+prewarm, otherwise kubelet may reject admission with `no healthy devices`.
+
+Host observation requires the current `channel-bench` binary and Host-only
+`DPUMESH_NODE_POOL_FIXTURE=1`; keep the DPU fixture disabled. Multi-peer physical
+RSS/fairness and sustained fault/rekey measurements remain separate work.
 
 ## Build and run
 
@@ -76,11 +209,18 @@ It allows only one Pod-pair lane per peer node per worker, counting inbound,
 outbound, retiring and quarantined slots. A second Pod pair to the same peer
 is rejected until the old slot is fully retired; it is not multiplexed onto
 the existing QP. Multiple streams of an admitted Pod pair still reuse that
-pair's channel. Cross-Pod sharing and node-scoped IPsec remain the separate
-proposal in `design/RDMA_NODE_POOL.md`.
+pair's channel. The opt-in node-H2 mode above shares node lanes across Pod
+pairs and uses node-scoped IPsec. See the [peer transport guide](../../src/transport/peer/README.md)
+for the Host/VIP request path and worker mapping.
 
-The script enables `DMESH_PEER_REGISTRATION=1` and `DMESH_SHARDED=1`. It keeps
-shared tracing and uses `warn,linkerd=info,hickory=error` unless explicitly
+The script enables `DMESH_PEER_REGISTRATION=1`, `DMESH_SHARDED=1`, and
+`DMESH_FUNCTIONS=host-sf` by default. Host-SF Pods need DRA ResourceClaims,
+the node DRA driver, and `--functions` on the controller; see
+[`bench/sf-identity`](../sf-identity/README.md) for provisioning. An explicit
+`DMESH_FUNCTIONS=''` disables the SF endpoints for the legacy host-agent
+fixture (`pods.py` below). A comma-separated vhca list selects specific SFs.
+The script keeps
+worker-private tracing by default and uses `warn,linkerd=info,hickory=error` unless explicitly
 overridden. Host partial-tail batching is the native 500us default.
 Do not start a second crypto owner on a NIC already owned by one.
 
@@ -177,7 +317,7 @@ The local test coverage is described in `Makefile`, `tests/peer_authority_test.c
 and `tests/peer_connection_test.c`. Hardware results must come from the native
 fixture; prior jukebox benchmark numbers are not native migration results.
 
-Native peer TX now writes H2 bytes directly into a worker-owned arena and lends
+In the default Pod-pair mode, native peer TX writes H2 bytes directly into a worker-owned arena and lends
 each sealed chunk to the existing borrowed-payload carrier. There is no separate
 2 MiB TX staging allocation per peer connection or staging-to-carrier DATA copy.
 The arena is allocated lazily (1024 x 64 KiB per worker); chunks reserve 64 bytes
@@ -193,11 +333,12 @@ in `bench-results/native-rdma-migration-20261030/report.txt` (local artifacts).
 The native release build retains `target-cpu=native`; absolute RPS and atomic
 helper sample shares are not directly interchangeable with prior jukebox runs.
 
-With `DMESH_SHARDED=1`, `DPUMESH_L7_TRACE_SCOPE=worker` (the default) creates a
+With `DMESH_SHARDED=1`, `DPUMESH_L7_TRACE_SCOPE=private` (the default) creates a
 fresh tracing registry, EnvFilter and reload layer per worker. Use
 `DPUMESH_L7_TRACE_SCOPE=shared` to select the original global subscriber for a
 same-binary A/B. Restart both DPU runtimes when changing scope. Non-sharded
-mode defaults to `shared`; explicitly selecting `worker` requires sharded mode.
+mode defaults to `shared`; explicitly selecting `private` requires sharded mode.
+The former `worker` setting is rejected.
 The outer dmesh span is constructed under its worker's dispatcher before the
 thread starts, and the thread keeps that dispatcher through runtime teardown.
 

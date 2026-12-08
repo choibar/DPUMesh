@@ -101,6 +101,7 @@ class CountingOps final : public dpumesh::grpc::DmeshApiOps {
     return qp;
   }
   int QpFd(dmesh_qp_t* qp) override { return inner_->QpFd(qp); }
+  int SpareReady(dmesh_qp_t* qp) override { return inner_->SpareReady(qp); }
   int DestroyQp(dmesh_qp_t* qp) override {
     const int rc = inner_->DestroyQp(qp);
     counters_->closes.fetch_add(1);

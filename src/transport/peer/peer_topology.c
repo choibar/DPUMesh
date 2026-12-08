@@ -268,6 +268,7 @@ dmesh_topology_tables_free(struct dmesh_topology_tables *tables)
     free(tables->services);
     free(tables->pods);
     free(tables->endpoints);
+    free(tables->node_pools);
     free(tables->functions);
     free(tables);
 }
@@ -320,6 +321,7 @@ dmesh_topology_parse(const char *document, size_t length,
     size_t node_seen = 0, service_seen = 0, pod_seen = 0, endpoint_seen = 0;
     size_t function_seen = 0;
     size_t protected_seen = 0;
+    size_t pool_seen = 0;
     int have_version = 0;
 
     /* Pass 1: count records per kind so the tables allocate exactly, and
@@ -360,6 +362,8 @@ dmesh_topology_parse(const char *document, size_t length,
             endpoint_seen++;
         else if (len > 10 && memcmp(line, "protected=", 10) == 0)
             protected_seen++;
+        else if (len > 10 && memcmp(line, "node_pool=", 10) == 0)
+            pool_seen++;
         else if (len > 9 && memcmp(line, "function=", 9) == 0)
             function_seen++;
         else
@@ -370,7 +374,8 @@ dmesh_topology_parse(const char *document, size_t length,
     if (node_seen > DMESH_GEN_NODE_MAX || pod_seen > DMESH_GEN_POD_MAX ||
         service_seen > DMESH_GEN_SERVICE_MAX ||
         endpoint_seen > DMESH_GEN_ENDPOINT_MAX ||
-        function_seen > DMESH_GEN_FUNCTION_MAX)
+        function_seen > DMESH_GEN_FUNCTION_MAX ||
+        pool_seen > (size_t)DMESH_GEN_NODE_MAX * (DMESH_GEN_NODE_MAX - 1u) / 2u)
         return DMESH_TOPOLOGY_OVERFLOW;
 
     tables = calloc(1, sizeof(*tables));
@@ -384,13 +389,16 @@ dmesh_topology_parse(const char *document, size_t length,
         tables->pods = calloc(pod_seen, sizeof(*tables->pods));
     if (endpoint_seen > 0)
         tables->endpoints = calloc(endpoint_seen, sizeof(*tables->endpoints));
+    if (pool_seen > 0)
+        tables->node_pools = calloc(pool_seen, sizeof(*tables->node_pools));
     if (function_seen > 0)
         tables->functions = calloc(function_seen, sizeof(*tables->functions));
     if ((function_seen > 0 && tables->functions == NULL) ||
         (node_seen > 0 && tables->nodes == NULL) ||
         (service_seen > 0 && tables->services == NULL) ||
         (pod_seen > 0 && tables->pods == NULL) ||
-        (endpoint_seen > 0 && tables->endpoints == NULL)) {
+        (endpoint_seen > 0 && tables->endpoints == NULL) ||
+        (pool_seen > 0 && tables->node_pools == NULL)) {
         result = DMESH_TOPOLOGY_UNREADABLE;
         goto fail;
     }
@@ -461,9 +469,28 @@ dmesh_topology_parse(const char *document, size_t length,
                                 sizeof(node->dpu_static_public_key)))
                 goto malformed;
             tables->node_count++;
+        } else if (memcmp(line, "node_pool=", 10) == 0) {
+            /* request-source,request-destination,workers,pool-revision[,bidirectional] */
+            struct dmesh_gen_node_pool *pool = &tables->node_pools[tables->node_pool_count];
+            uint64_t workers;
+            size_t fields = split_fields(body, body_len, f, fl, 8);
+            if ((fields != 4 && (fields != 5 || fl[4] != sizeof("bidirectional") - 1 ||
+                memcmp(f[4], "bidirectional", fl[4]))) ||
+                !span_dns_subdomain(f[0], fl[0], 253) ||
+                !span_dns_subdomain(f[1], fl[1], 253) ||
+                !span_copy(pool->source, sizeof(pool->source), f[0], fl[0]) ||
+                !span_copy(pool->destination, sizeof(pool->destination), f[1], fl[1]) ||
+                !strcmp(pool->source, pool->destination) ||
+                !span_u64(f[2], fl[2], &workers) || !workers || workers > 16 ||
+                !span_u64(f[3], fl[3], &pool->revision) || !pool->revision)
+                goto malformed;
+            pool->workers = (uint16_t)workers;
+            pool->bidirectional = fields == 5;
+            tables->node_pool_count++;
         } else if (memcmp(line, "pod=", 4) == 0) {
-            /* pod-uid,node-name,namespace,service-account,pod-ipv4 */
-            if (split_fields(body, body_len, f, fl, 8) != 5)
+            /* Legacy five fields, optionally followed by signed Pod name. */
+            size_t fields = split_fields(body, body_len, f, fl, 8);
+            if (fields != 5 && fields != 6)
                 goto malformed;
             struct dmesh_gen_pod *pod = &tables->pods[tables->pod_count];
             if (!span_pod_uid(f[0], fl[0]) ||
@@ -476,12 +503,15 @@ dmesh_topology_parse(const char *document, size_t length,
                 !span_dns_subdomain(f[3], fl[3], 253) ||
                 !span_copy(pod->service_account, sizeof(pod->service_account),
                            f[3], fl[3]) ||
-                !span_ipv4(f[4], fl[4], &pod->ip_be))
+                !span_ipv4(f[4], fl[4], &pod->ip_be) ||
+                (fields == 6 && (!span_dns_subdomain(f[5], fl[5], 253) ||
+                    !span_copy(pod->name, sizeof(pod->name), f[5], fl[5]))))
                 goto malformed;
             tables->pod_count++;
         } else if (memcmp(line, "service=", 8) == 0) {
-            /* namespace/name,cluster-ipv4:port */
-            if (split_fields(body, body_len, f, fl, 8) != 2)
+            /* Legacy two fields, optionally followed by Service UID. */
+            size_t fields = split_fields(body, body_len, f, fl, 8);
+            if (fields != 2 && fields != 3)
                 goto malformed;
             struct dmesh_gen_service *service =
                 &tables->services[tables->service_count];
@@ -492,7 +522,9 @@ dmesh_topology_parse(const char *document, size_t length,
                 !span_ipv4(f[1], (size_t)(colon - f[1]),
                            &service->cluster_ip_be) ||
                 !span_port(colon + 1, fl[1] - (size_t)(colon - f[1]) - 1,
-                           &service->port))
+                           &service->port) ||
+                (fields == 3 && (!span_pod_uid(f[2], fl[2]) ||
+                    !span_copy(service->uid, sizeof(service->uid), f[2], fl[2]))))
                 goto malformed;
             service->interned = -1;
             tables->service_count++;
@@ -525,6 +557,22 @@ dmesh_topology_parse(const char *document, size_t length,
             protected_lines[protected_count] = body;
             protected_lens[protected_count] = body_len;
             protected_count++;
+        }
+    }
+
+    for (size_t p = 0; p < tables->node_pool_count; p++) {
+        const struct dmesh_gen_node_pool *pool = &tables->node_pools[p];
+        int source = 0, destination = 0;
+        for (size_t n = 0; n < tables->node_count; n++) {
+            source |= !strcmp(pool->source, tables->nodes[n].name);
+            destination |= !strcmp(pool->destination, tables->nodes[n].name);
+        }
+        if (!source || !destination) goto malformed;
+        for (size_t q = 0; q < p; q++) {
+            const struct dmesh_gen_node_pool *other = &tables->node_pools[q];
+            if ((!strcmp(pool->source, other->source) && !strcmp(pool->destination, other->destination)) ||
+                (!strcmp(pool->source, other->destination) && !strcmp(pool->destination, other->source)))
+                goto malformed;
         }
     }
 

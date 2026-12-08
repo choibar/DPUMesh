@@ -23,6 +23,7 @@
 struct peer_tls_ctx {
     SSL_CTX *ssl_ctx;
     uint8_t public_key[32];
+    int node_h2;
 };
 
 struct peer_tls_conn {
@@ -34,7 +35,28 @@ struct peer_tls_conn {
     uint8_t established;
     uint8_t faulted;
     uint8_t pinned;
+    int node_h2;
 };
+
+static const unsigned char node_alpn[] = "\017dmesh-node-h2/3";
+static int select_node_alpn(SSL *ssl, const unsigned char **out, unsigned char *len,
+                          const unsigned char *in, unsigned int in_len, void *arg)
+{
+    (void)ssl; (void)arg;
+    unsigned char *selected;
+    if (SSL_select_next_proto(&selected, len, node_alpn, sizeof(node_alpn)-1,
+                              in, in_len) != OPENSSL_NPN_NEGOTIATED)
+        return SSL_TLSEXT_ERR_ALERT_FATAL;
+    *out = selected;
+    return SSL_TLSEXT_ERR_OK;
+}
+int peer_tls_ctx_node_h2(struct peer_tls_ctx *ctx)
+{
+    if (!ctx) return -1;
+    ctx->node_h2 = 1;
+    SSL_CTX_set_alpn_select_cb(ctx->ssl_ctx, select_node_alpn, NULL);
+    return 0;
+}
 
 #define PEER_TLS_ERROR(...)                                                                        \
     do {                                                                                           \
@@ -205,6 +227,7 @@ int peer_tls_conn_new(struct peer_tls_ctx *ctx, int initiator, struct peer_tls_c
         return -1;
 
     memcpy(conn->local_key, ctx->public_key, sizeof(conn->local_key));
+    conn->node_h2 = ctx->node_h2;
     conn->ssl = SSL_new(ctx->ssl_ctx);
     conn->rbio = BIO_new(BIO_s_mem());
     conn->wbio = BIO_new(BIO_s_mem());
@@ -224,6 +247,11 @@ int peer_tls_conn_new(struct peer_tls_ctx *ctx, int initiator, struct peer_tls_c
      * arrival a pause rather than a fault. */
     BIO_set_mem_eof_return(conn->rbio, -1);
     SSL_set_bio(conn->ssl, conn->rbio, conn->wbio); /* ssl owns them now */
+    if (initiator && ctx->node_h2 &&
+        SSL_set_alpn_protos(conn->ssl, node_alpn, sizeof(node_alpn)-1)) {
+        peer_tls_conn_free(conn);
+        return -1;
+    }
 
     if (initiator)
         SSL_set_connect_state(conn->ssl);
@@ -276,6 +304,15 @@ int peer_tls_handshake(struct peer_tls_conn *conn)
 
     int rc = SSL_do_handshake(conn->ssl);
     if (rc == 1) {
+        if (conn->node_h2) {
+            const unsigned char *selected;
+            unsigned int length;
+            SSL_get0_alpn_selected(conn->ssl, &selected, &length);
+            if (length != sizeof(node_alpn)-2 || memcmp(selected, node_alpn+1, length)) {
+                conn->faulted = 1;
+                return -1;
+            }
+        }
         if (peer_tls_capture_key(conn) != 0) {
             conn->faulted = 1;
             return -1;

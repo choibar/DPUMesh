@@ -39,10 +39,34 @@ static uint64_t now_ns(void *ctx) { (void)ctx; return 123; }
 
 static void layout(void)
 {
-    assert(WIM_LANES == PEER_RDMA_CLUSTER_NODES - 1);
+    assert(WIM_LANES == (PEER_RDMA_CLUSTER_NODES - 1) * PEER_NODE_QPS_PER_PEER);
     assert(PEER_DPA_WORK_LANES == WIM_LANES);
     assert(sizeof(((struct wim_device *)0)->lane) == WIM_LANES * sizeof(struct wim_lane));
     assert(sizeof(((struct wim_shared *)0)->status) == WIM_LANES * sizeof(struct wim_status));
+    assert(sizeof(struct wim_request) == 64 && _Alignof(struct wim_request) == 64);
+    assert(sizeof(((struct wim_shared *)0)->data) == 64u * WIM_RING);
+    assert(sizeof(((struct wim_shared *)0)->control) == 64u * WIM_RING);
+    assert(sizeof(((struct wim_device *)0)->pending_request) == 64u * PEER_DPA_WORK_CAP);
+    assert(offsetof(struct wim_request, producer_tail) == 0);
+    assert(offsetof(struct wim_request, type) == 24);
+    assert(offsetof(struct wim_request, data.src) == 32);
+    assert(offsetof(struct wim_request, data.id) == 44);
+    assert(offsetof(struct wim_request, data.bytes) == 48);
+    assert(offsetof(struct wim_request, control.data_fence) == 32);
+    assert(offsetof(struct wim_request, config.capacity) == 44);
+    assert(offsetof(struct wim_request, buffer.bytes) == 44);
+    assert(offsetof(struct wim_request, credit.bytes) == 32);
+    struct wim_shared *shared = aligned_alloc(64, sizeof(*shared));
+    struct wim_device *device = aligned_alloc(64, sizeof(*device));
+    assert(shared && device);
+    for (unsigned i = 0; i < WIM_RING; i++) {
+        assert((uintptr_t)&shared->data.entry[i] % 64 == 0);
+        assert((uintptr_t)&shared->control[i] % 64 == 0);
+    }
+    for (unsigned i = 0; i < PEER_DPA_WORK_CAP; i++)
+        assert((uintptr_t)&device->pending_request[i] % 64 == 0);
+    free(device);
+    free(shared);
     assert(sizeof(((struct peer_dpa_work *)0)->head) == WIM_LANES * sizeof(uint16_t));
     assert(WIM_IMM_CQ >= WIM_LANES * (WIM_FENCES + WIM_CONTROLS + WIM_IMM_RQ));
     assert(!(WIM_QPN_BUCKETS & (WIM_QPN_BUCKETS - 1)));

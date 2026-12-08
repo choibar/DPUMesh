@@ -50,7 +50,7 @@ _Static_assert(CHANNEL_MODE_CLIENT == DMESH_FLOW_MODE_CLIENT, "client mode");
 _Static_assert(CHANNEL_MODE_BACKEND == DMESH_FLOW_MODE_BACKEND, "backend mode");
 
 #ifndef CHANNEL_REPLY_MS
-#define CHANNEL_REPLY_MS 5000              /* Wait for the DPU's READY or CLOSED */
+#define CHANNEL_REPLY_MS 15000             /* Wait for the DPU's READY or CLOSED */
 #endif
 #define CHANNEL_CTX_STOP_SPINS 100000      /* Bound on progressing a stopping ctx to IDLE */
 #define CHANNEL_KEEPALIVE_MS 1000          /* PING a session that sent nothing for this long */
@@ -362,7 +362,7 @@ static int session_send_locked(struct channel_dev *dev, uint16_t type,
 static int session_wait_locked(struct channel_dev *dev, struct channel_conn *conn, int closing)
 {
 	/* Registration may wait for a signed topology update within HELLO's
-	 * 15-second bound; READY/CLOSED retain the upstream reply timeout. */
+	 * 15-second bound; flow replies use the configured channel timeout. */
 	uint64_t deadline = channel_now_ms() + (conn ? CHANNEL_REPLY_MS : 15000);
 	const struct timespec pause = { .tv_nsec = 10000 };
 	for (;;) {

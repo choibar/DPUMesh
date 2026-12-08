@@ -1,0 +1,5 @@
+key,value
+app_name,Online Boutique
+load_curve_p99_end_ms,1000
+load_curve_p50_end_ms,500
+fig_alternatives_xmax,5.0

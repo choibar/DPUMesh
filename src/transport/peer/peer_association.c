@@ -1,4 +1,5 @@
 #include "peer_association.h"
+#include "peer_p2c.h"
 #include "peer_tls.h"
 #include <stdlib.h>
 #include <string.h>
@@ -167,6 +168,10 @@ static int spi_busy(struct peer_associations *m, unsigned local, uint32_t spi)
 
 static int endpoints_same(const struct peer_sec_binding *a, const struct peer_sec_binding *b)
 {
+    if (a->node_h2_version || b->node_h2_version)
+        return a->node_h2_version == b->node_h2_version && !strcmp(a->cluster, b->cluster) &&
+            !strcmp(a->endpoint[0].node, b->endpoint[0].node) &&
+            !strcmp(a->endpoint[1].node, b->endpoint[1].node);
     /* Only one association for an ordered Pod UID pair per node manager. A
      * re-registration waits for old QP/DMA teardown rather than overlapping. */
     return !strcmp(a->cluster, b->cluster) && !strcmp(a->endpoint[0].pod, b->endpoint[0].pod) &&
@@ -193,6 +198,13 @@ int peer_association_open(struct peer_associations *m,
         return -1;
 
     uint8_t material[20], lane_bytes[PEER_SEC_LANE_LEN];
+    bool bidirectional = b->request_source & PEER_NODE_BIDIRECTIONAL;
+    if (b->node_h2_version) {
+        if (bidirectional && count != 2u * b->workers)
+            return -1;
+        if (!bidirectional && count != b->workers && (b->workers < 2 || count != 2u * b->workers))
+            return -1;
+    }
     if (association_derive(tls, b, local, local, material))
         return -1;
 
@@ -202,11 +214,20 @@ int peer_association_open(struct peer_associations *m,
     for (unsigned i = 0; i < count; i++) {
         if (peer_sec_lane_encode(&lanes[i], lane_bytes))
             return -1;
+        if (b->node_h2_version) {
+            for (unsigned end = 0; end < 2; end++) {
+                unsigned owner = bidirectional ? i % b->workers :
+                    peer_lane_owner(i, b->workers, b->request_source == end);
+                if (lanes[i].worker[end] != owner)
+                    return -1;
+            }
+        }
         if (i && lanes[i - 1].id >= lanes[i].id)
             return -1;
 
         for (unsigned j = 0; j < i; j++)
-            if (lanes[i].worker[local] == lanes[j].worker[local] ||
+            if ((!b->node_h2_version && lanes[i].worker[local] == lanes[j].worker[local]) ||
+                (b->node_h2_version && lanes[i].qpn[1-local] == lanes[j].qpn[1-local]) ||
                 lanes[i].qpn[local] == lanes[j].qpn[local])
                 return -1;
     }

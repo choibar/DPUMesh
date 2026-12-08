@@ -243,6 +243,11 @@ static int registration_authorized(const struct peer_authority *a,
 
     /* Readiness removes a Service endpoint; it does not invalidate the Pod's
      * identity. Service membership is checked separately when opening a pair. */
+    if(pod->name[0]) {
+        char workload[DMESH_WORKLOAD_MAX];
+        int n=snprintf(workload,sizeof(workload),"{\"ns\":\"%s\",\"pod\":\"%s\"}",pod->namespace_name,pod->name);
+        if(n<0 || n>=(int)sizeof(workload) || strcmp(workload,r->identity.workload)) return 0;
+    }
     return 1;
 }
 
@@ -283,6 +288,23 @@ enum dmesh_topology_result peer_authority_adopt(struct peer_authority *a,
         return result;
     }
 
+    /* A signed unrelated topology update may keep a pool revision. Changing
+     * request roles or worker placement requires a strictly newer revision. */
+    for (size_t i=0;old && i<old->tables->node_pool_count;i++) {
+        const struct dmesh_gen_node_pool *before=&old->tables->node_pools[i];
+        for (size_t j=0;j<next->tables->node_pool_count;j++) {
+            const struct dmesh_gen_node_pool *after=&next->tables->node_pools[j];
+            int same=!strcmp(before->source,after->source) && !strcmp(before->destination,after->destination);
+            int reverse=!strcmp(before->source,after->destination) && !strcmp(before->destination,after->source);
+            if ((same || reverse) && (after->revision<before->revision ||
+                ((reverse || after->workers!=before->workers ||
+                  after->bidirectional!=before->bidirectional) && after->revision==before->revision))) {
+                pthread_mutex_unlock(&a->lock);
+                peer_authority_release(next);
+                return DMESH_TOPOLOGY_ROLLBACK;
+            }
+        }
+    }
     a->current = next;
     for (unsigned i = 0; i < a->capacity; ++i) {
         struct peer_local_registration *r = &a->registrations[i];

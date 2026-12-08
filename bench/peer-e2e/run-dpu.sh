@@ -9,8 +9,17 @@ export LD_LIBRARY_PATH="$root/lib:/usr/local/lib/dpumesh:${LD_LIBRARY_PATH:-}"
 : "${DPUMESH_PEER_RDMA_DEVICE:?verbs device}"
 : "${DPUMESH_PEER_GID_INDEX:?RoCE GID index}"
 export DMESH_PEER_REGISTRATION=1 DMESH_SHARDED=1
+# Serve dedicated host SFs by default. An explicit empty value keeps the
+# legacy host-agent/PF fixture available; a vhca list selects specific SFs.
+export DMESH_FUNCTIONS=${DMESH_FUNCTIONS-host-sf}
 export DMESH_NUM_WORKERS=${DMESH_NUM_WORKERS:-1}
 export DMESH_BUSY_POLL=${DMESH_BUSY_POLL:-0}
+# Instruction-rate placement needs per-flow accounting; diagnostic output is
+# independent. The OB harness also enables/restores ARM user PMU access.
+export DMESH_FLOW_PLACEMENT=${DMESH_FLOW_PLACEMENT:-least-instr}
+export DMESH_FLOW_STATS=${DMESH_FLOW_STATS:-1}
+# Flow-stat and migration timers use dispatcher defaults unless explicitly set.
+export DMESH_FLOWSTAT_LOG=${DMESH_FLOWSTAT_LOG:-0}
 export DPUMESH_CLUSTER_ID=${DPUMESH_CLUSTER_ID:-dpumesh-test}
 export DPUMESH_TOPOLOGY_FILE=${DPUMESH_TOPOLOGY_FILE:-/etc/dpumesh/feeds/topology.v1}
 export DPUMESH_CONTROLLER_KEY_DIR=${DPUMESH_CONTROLLER_KEY_DIR:-/etc/dpumesh/controller.pub.keys}
@@ -29,7 +38,11 @@ export LINKERD2_PROXY_LOG=${LINKERD2_PROXY_LOG:-warn,linkerd=info,hickory=error}
 source "$LINKERD2_PROXY_ROOT/scripts/dev-proxy-env.sh" >/dev/null
 export MOCK_IDENTITY_ADDR=127.0.0.1:17088 MOCK_POLICY_ADDR=127.0.0.1:17087 MOCK_DESTINATION_ADDR=127.0.0.1:17089
 export MOCK_IDENTITY_DATA_DIR="$LINKERD2_PROXY_ROOT/linkerd/app/integration/src/data"
-export MOCK_POLICY_ECHO_TARGET=1
+if [[ -n "${DMESH_ROUTES:-}" ]]; then
+    unset MOCK_POLICY_ECHO_TARGET
+else
+    export MOCK_POLICY_ECHO_TARGET=1
+fi
 unset MOCK_OUTBOUND_OPAQUE
 export LINKERD2_PROXY_IDENTITY_SVC_ADDR=$MOCK_IDENTITY_ADDR
 export LINKERD2_PROXY_POLICY_SVC_ADDR=$MOCK_POLICY_ADDR

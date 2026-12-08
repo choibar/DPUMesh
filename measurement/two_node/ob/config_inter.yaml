@@ -1,0 +1,61 @@
+# Shared configuration for run_dpumesh_sweep.py and k8sob/gen.py tcp --config.
+# All replicas of a service run on its node. Counts are concrete Pods, not Deployments.
+# Keep Redis at one replica: this fixture does not configure Redis replication.
+# DPUMesh experiment knobs are below services. Preparation without --run is offline.
+services:
+  frontend:              {replicas: 4, node: jet1}
+  checkoutservice:       {replicas: 1, node: jet1}
+  recommendationservice: {replicas: 6, node: jet1}
+  productcatalogservice: {replicas: 2, node: jet2}
+  currencyservice:       {replicas: 1, node: jet2}
+  cartservice:           {replicas: 1, node: jet2}
+  shippingservice:       {replicas: 1, node: jet2}
+  adservice:             {replicas: 1, node: jet2}
+  emailservice:          {replicas: 1, node: jet2}
+  paymentservice:        {replicas: 1, node: jet2}
+  redis-cart:            {replicas: 1, node: jet2}
+
+experiment:
+  measurement:
+    rates_rps: [7000, 7250, 7500, 7750, 8000, 8250, 8500]             # Each rate is measured once, in increasing order.
+    # rates_rps: [4000, 5000, 6000, 7000]
+    warmup_s: 15
+    duration_s: 30                # Measurement window after warm-up in the continuous k6 run.
+    between_points_s: 2          # Delay after a point before the next RPS point.
+    stats_interval_ms: 100       # k6 completion-time statistics. 0 disables the CSV.
+    cpu_sample_interval_s: 1     # /proc per-core/thread time series; 0 disables samples.
+
+  statistics:
+    interval_ms: 1000            # LB/migration load sampling (DMESH_FLOWSTAT_MS).
+    log: true                   # flowstat/workerstat and migration-target diagnostics.
+    qdelay: true                # Per-flow DPU RX/TX queue delay (DMESH_QDELAY).
+    recommendation_timing: true # Sample recommendation transport, executor queue and handler delays.
+
+  lb:
+    enabled: true                # Adaptive flow-to-worker LB; false uses round-robin.
+    policy: least-instr          # least-instr or least-flows when enabled.
+    worker_instructions: true    # PMU counters needed by remote least-instr LB.
+    peer_mapping: fixed          # fixed: 1:1; p2c: 1:2 with per-RPC lane selection.
+    p2c_alpha: 0.35              # 0..1; 0 gives 50:50 with comparable samples.
+
+  autoscale:
+    enabled: true               # Enable load-triggered migration, then scale-out.
+    saturation_instr_ps: 800000000
+    overload_pct: 80
+    overload_periods: 2
+    load_ms: 1000                # Worker load report period, independent of peer stats.
+    cooldown_ms: 3000
+    flow_cooldown_ms: 30000
+    steer_ms: 5000
+
+  quiet:
+    interval_s: 2
+    windows: 1
+    timeout_s: 10
+    preflight_max_cores: 0.25    # Mean user.slice cores per Host over the windows above.
+    main_max_cores: 0.3          # user.slice + other Pods per Host during main.
+
+  runtime:
+    host_build: /opt/dpumesh-sf   # Existing matching Host native/C++ library tree.
+    dpu_runtime: /opt/dpumesh-sf-runtime # Existing matching DPU proxy/runtime tree.
+    dpa_mux: 64
