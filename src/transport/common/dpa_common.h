@@ -316,6 +316,27 @@ _Static_assert(sizeof(struct dmesh_mux_msg) == 16, "dmesh_mux_msg must fit a cop
  * The sync event words live in the session's tail table page, one line per
  * flow slot at DMESH_EC_SE_OFF(slot).
  */
+/*
+ * Descriptor events (measurement switch, host DPUMESH_DESC_EVENT=1). Instead
+ * of storing a batch's descriptor into the host's slot ring and a new value
+ * into the slot's sync event word, the reverse DPA thread sends the
+ * descriptor itself as a Comch message, from the session's producer on its
+ * DPA, to the host flow slot's own consumer (named by the flow's OPEN). Every
+ * descriptor is one consumer completion on the host. The thread sends a
+ * batch's event once its copy completed and the flow's earlier events were
+ * sent, and only while the consumer has a receive posted.
+ */
+struct dmesh_ev_desc {
+	uint32_t flow_id;               /* host flow slot, 1..32 */
+	uint32_t generation;            /* host flow generation */
+	uint64_t seq;
+	uint32_t pos;
+	uint32_t len;                   /* 0 = end of stream */
+};
+#define DMESH_EV_IMM_LEN 24u
+#define DMESH_EV_RECV_N  DMESH_EC_DESC_N              /* host receives per flow slot: every descriptor in flight */
+#define DMESH_EV_SENDS   4096u                        /* a session producer's sends in flight: 32 flows x 128 */
+
 #define DMESH_TAILS_ALLOC    4096u                     /* the tail table page the host exports */
 #define DMESH_EC_SE_OFF(slot) (1024u + (uint32_t)(slot) * 64u)
 #define DMESH_EC_RING        1024u                     /* entries per worker thread */
@@ -341,7 +362,7 @@ struct dmesh_ec_ent {               /* ARM -> DPA, one line per batch */
 	uint64_t l[3];
 };
 
-struct dmesh_ec_flow {              /* ARM -> DPA, one line per connection slot */
+struct dmesh_ec_flow {              /* ARM -> DPA, two lines per connection slot */
 	uint64_t ops;                   /* the flow's queue, DPA handle */
 	uint32_t gen;                   /* the flow, as its entries name it (masked by DMESH_EC_GEN_MASK) */
 	uint32_t id;                    /* the queue's user data, which its completions carry */
@@ -349,7 +370,14 @@ struct dmesh_ec_flow {              /* ARM -> DPA, one line per connection slot 
 	uint32_t ring;                  /* data ring bytes the worker places batches in (wrapping before the end) */
 	uint64_t win_addr;              /* host address of the rcvbuf window */
 	uint64_t se_addr;               /* host address of the flow slot's sync event word */
-	uint64_t l[2];
+	/* Descriptor events (host DPUMESH_DESC_EVENT=1): the session's Comch
+	 * producer on the thread's DPA, 0 = descriptor in the slot ring and a
+	 * sync event store. */
+	uint64_t ev_prod;
+	uint32_t ev_cons;               /* the host flow slot's consumer */
+	uint32_t ev_flow, ev_hgen;      /* host flow id and generation, which every event carries */
+	uint32_t ev_pad;
+	uint64_t l[7];
 };
 
 struct dmesh_ec_done {              /* DPA -> ARM, one line per connection slot */
@@ -362,6 +390,7 @@ struct dmesh_ec_done {              /* DPA -> ARM, one line per connection slot 
 struct dmesh_ec_ctl {               /* ARM memory, one per worker */
 	volatile uint64_t tail, l0[7];                  /* ARM -> DPA */
 	volatile uint64_t head, copies, publishes, passes, activations, stale_cqes, err_cqes, cursor_reads; /* DPA -> ARM */
+	volatile uint64_t ev_sends, ev_errs, ev_waits, l1[5];             /* DPA -> ARM: descriptor events */
 	struct dmesh_ec_done done[DMESH_EC_CONNS];
 	struct dmesh_ec_flow flow[DMESH_EC_CONNS];
 	struct dmesh_ec_ent ring[DMESH_EC_RING];
@@ -381,6 +410,8 @@ struct dmesh_ec_fq {                /* the thread's state of a slot's flow */
 	uint64_t pub_bytes;             /* the flow's bytes up to the last batch published */
 	uint64_t cseq, cbytes;          /* the host's cursor as last read, at most what was published */
 	uint64_t cur_us, cur_gap;       /* when it was last read; how long a waiting flow waits to read it again */
+	uint64_t ev_prod;               /* descriptor events: the flow line's, 0 = slot ring + sync event */
+	uint32_t ev_cons, ev_flow, ev_hgen, ev_pad;
 	struct dmesh_ec_batch b[DMESH_EC_FLOW_Q] __attribute__((aligned(64)));
 	uint64_t src[DMESH_EC_FLOW_Q];  /* tx_staging address of a batch that waits for the host's room */
 } __attribute__((aligned(64)));
@@ -390,13 +421,17 @@ struct dmesh_ec_tls {               /* the thread's local storage */
 	uint64_t head, copies, publishes, passes, activations, stale_cqes, err_cqes, cursor_reads;
 	uint64_t wid;                                   /* worker index + 1: the high bits of every wake value */
 	uint64_t waiting;                               /* slots with batches taken but not started */
+	uint64_t pcomp;                                 /* set by the ARM: the event producers' completions */
+	uint64_t evwait;                                /* slots whose next event waits for a host receive */
+	uint64_t ev_sends, ev_errs, ev_waits;
 	struct dmesh_ec_fq f[DMESH_EC_CONNS] __attribute__((aligned(64)));
 };
 
 _Static_assert(sizeof(struct dmesh_ec_ent) == 64, "dmesh_ec_ent: one line");
-_Static_assert(sizeof(struct dmesh_ec_flow) == 64, "dmesh_ec_flow: one line");
+_Static_assert(sizeof(struct dmesh_ev_desc) == DMESH_EV_IMM_LEN, "event descriptor");
+_Static_assert(sizeof(struct dmesh_ec_flow) == 128, "dmesh_ec_flow: two lines");
 _Static_assert(sizeof(struct dmesh_ec_done) == 64, "dmesh_ec_done: one line");
-_Static_assert(offsetof(struct dmesh_ec_ctl, done) == 128 && offsetof(struct dmesh_ec_ctl, ring) % 64 == 0,
+_Static_assert(offsetof(struct dmesh_ec_ctl, done) == 192 && offsetof(struct dmesh_ec_ctl, ring) % 64 == 0,
 	       "dmesh_ec_ctl: one writer per line");
 _Static_assert(DMESH_EC_SE_OFF(33) + 64 <= DMESH_TAILS_ALLOC && DMESH_EC_SE_OFF(0) >= DMESH_TAILS_BYTES,
 	       "sync event words fit the tail table page");

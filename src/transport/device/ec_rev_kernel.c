@@ -1,6 +1,7 @@
 /* DPU -> host through the worker's reverse DPA thread: DPU-side device code. */
 #include "doca_dpa_dev.h"
 #include "doca_dpa_dev_buf.h"
+#include "doca_dpa_dev_comch_msgq.h"
 #include "dpaintrin.h"
 #include "dpa_common.h"
 
@@ -22,29 +23,40 @@ static inline volatile struct dmesh_ec_ctl *ec_ctl(struct dmesh_ec_tls *t)
                                                                              t->ctl_addr);
 }
 
-/* The batch's copy completed (or it has none): descriptor, wake, completion. */
+/* The batch's copy completed (or it has none): descriptor, wake, completion.
+ * With descriptor events the descriptor itself is the host's event. */
 static void ec_publish(struct dmesh_ec_tls *t, struct dmesh_ec_fq *q, uint32_t conn, const struct dmesh_ec_batch *b)
 {
     uint64_t seq = q->head;
     uint32_t pos = (uint32_t)(b->pos_len >> 32), len = (uint32_t)b->pos_len;
-    uint64_t slot = q->win_addr + (seq % DMESH_EC_DESC_N) * DMESH_EC_DESC_SZ;
-    volatile uint32_t *pl = (volatile uint32_t *)doca_dpa_dev_mmap_get_external_ptr(
-        (doca_dpa_dev_mmap_t)q->win_mmap, slot + 8);
-    pl[0] = pos;
-    pl[1] = len;
-    __dpa_thread_window_writeback();
-    volatile uint64_t *sq = (volatile uint64_t *)doca_dpa_dev_mmap_get_external_ptr(
-        (doca_dpa_dev_mmap_t)q->win_mmap, slot);
-    *sq = seq;
-    __dpa_thread_window_writeback();
-    t->publishes++;
-    q->pub_bytes = b->cum_bytes;
-    /* Unique per store: flows share a slot word over time, and two workers'
-     * threads may serve one slot. */
-    volatile uint64_t *se = (volatile uint64_t *)doca_dpa_dev_mmap_get_external_ptr(
-        (doca_dpa_dev_mmap_t)q->se_mmap, q->se_addr);
-    *se = t->wid << 48 | t->publishes;
-    __dpa_thread_window_writeback();
+    if (q->ev_prod != 0) {
+        struct dmesh_ev_desc ev = {.flow_id = q->ev_flow, .generation = q->ev_hgen, .seq = seq, .pos = pos, .len = len};
+        doca_dpa_dev_comch_producer_post_send_imm_only((doca_dpa_dev_comch_producer_t)q->ev_prod, q->ev_cons,
+                                                       (const uint8_t *)&ev, sizeof(ev),
+                                                       DOCA_DPA_DEV_SUBMIT_FLAG_FLUSH);
+        t->ev_sends++;
+        t->publishes++;
+        q->pub_bytes = b->cum_bytes;
+    } else {
+        uint64_t slot = q->win_addr + (seq % DMESH_EC_DESC_N) * DMESH_EC_DESC_SZ;
+        volatile uint32_t *pl = (volatile uint32_t *)doca_dpa_dev_mmap_get_external_ptr(
+            (doca_dpa_dev_mmap_t)q->win_mmap, slot + 8);
+        pl[0] = pos;
+        pl[1] = len;
+        __dpa_thread_window_writeback();
+        volatile uint64_t *sq = (volatile uint64_t *)doca_dpa_dev_mmap_get_external_ptr(
+            (doca_dpa_dev_mmap_t)q->win_mmap, slot);
+        *sq = seq;
+        __dpa_thread_window_writeback();
+        t->publishes++;
+        q->pub_bytes = b->cum_bytes;
+        /* Unique per store: flows share a slot word over time, and two workers'
+         * threads may serve one slot. */
+        volatile uint64_t *se = (volatile uint64_t *)doca_dpa_dev_mmap_get_external_ptr(
+            (doca_dpa_dev_mmap_t)q->se_mmap, q->se_addr);
+        *se = t->wid << 48 | t->publishes;
+        __dpa_thread_window_writeback();
+    }
     volatile struct dmesh_ec_done *d = &ec_ctl(t)->done[conn];
     d->bytes = b->cum_bytes;
     __dpa_thread_window_writeback();
@@ -59,14 +71,22 @@ static void ec_flush(struct dmesh_ec_tls *t, struct dmesh_ec_fq *q, uint32_t con
 {
     while (q->head != q->issued) {
         const struct dmesh_ec_batch *b = &q->b[q->head % DMESH_EC_FLOW_Q];
-        if ((uint32_t)b->pos_len != 0) {
-            if (q->done == 0)
-                return;
-            q->done--;
+        if ((uint32_t)b->pos_len != 0 && q->done == 0)
+            break;
+        /* An event needs a receive the host posted; the flow waits for one. */
+        if (q->ev_prod != 0 &&
+            doca_dpa_dev_comch_producer_is_consumer_empty((doca_dpa_dev_comch_producer_t)q->ev_prod, q->ev_cons)) {
+            if (!(t->evwait & 1ull << conn))
+                t->ev_waits++;
+            t->evwait |= 1ull << conn;
+            return;
         }
+        if ((uint32_t)b->pos_len != 0)
+            q->done--;
         q->head++;
         ec_publish(t, q, conn, b);
     }
+    t->evwait &= ~(1ull << conn);
 }
 
 /* The flow stops here: the worker reads `failed` and closes it. */
@@ -74,6 +94,7 @@ static void ec_fail(struct dmesh_ec_tls *t, struct dmesh_ec_fq *q, uint32_t conn
 {
     q->failed = 1;
     t->waiting &= ~(1ull << conn);
+    t->evwait &= ~(1ull << conn);
     ec_ctl(t)->done[conn].failed = q->gen;
     __dpa_thread_window_writeback();
 }
@@ -92,6 +113,10 @@ static void ec_load(struct dmesh_ec_tls *t, struct dmesh_ec_fq *q, uint32_t conn
     q->win_addr = l->win_addr;
     q->se_addr = l->se_addr;
     q->ring = l->ring;
+    q->ev_prod = l->ev_prod;
+    q->ev_cons = l->ev_cons;
+    q->ev_flow = l->ev_flow;
+    q->ev_hgen = l->ev_hgen;
     q->end = q->gap = 0;
     q->gap_seq = 0;
     q->head = q->issued = q->tail = q->done = 0;
@@ -100,6 +125,7 @@ static void ec_load(struct dmesh_ec_tls *t, struct dmesh_ec_fq *q, uint32_t conn
     q->cur_gap = EC_CURSOR_MIN_US;
     q->failed = 0;
     t->waiting &= ~(1ull << conn);
+    t->evwait &= ~(1ull << conn);
     if (q->gen != gen || q->ring == 0) {
         q->gen = gen;
         ec_fail(t, q, conn);
@@ -205,7 +231,9 @@ static void ec_take(struct dmesh_ec_tls *t, uint64_t tail, uint64_t now)
             q->gen = q->id = 0;
             q->head = q->issued = q->tail = q->done = 0;
             q->failed = 0;
+            q->ev_prod = 0;
             t->waiting &= ~(1ull << conn);
+            t->evwait &= ~(1ull << conn);
             continue;
         }
         if (gen != q->gen)
@@ -259,6 +287,19 @@ static void ec_complete(struct dmesh_ec_tls *t)
     }
 }
 
+/* The event producers' send completions: nothing waits for them, a failed
+ * one is counted. */
+static void ec_ev_complete(struct dmesh_ec_tls *t)
+{
+    doca_dpa_dev_completion_element_t ce;
+
+    while (doca_dpa_dev_get_completion((doca_dpa_dev_completion_t)t->pcomp, &ce)) {
+        if (doca_dpa_dev_get_completion_type(ce) != DOCA_DPA_DEV_COMP_SEND)
+            t->ev_errs++;
+        doca_dpa_dev_completion_ack((doca_dpa_dev_completion_t)t->pcomp, 1);
+    }
+}
+
 __dpa_global__ void run_ec_rev(void)
 {
     struct dmesh_ec_tls *t = (void *)doca_dpa_dev_thread_get_local_storage();
@@ -276,6 +317,13 @@ __dpa_global__ void run_ec_rev(void)
             __dpa_thread_window_writeback();
         }
         ec_complete(t);
+        if (t->pcomp != 0)
+            ec_ev_complete(t);
+        /* Flows whose next event waits for a host receive. */
+        for (uint64_t w = t->evwait; w != 0; w &= w - 1) {
+            uint32_t conn = (uint32_t)__builtin_ctzll(w);
+            ec_flush(t, &t->f[conn], conn);
+        }
         /* Flows waiting for the host's room. */
         for (uint64_t w = t->waiting; w != 0; w &= w - 1) {
             uint32_t conn = (uint32_t)__builtin_ctzll(w);
@@ -295,6 +343,9 @@ __dpa_global__ void run_ec_rev(void)
         s->stale_cqes = t->stale_cqes;
         s->err_cqes = t->err_cqes;
         s->cursor_reads = t->cursor_reads;
+        s->ev_sends = t->ev_sends;
+        s->ev_errs = t->ev_errs;
+        s->ev_waits = t->ev_waits;
         __dpa_thread_window_writeback();
     }
     /* No completion wakes this thread: poll again at once. */

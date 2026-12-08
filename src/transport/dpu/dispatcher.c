@@ -33,6 +33,11 @@ struct message {
     size_t length;
     /* OPEN: the session's tail table, for the worker's pod mux thread. */
     struct dmesh_tails_export tails;
+    /* OPEN of a host that takes descriptor events: the flow slot's consumer
+     * and the session's connection, which the worker's reverse thread's
+     * producer is created on (under sdk_lock). */
+    uint32_t ev_consumer;
+    struct doca_comch_connection *ev_connection;
     unsigned char payload[DMESH_SESSION_MAX_PAYLOAD];
 };
 struct queue {
@@ -1152,9 +1157,12 @@ void dmesh_dispatcher_request(struct objects *o, struct dmesh_session *s,
     bool backend = h->type == DMESH_SESSION_BACKEND_OPEN;
     uint32_t requested_worker = 0, request_token = 0;
     size_t base = sizeof(struct dmesh_export_metadata_msg) + (backend ? 8 : 0);
-    if ((h->type != DMESH_SESSION_OPEN && !backend) || h->payload_len != base) {
+    /* A host that takes descriptor events appends its flow slot's consumer. */
+    if ((h->type != DMESH_SESSION_OPEN && !backend) || (h->payload_len != base && h->payload_len != base + 4)) {
         reply_error(o, s, h, EINVAL); return;
     }
+    uint32_t ev_consumer = h->payload_len == base + 4 ?
+        dmesh_session_get_u32((const uint8_t *)payload + base) : 0;
     if (h->generation < s->generation[idx] ||
         (h->generation == s->generation[idx] && s->closed[idx])) {
         reply_error(o, s, h, ESTALE); return;
@@ -1272,7 +1280,8 @@ void dmesh_dispatcher_request(struct objects *o, struct dmesh_session *s,
         .replaces = steered >= 0 && steer.replaces, .replaced = steer.replaced,
         .replaced_key = steer.replaced_key};
     struct message m = {.key = a->key, .location = a->location, .type = OPEN, .length = sizeof(metadata),
-                        .tails = s->tails};
+                        .tails = s->tails, .ev_consumer = ev_consumer,
+                        .ev_connection = ev_consumer ? s->connection : NULL};
     memcpy(m.payload, &metadata, sizeof(metadata));
     if (!admit(&d->workers[owner], &m)) {
         memset(a, 0, sizeof(*a)); reply_error(o, s, h, EAGAIN); return;
@@ -1523,6 +1532,8 @@ void dmesh_dispatch_worker_drain(struct objects *o)
             c->objs = o; c->key = m.key; c->location = m.location;
             c->flow_id = m.key.flow_id; c->generation = m.key.generation;
             c->multiplexed = true;
+            c->ev_consumer = m.ev_consumer;
+            c->ev_connection = m.ev_connection;
             /* Worker-local lifecycle state, never the dispatcher's session.
              * Native multiplexed flows use MsgQ, not a peer Comch consumer;
              * no SDK connection pointer crosses the thread boundary. */

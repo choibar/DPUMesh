@@ -227,6 +227,13 @@ struct dmesh_conn {
     struct doca_mmap *ec_se_mmap;             /* the session's tail table page, imported */
     uint64_t ec_issued_seq, ec_issued_bytes;  /* batches handed to the thread */
     uint64_t ec_quiesce_ns;                   /* teardown has waited for the thread since */
+    /* Descriptor events (dpa_common.h, struct dmesh_ev_desc): the host flow
+     * slot's consumer its OPEN named (0 = none), the session's connection the
+     * dispatcher handed over with it, and the flow's hold on the session's
+     * producer on the reverse thread's DPA (dpu/ec_rev.c). */
+    uint32_t ev_consumer;
+    struct doca_comch_connection *ev_connection;
+    void *ev_prod;
 };
 
 /* DOCA objects for DPUMesh thread */
