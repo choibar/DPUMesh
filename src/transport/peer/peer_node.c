@@ -365,9 +365,6 @@ void peer_node_load_publish(struct peer_node *n,const struct dmesh_worker_load *
         n->next_control=0;
     }
 }
-int peer_node_load_select(struct peer_node *n,const struct dmesh_flow_spec *f,
-                          const struct dmesh_worker_load *w,size_t count,size_t cursor)
-{ return n && n->pool ? peer_node_pool_load_select(n->pool,f,w,count,cursor) : -2; }
 bool peer_node_filter_workers(struct peer_node *n,const struct dmesh_flow_spec *f,
                               struct dmesh_worker_load *w,size_t count)
 { return n && n->pool && peer_node_pool_filter_workers(n->pool,f,w,count); }

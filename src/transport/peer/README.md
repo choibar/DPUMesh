@@ -32,15 +32,13 @@ ARM runtime, peer DPA 코드, crypto owner, Linkerd를 함께 빌드한다.
   P2C에서 `DMESH_WORKER_INSTR`의 기본값은 1이다. 표본 집계에는 기존 `DMESH_FLOWSTAT_MS`를 쓴다.
   유효한 부하가 같으면 둘 다 0인 경우를 포함해 50:50으로 나눈다. 비교 가능한 최신 표본이
   없으면 primary를 우선한다. 한 lane만 사용 가능하면 해당 lane을 사용한다.
-- 원격 endpoint 후보가 있는 새 client flow는 기존 capacity와 pair eligibility를 만족하는 worker를 stride 2로 찾는다.
-  15 worker를 1부터 표기하면 1, 3, …, 15, 2, 4, …, 14 순으로 반복한다.
-  짝수 개일 때도 양쪽 순서를 모두 방문한다. Backend OPEN은 요청된 worker에 배정한다.
+- 새 client flow는 `main`의 로컬 placement 정책으로 배정한다. Peer lane 상태는
+  후보의 eligibility에만 반영한다. Backend OPEN은 요청된 worker에 배정한다.
 
-## 고정 매핑의 Inter-node worker load balancing
+## Peer worker load 통계
 
-[peer_load_balance.c](peer_load_balance.c)는 worker load의 wire codec, freshness,
-양쪽 worker 부하 비교를 담당한다. Dispatcher의 기존 `least-instr` OPEN 선택에 `peer_node` → `peer_node_pool` callback으로 연결한다.
-기존 pair별 eligible 제한과 worker capacity, backend의 고정 worker 배정은 유지한다.
+[peer_load_balance.c](peer_load_balance.c)는 worker load의 wire codec과 freshness를 담당한다.
+P2C는 수신한 통계를 RPC별 lane 선택에 사용한다.
 
 - `DMESH_FLOWSTAT_MS` 집계가 끝날 때 동일 snapshot을 게시한다. 기본 1000ms,
   0이면 게시 및 remote LB가 꺼진다. 별도 remote timer나 100ms 통계 복사 변경은 없다.
@@ -58,22 +56,9 @@ ARM runtime, peer DPA 코드, crypto owner, Linkerd를 함께 빌드한다.
   `remote_worker_instr_ps`, `remote_busy_permille`에만 저장하며 local 통계에 합치지 않는다.
   `remote_flow_instr_ps`는 상대 worker의 **client flow 합계**이므로 이 flow의 server 비용이
   아니다. Server-side 및 driver 작업까지 보는 remote 점수에는 `remote_worker_instr_ps`를 쓴다.
-- Inter-node 선택의 점수는
-  `max(flow_instr_ps + pending_instr_ps, remote_worker_instr_ps + remote_pending_instr_ps)`다.
-  낮을수록 우선하며, 동점이면 양쪽 합계, local flow+pending, assigned 수, 기존 cursor 순이다.
-  Pending은 각 node의 아직 측정하지 못한 client flow에 대한 기존 추정치다.
-  Remote flow 통계와 CPU 사용률은 교환하지만 이 점수의 대체 지표로 쓰지 않는다.
-- 모든 eligible 후보에 유효한 `remote_worker_instr_ps`가 있어야 remote 점수를 반영한다.
-  없으면 **기존 local flow 정책**으로 돌아가며 CPU 기반으로 전환하지 않는다.
-  `DMESH_WORKER_INSTR` 기본 OFF는 유지하므로, remote 점수를 반영하려면 상대 node에서
-  `DMESH_WORKER_INSTR=1` 및 정상적인 PMU 측정이 필요하다. Local의 전체-thread PMU 유효성은
-  local flow 점수를 쓰는 데 필요하지 않다.
-- Wi↔Wi lane affinity는 바꾸지 않는다. OPEN 시 endpoint가 아직 정해지지 않은 Service VIP는
-  signed topology의 모든 remote 후보 node를 보수적으로 고려한다(각 성분의 최댓값).
-  Direct Pod IP는 해당 node만 고려한다. Local-only 목적지는 기존 local 정책을 사용한다.
 - Session/association에 묶인 통계만 수신한다. Duplicate sequence는 freshness를 갱신하지
   않는다. 수신 시점부터 `3 × min(local period, remote period)` 후 만료한다.
-  필요한 peer 중 하나라도 통계/lease가 없거나 만료되면 기존 local 정책으로 돌아간다.
+  비교 가능한 최신 표본이 없으면 P2C는 primary lane을 우선한다.
   Retire 시 cache를 지우며, telemetry queue가 차면 최신 snapshot만 재시도한다.
   Lease/retirement 메시지용 queue 여유를 남겨 둔다.
 
@@ -87,7 +72,7 @@ Authenticated control protocol은 **v5**이므로
 로컬 검증은 `make test-peer-load-balance`를 사용한다. Signed topology와 mTLS는 실제
 코드를 loopback으로 실행하고 NIC/crypto/worker 부하는 mock한다. 1/4/15/16 worker,
 local/remote 통계 분리, local flow 기준 유지, remote PMU 부재 시 local fallback,
-remote server hot spot, OPEN/migration 선택, 동일 집계 주기, stale/replay/backpressure,
+remote 부하 비교, 로컬 OPEN/migration 배치, 동일 집계 주기, stale/replay/backpressure,
 association 폐기 및 control CPU pin을 검증한다. 실제 DPU/노드에는 접속하지 않는다.
 
 ## Node-H2 migration과 lane 오류 격리
@@ -96,10 +81,9 @@ association 폐기 및 control CPU pin을 검증한다. 실제 DPU/노드에는 
   보고된 worker 부하에 예약된 재연결과 이동할 flow의 비용을 더한 값이
   한도 미만인 후보 중 부하가 가장 낮은 worker를 선택한다. Scale-out OPEN에도
   peer lane 필터를 적용한다.
-- Inter-node migration은 host client flow를 drain하고 재연결을 새 worker로 배정한다.
-  먼저 PREPARE로 Host→target flow를 만들고 native READY와 Host SPARE_READY를
-  확인한 뒤 source에 GOAWAY를 보낸다. 준비 실패·시간 초과·target 장애 시에는
-  source를 유지한다. `DMESH_MIGRATE_SPARE=0`으로 이 순서를 우회할 수 없다.
+- Inter-node migration은 먼저 PREPARE로 Host→target flow를 만들고 native READY와
+  Host SPARE_READY를 확인한 뒤 source에 GOAWAY를 보낸다. 준비 실패·시간 초과·target
+  장애 시에는 source를 유지한다. 로컬 migration의 PREPARE는 `DMESH_MIGRATE_SPARE`로 설정한다.
   기존 RPC는 원래 worker의 H2 stream에서 응답 body까지 완료한다. 새 RPC만
   target worker가 이미 가진 shared H2에 새 stream을 연다. Migration 때문에
   QP/H2를 이동·재생성하거나 Pod 등록을 revoke하지 않는다.

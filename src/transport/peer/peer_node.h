@@ -30,8 +30,6 @@ void peer_node_control_progress(struct peer_node *);
 void peer_node_load_publish(struct peer_node *, const struct dmesh_worker_load *, size_t, uint64_t);
 bool peer_node_filter_workers(struct peer_node *, const struct dmesh_flow_spec *,
                               struct dmesh_worker_load *, size_t);
-int peer_node_load_select(struct peer_node *, const struct dmesh_flow_spec *,
-                          const struct dmesh_worker_load *, size_t, size_t);
 int peer_node_free(struct peer_node **);
 /* Routing membership only: 1 remote ready endpoint, -1 remote unavailable,
  * 0 not remote. The connection OPEN revalidates UID/registration independently. */

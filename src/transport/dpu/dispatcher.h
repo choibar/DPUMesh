@@ -24,8 +24,6 @@ struct dmesh_dispatch_peer_ops {
     void (*progress)(void *);
     int (*free)(void **);
     void (*load_publish)(void *, const struct dmesh_worker_load *, size_t, uint64_t period_ns);
-    int (*load_select)(void *, const struct dmesh_flow_spec *, const struct dmesh_worker_load *,
-                       size_t, size_t cursor); /* -2: local-policy fallback */
     /* Apply lane health and return whether the destination has any remote endpoint. */
     bool (*filter_workers)(void *, const struct dmesh_flow_spec *, struct dmesh_worker_load *, size_t);
 };

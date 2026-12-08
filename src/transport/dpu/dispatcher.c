@@ -123,8 +123,7 @@ struct dmesh_dispatcher {
     struct local_control_session *local_control;
     const struct dmesh_dispatch_peer_ops *peer_ops;
     void *peer_node;
-    size_t count, cursor, p2c_cursor;
-    bool p2c;
+    size_t count, cursor;
     uint32_t next_backend_token;
     /* controls[0, count) pair with the workers; controls[count,
      * control_count) serve dedicated host functions' representors. */
@@ -808,17 +807,6 @@ static void flowstat_due(struct dmesh_dispatcher *d)
         d->peer_ops->load_publish(d->peer_node,d->loads,d->count,d->flowstat_ms*1000000ull);
 }
 
-static int select_peer_worker(struct dmesh_dispatcher *d,const struct dmesh_flow_spec *f,size_t cursor)
-{
-    if (d->p2c)
-        return peer_stride_select(d->loads, d->count, cursor);
-    if (d->flowstat_ms && d->policy.select==dmesh_placement_least_instructions.select &&
-        d->peer_ops && d->peer_ops->load_select) {
-        int selected=d->peer_ops->load_select(d->peer_node,f,d->loads,d->count,cursor);
-        if (selected!=-2) return selected;
-    }
-    return d->policy.select(f, d->loads, d->count, cursor, d->policy.context);
-}
 static bool filter_peer_workers(struct dmesh_dispatcher *d,const struct dmesh_flow_spec *f)
 {
     return d->peer_ops && d->peer_ops->filter_workers &&
@@ -1216,16 +1204,13 @@ void dmesh_dispatcher_request(struct objects *o, struct dmesh_session *s,
     uint64_t pair = backend ? 0 : pair_key(&metadata.flow);
     for (size_t i = 0; i < d->count; ++i)
         d->loads[i].eligible = atomic_load(&d->workers[i].ready) && !atomic_load(&d->workers[i].departed);
-    bool remote = false;
     if (!backend) {
         pending_instr(d);
-        remote = filter_peer_workers(d, &spec);
+        filter_peer_workers(d, &spec);
     }
     unsigned pair_fewest = backend ? 0 : pair_restrict(d, pair);
-    int owner;
-    if (backend) owner = (int)requested_worker;
-    else if (remote) owner = select_peer_worker(d, &spec, d->p2c ? d->p2c_cursor : d->cursor);
-    else owner = d->policy.select(&spec, d->loads, d->count, d->cursor, d->policy.context);
+    int owner = backend ? (int)requested_worker :
+        d->policy.select(&spec, d->loads, d->count, d->cursor, d->policy.context);
     for (size_t i = 0; i < d->count; ++i)   /* the steer below sees every worker */
         d->loads[i].eligible = atomic_load(&d->workers[i].ready) && !atomic_load(&d->workers[i].departed);
     if (!backend) filter_peer_workers(d, &spec); /* A saved steer may predate lane failure. */
@@ -1294,8 +1279,7 @@ void dmesh_dispatcher_request(struct objects *o, struct dmesh_session *s,
     }
     ++d->loads[owner].assigned;
     ++d->loads[owner].opening;
-    if (remote && d->p2c) d->p2c_cursor = peer_stride_next(owner, d->count);
-    else if (!backend) d->cursor = ((size_t)owner + 1) % d->count;
+    if (!backend) d->cursor = ((size_t)owner + 1) % d->count;
     if (!backend) backend_follow(d, (size_t)owner);
     s->generation[idx] = h->generation;
     s->closed[idx] = false;
@@ -1798,8 +1782,8 @@ doca_error_t dmesh_dispatcher_start_functions(struct objects **controls, struct 
     d->flowstat_log = env_u64("DMESH_FLOWSTAT_LOG", 0) != 0;
     const char *peer_device = getenv("DPUMESH_PEER_RDMA_DEVICE");
     const char *peer_pool = getenv("DPUMESH_PEER_POOL");
-    d->p2c = peer_device && *peer_device && peer_pool && !strcmp(peer_pool, "node-h2") && peer_p2c_mode() == 1;
-    d->worker_instr = env_u64("DMESH_WORKER_INSTR", d->p2c) != 0;
+    bool p2c = peer_device && *peer_device && peer_pool && !strcmp(peer_pool, "node-h2") && peer_p2c_mode() == 1;
+    d->worker_instr = env_u64("DMESH_WORKER_INSTR", p2c) != 0;
     d->scale_after_ms = env_u64("DMESH_SCALE_AFTER_MS", 0);
     d->scale_in_after_ms = env_u64("DMESH_SCALE_IN_AFTER_MS", 0);
     d->scale_count = (unsigned)env_u64("DMESH_SCALE_COUNT", 2);

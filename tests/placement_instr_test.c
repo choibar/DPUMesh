@@ -4,15 +4,9 @@
  * looked least loaded at the last sample. */
 #include <assert.h>
 #include "src/transport/dpu/dispatcher.c"
-#include "src/transport/peer/peer_load_balance.h"
-
-static struct peer_lb_remote_snapshot remote;
-static unsigned selections, publications;
+static unsigned publications;
 static uint64_t published_period;
 static size_t failed_lane = SIZE_MAX;
-static int remote_select(void *ctx,const struct dmesh_flow_spec *f,const struct dmesh_worker_load *w,size_t n,size_t cursor)
-{ (void)ctx;selections++;return f->migration ?
-    peer_lb_select_migration(w,&remote,n,cursor,f->current_worker) : peer_lb_select(w,&remote,n,cursor); }
 static void publish(void *ctx,const struct dmesh_worker_load *w,size_t n,uint64_t period)
 { (void)ctx;(void)w;(void)n;publications++;published_period=period; }
 static bool remote_destination(void *ctx,const struct dmesh_flow_spec *f,struct dmesh_worker_load *w,size_t n)
@@ -21,7 +15,7 @@ static bool remote_destination(void *ctx,const struct dmesh_flow_spec *f,struct 
     if (failed_lane < n) w[failed_lane].eligible = false;
     return true;
 }
-static const struct dmesh_dispatch_peer_ops remote_ops={.filter_workers=remote_destination,.load_select=remote_select,.load_publish=publish};
+static const struct dmesh_dispatch_peer_ops remote_ops={.filter_workers=remote_destination,.load_publish=publish};
 
 static void *check_control_cpu(void *ctx)
 { assert(sched_getcpu()==*(int *)ctx);return NULL; }
@@ -47,8 +41,7 @@ doca_error_t dmesh_session_send(struct objects *o, struct dmesh_session *s, uint
 int main(void)
 {
     affinity_test();
-    /* Local-only OPENs use configured placement even when node-H2 P2C is enabled. */
-    struct dmesh_dispatcher d = {.p2c = true, .count = 3, .control_count = 3, .policy = dmesh_placement_least_instructions};
+    struct dmesh_dispatcher d = {.count = 3, .control_count = 3, .policy = dmesh_placement_least_instructions};
     d.fd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
     d.controls = calloc(d.count, sizeof(*d.controls));
     d.workers = calloc(d.count, sizeof(*d.workers));
@@ -131,19 +124,18 @@ int main(void)
     assert(to[0] == 2 && to[1] == 1);
     assert(d.flows[10].draining && d.flows[11].draining);
 
-    /* Ordinary remote OPEN still uses the feature placement policy. */
-    d.p2c = false;
-    d.peer_ops=&remote_ops;d.flowstat_ms=250;
-    remote.count=3;
-    for(unsigned w=0;w<3;w++) {
-        d.loads[w].busy_valid=true;d.loads[w].busy_permille=w==0?800:100;
-        remote.remote_worker[w]=(struct peer_lb_remote_worker){
-            .remote_worker_instr_ps=w==2?50000000:950000000,.remote_valid=PEER_LB_INSTR};
-        d.workers[w].objs=d.controls[w];
+    /* A remote destination uses the same local flow policy and cursor. */
+    d.peer_ops = &remote_ops;
+    d.flowstat_ms = 250;
+    for (size_t w = 0; w < d.count; ++w) {
+        d.loads[w].flow_instr_ps = w == 1 ? 0 : 1000000000;
+        d.workers[w].objs = d.controls[w];
     }
-    open.flow_id=30;metadata.flow.dst_port=9999;
-    dmesh_dispatcher_request(d.controls[0],s,&open,&metadata);
-    assert(find(&d,s,30)->location.worker==2);assert(selections==1);
+    open.flow_id = 30;
+    metadata.flow.dst_port = 9999;
+    dmesh_dispatcher_request(d.controls[0], s, &open, &metadata);
+    assert(find(&d, s, 30)->location.worker == 1 && d.cursor == 2);
+
     /* Scale-out bypasses ordinary placement but still excludes a failed
      * lane, even when that worker is the least loaded fresh candidate. */
     failed_lane = 0;
@@ -151,18 +143,10 @@ int main(void)
         .dst_ip = metadata.flow.dst_ip, .dst_port = metadata.flow.dst_port, .count = 2};
     open.flow_id = 31;
     dmesh_dispatcher_request(d.controls[0], s, &open, &metadata);
-    assert(find(&d, s, 31) && find(&d, s, 31)->location.worker == 1);
+    assert(find(&d, s, 31) && find(&d, s, 31)->location.worker == 2);
     failed_lane = SIZE_MAX;
 
-    /* Missing remote PMU data delegates to the unchanged local flow policy,
-     * even when whole-thread/CPU counters would prefer another worker. */
-    struct dmesh_flow_spec spec={0};
-    for(unsigned w=0;w<3;w++) remote.remote_worker[w].remote_valid=PEER_LB_BUSY;
-    d.loads[2].worker_instr_ps=UINT64_MAX;d.loads[2].busy_permille=1000;
-    int local_choice=d.policy.select(&spec,d.loads,d.count,0,d.policy.context);
-    assert(select_peer_worker(&d,&spec,0)==local_choice);assert(selections==3);
-    d.flowstat_ms=0;
-    select_peer_worker(&d,&spec,0);assert(selections==3);
+    d.flowstat_ms = 0;
     flowstat_due(&d);assert(!publications);
     d.flowstat_ms=250;flowstat_due(&d);
     assert(publications==1 && published_period==250000000ull);
@@ -170,6 +154,6 @@ int main(void)
     d.flowstat_next_ms=0;flowstat_due(&d);assert(publications==2);
 
     printf("least-instr placement: unmeasured flows assumed at the mean, opens spread, "
-           "remote OPEN/migration hooks, shared timer, control CPU isolation: PASS\n");
+           "remote OPEN and local migration, shared timer, control CPU isolation: PASS\n");
     return 0;
 }
