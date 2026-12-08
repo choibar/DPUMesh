@@ -210,8 +210,8 @@ outbound, retiring and quarantined slots. A second Pod pair to the same peer
 is rejected until the old slot is fully retired; it is not multiplexed onto
 the existing QP. Multiple streams of an admitted Pod pair still reuse that
 pair's channel. The opt-in node-H2 mode above shares node lanes across Pod
-pairs and uses node-scoped IPsec; its Host/VIP/request adapter is described
-in `design/RDMA_NODE_POOL.md`.
+pairs and uses node-scoped IPsec. See the [peer transport guide](../../src/transport/peer/README.md)
+for the Host/VIP request path and worker mapping.
 
 The script enables `DMESH_PEER_REGISTRATION=1`, `DMESH_SHARDED=1`, and
 `DMESH_FUNCTIONS=host-sf` by default. Host-SF Pods need DRA ResourceClaims,

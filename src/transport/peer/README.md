@@ -10,7 +10,7 @@ node pool을 선택한다. [peer_node_pool.c](peer_node_pool.c)는 signed requir
 요청 없이 H2를 prewarm한다. `DPUMESH_NODE_POOL_FIXTURE=1`은 별도의 시험용 RPC policy와
 Host backend 연결을 활성화한다. C단계의 `node_pool_http.rs`와 app `node_pool.rs`는 검증된
 source Host origin·VIP discovery를 공유 H2에 연결하고 RPC마다 실제 Linkerd policy를 적용한다.
-이 경로에서는 B fixture를 끈다. [진행 상태와 검증](../../../design/RDMA_NODE_POOL.md)을 참고한다.
+이 경로에서는 B fixture를 끈다. [E2E 검증 절차](../../../bench/peer-e2e/README.md)를 참고한다.
 
 ## Node-H2 worker 매핑 설정
 
@@ -288,7 +288,6 @@ DPA 소스와 헤더의 실제 빌드 의존성은 [../device/meson.build](../de
 - [../../../tests/README.md](../../../tests/README.md): 테스트별 범위. completion, connection 수명, dmesh4 slot 재사용, authority, DPA scheduling과 layout 검증을 찾을 수 있다.
 - [../../../bench/peer-e2e/README.md](../../../bench/peer-e2e/README.md): 실제 Host↔Host native RDMA E2E fixture 실행 안내.
 - [../../../design/RDMA_MEMORY_FOOTPRINT.md](../../../design/RDMA_MEMORY_FOOTPRINT.md): 자원·메모리 비용 분석.
-- [../../../design/RDMA_NODE_POOL.md](../../../design/RDMA_NODE_POOL.md): node-pool 공유 설계 제안. 현재 구현과 구분해서 읽는다.
 
 저장소 루트에서 ARM 라이브러리는 `ninja -C src/transport/build peer/libdmesh_peer.a`, DPA app은 `ninja -C src/transport/build device/dpa_kernel.a`로 빌드한다. Meson 구성이 완료된 환경이 필요하다. crypto owner는 필요한 DOCA Flow/DPDK 의존성이 있을 때 별도 target으로 생성된다.
 
