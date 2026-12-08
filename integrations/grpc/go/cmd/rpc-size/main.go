@@ -215,7 +215,11 @@ func open(ccs []*grpc.ClientConn, rps, size int, warm, dur time.Duration) result
 	var w window
 	var wg sync.WaitGroup
 	done := make(chan struct{})
+	// The generator holds the WaitGroup until it has seen done: otherwise an Add after a sleep could follow the stop's
+	// Wait at a moment no call is in flight ("WaitGroup is reused before previous Wait has returned").
+	wg.Add(1)
 	go func() {
+		defer wg.Done()
 		interval := time.Second / time.Duration(rps)
 		next := time.Now()
 		for i := 0; ; i++ {
