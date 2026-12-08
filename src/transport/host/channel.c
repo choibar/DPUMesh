@@ -8,10 +8,7 @@
 #include <pthread.h>
 #include <poll.h>
 
-#include <doca_buf.h>
-#include <doca_buf_inventory.h>
 #include <doca_comch.h>
-#include <doca_comch_consumer.h>
 #include <doca_ctx.h>
 #include <doca_mmap.h>
 #include <doca_error.h>
@@ -81,9 +78,10 @@ struct channel_dev {
 	 * session. news has bit (flow id - 1) set for a flow that got CLOSED,
 	 * ERROR or a DPU request. */
 	struct channel_flow_wake *flow_wake[33];
-	/* DPUMESH_DESC_EVENT=1 (measurement): every flow slot's wake is a Comch
-	 * consumer that receives each reverse descriptor as an event, sent by
-	 * the DPU's reverse DPA thread (dpa_common.h, struct dmesh_ev_desc). */
+	/* DPUMESH_DESC_EVENT=1 (measurement): descriptor events (dpa_common.h,
+	 * DMESH_EV_*). A slot's first flow creates DMESH_EV_K sync events over
+	 * the slot's event words, each with a wait task on the slot's PE; the
+	 * DPA stores each descriptor as the new value of its own sync event. */
 	int desc_event;
 	uint32_t news;
 	/* Tail table (TAILS): slot id - 1 holds the low 32 bits of flow id's
@@ -99,6 +97,13 @@ struct channel_dev {
  * publishes, on the slot's own PE (PROGRESS_ALL: a request clears the last
  * notification). A wait task on the word's current value raises the PE's fd
  * when the word changes. Progressed under the carrier's slot lock. */
+struct channel_flow_ev {
+	struct channel_flow_wake *fw;
+	struct doca_sync_event *se;
+	volatile uint64_t *word;
+	uint32_t j;
+};
+
 struct channel_flow_wake {
 	struct doca_pe *pe;
 	uint32_t slot;                      /* flow slot id, 1..32 */
@@ -106,20 +111,14 @@ struct channel_flow_wake {
 	volatile uint64_t *se_word;
 	int se_pending;
 	uint64_t se_waits, se_wakes;
-	/* Descriptor events: the slot's consumer instead of the sync event. Its
-	 * receive completions run under the carrier's slot lock (channel_flow_
-	 * progress) and write each descriptor into the open flow's slot ring. */
-	struct doca_comch_consumer *consumer;
-	struct doca_mmap *mmap;
-	struct doca_buf_inventory *inv;
-	void *mem;
-	uint32_t id;                        /* the consumer id the flow's OPEN names */
-	int running;
+	/* Descriptor events: the slot's DMESH_EV_K sync events (created with its
+	 * first flow), each always with one wait task; a completion writes its
+	 * descriptor into the open flow's slot ring and waits again. */
+	struct channel_flow_ev ev[DMESH_EV_K];
+	int ev_ready;
 	struct channel_conn *conn;          /* the slot's open flow, or NULL */
-	uint64_t descs, drops;
+	uint64_t descs, drops, rearm_errors;
 };
-#define FLOW_EV_SLOT 64u                    /* receive buffer per posted receive (immediate data only) */
-#define FLOW_EV_START_MS 2000u
 
 struct channel_mem {
 	struct doca_mmap *mmap;
@@ -437,35 +436,12 @@ static void flow_pe_take_events(struct doca_pe *pe)
 
 /* Stop and release one slot's wake; a sync event that does not stop is kept
  * with its PE. */
-static int flow_wake_free(struct channel_dev *dev, struct channel_flow_wake *fw)
+static int flow_ev_free(struct channel_flow_wake *fw);
+
+static int flow_wake_free(struct channel_flow_wake *fw)
 {
-	if (fw->consumer != NULL) {
-		struct doca_ctx *ctx = doca_comch_consumer_as_ctx(fw->consumer);
-		enum doca_ctx_states state = DOCA_CTX_STATE_STOPPING;
-		if (fw->descs || fw->drops)
-			DOCA_LOG_INFO("flow wake: slot %u: %lu descriptor events, %lu of earlier flows", fw->slot,
-				      (unsigned long)fw->descs, (unsigned long)fw->drops);
-		flow_pe_take_events(fw->pe);
-		(void)doca_ctx_stop(ctx);
-		flow_pe_take_events(fw->pe);
-		for (int spins = 0; spins < CHANNEL_CTX_STOP_SPINS && state != DOCA_CTX_STATE_IDLE; ++spins) {
-			(void)doca_pe_progress(fw->pe);
-			if (dev->control != NULL)
-				(void)doca_pe_progress(dev->control->pe);
-			if (doca_ctx_get_state(ctx, &state) != DOCA_SUCCESS)
-				break;
-		}
-		if (state != DOCA_CTX_STATE_IDLE || doca_comch_consumer_destroy(fw->consumer) != DOCA_SUCCESS) {
-			DOCA_LOG_ERR("flow wake: consumer %u of slot %u did not stop; retained", fw->id, fw->slot);
-			return -1;
-		}
-		fw->consumer = NULL;
-		if (fw->inv != NULL)
-			(void)doca_buf_inventory_destroy(fw->inv);
-		if (fw->mmap != NULL)
-			(void)doca_mmap_destroy(fw->mmap);
-		free(fw->mem);
-	}
+	if (fw->ev_ready && flow_ev_free(fw) != 0)
+		return -1;
 	if (fw->se != NULL) {
 		struct doca_ctx *ctx = doca_sync_event_as_ctx(fw->se);
 		enum doca_ctx_states state = DOCA_CTX_STATE_STOPPING;
@@ -495,128 +471,146 @@ static int flow_wake_free(struct channel_dev *dev, struct channel_flow_wake *fw)
 static void flow_wakes_close_locked(struct channel_dev *dev)
 {
 	for (uint32_t id = 1; id <= DMESH_SESSION_MAX_FLOWS; ++id)
-		if (dev->flow_wake[id] != NULL && flow_wake_free(dev, dev->flow_wake[id]) == 0)
+		if (dev->flow_wake[id] != NULL && flow_wake_free(dev->flow_wake[id]) == 0)
 			dev->flow_wake[id] = NULL;
 }
 
-/* A descriptor event: the next batch of the slot's open flow, written into
- * its slot ring (sequence last) for channel_conn_rx_next; the receive goes
- * back to the consumer at once. */
-static void flow_ev_recv_done(struct doca_comch_consumer_task_post_recv *task, union doca_data task_data,
-			      union doca_data ctx_data)
+/* A descriptor event: the value of sync event j is the slot's next
+ * descriptor with seq % DMESH_EV_K == j. It goes into the open flow's slot
+ * ring (sequence last) for channel_conn_rx_next, and the event waits again
+ * for its next value. Runs inside the slot's PE progress (slot lock). */
+static void flow_ev_wait(struct channel_flow_ev *e, uint64_t v);
+
+static void flow_ev_done(struct doca_sync_event_task_wait_neq *task, union doca_data task_data,
+			 union doca_data ctx_data)
 {
-	struct channel_flow_wake *fw = ctx_data.ptr;
-	const uint8_t *imm = doca_comch_consumer_task_post_recv_get_imm_data(task);
-	uint32_t n = doca_comch_consumer_task_post_recv_get_imm_data_len(task);
+	struct channel_flow_ev *e = task_data.ptr;
+	struct channel_flow_wake *fw = e->fw;
 	struct channel_conn *conn = fw->conn;
-	struct dmesh_ev_desc d = {0};
-	(void)task_data;
-	if (imm != NULL && n >= sizeof(d))
-		memcpy(&d, imm, sizeof(d));
-	if (conn != NULL && conn->descs != NULL && d.flow_id == conn->flow_id && d.generation == conn->generation &&
-	    d.seq != 0) {
-		volatile struct dmesh_push_desc *slot = &conn->descs[d.seq % DMESH_PUSH_DESC_N];
-		slot->pos = d.pos;
-		slot->len = d.len;
-		__atomic_store_n(&slot->seq, d.seq, __ATOMIC_RELEASE);
-		fw->descs++;
+	uint64_t v = __atomic_load_n(e->word, __ATOMIC_ACQUIRE);
+	(void)ctx_data;
+	doca_task_free(doca_sync_event_task_wait_neq_as_doca_task(task));
+	if (conn != NULL && conn->descs != NULL && (v >> 63)) {
+		/* the full sequence: the flow's next expected one plus how far ahead it is */
+		uint32_t ahead = (DMESH_EV_SEQ(v) - (uint32_t)conn->expected) & 0xffffffu;
+		uint64_t seq = conn->expected + ahead;
+		if (ahead < DMESH_PUSH_DESC_N && seq % DMESH_EV_K == e->j) {
+			volatile struct dmesh_push_desc *slot = &conn->descs[seq % DMESH_PUSH_DESC_N];
+			slot->pos = DMESH_EV_POS(v);
+			slot->len = DMESH_EV_LEN(v);
+			__atomic_store_n(&slot->seq, seq, __ATOMIC_RELEASE);
+			fw->descs++;
+		} else {
+			fw->drops++;
+		}
 	} else {
-		fw->drops++;                    /* a descriptor of the slot's earlier flow */
+		fw->drops++;                    /* no open flow, or an earlier flow's value */
 	}
-	if (doca_task_submit(doca_comch_consumer_task_post_recv_as_task(task)) != DOCA_SUCCESS) {
-		struct doca_buf *buf = doca_comch_consumer_task_post_recv_get_buf(task);
-		DOCA_LOG_ERR("flow wake: slot %u: a receive could not be posted again", fw->slot);
-		doca_task_free(doca_comch_consumer_task_post_recv_as_task(task));
-		if (buf != NULL)
-			(void)doca_buf_dec_refcount(buf, NULL);
+	flow_ev_wait(e, v);
+}
+
+/* A wait task on the event's current value. A failure is counted; the slot's
+ * descriptors behind it are then only found by the next poll of the flow. */
+static void flow_ev_wait(struct channel_flow_ev *e, uint64_t v)
+{
+	struct doca_sync_event_task_wait_neq *task;
+	doca_error_t result = doca_sync_event_task_wait_neq_alloc_init(e->se, v, ~0ull, (union doca_data){.ptr = e},
+								     &task);
+	if (result == DOCA_SUCCESS) {
+		result = doca_task_submit(doca_sync_event_task_wait_neq_as_doca_task(task));
+		if (result != DOCA_SUCCESS)
+			doca_task_free(doca_sync_event_task_wait_neq_as_doca_task(task));
 	}
+	if (result != DOCA_SUCCESS)
+		e->fw->rearm_errors++;
 }
 
-static void flow_ev_recv_failed(struct doca_comch_consumer_task_post_recv *task, union doca_data task_data,
-				union doca_data ctx_data)
+static int flow_ev_free(struct channel_flow_wake *fw)
 {
-	struct doca_buf *buf = doca_comch_consumer_task_post_recv_get_buf(task);
-	(void)task_data; (void)ctx_data;
-	doca_task_free(doca_comch_consumer_task_post_recv_as_task(task));
-	if (buf != NULL)
-		(void)doca_buf_dec_refcount(buf, NULL);
+	int rc = 0;
+	DOCA_LOG_INFO("flow wake: slot %u: %lu descriptor events, %lu dropped, %lu re-arm failures", fw->slot,
+		      (unsigned long)fw->descs, (unsigned long)fw->drops, (unsigned long)fw->rearm_errors);
+	flow_pe_take_events(fw->pe);
+	for (uint32_t j = 0; j < DMESH_EV_K; ++j)
+		if (fw->ev[j].se != NULL)
+			(void)doca_ctx_stop(doca_sync_event_as_ctx(fw->ev[j].se));
+	flow_pe_take_events(fw->pe);
+	for (uint32_t j = 0; j < DMESH_EV_K; ++j) {
+		struct channel_flow_ev *e = &fw->ev[j];
+		enum doca_ctx_states state = DOCA_CTX_STATE_STOPPING;
+		if (e->se == NULL)
+			continue;
+		for (int spins = 0; spins < CHANNEL_CTX_STOP_SPINS && state != DOCA_CTX_STATE_IDLE; ++spins) {
+			(void)doca_pe_progress(fw->pe);
+			if (doca_ctx_get_state(doca_sync_event_as_ctx(e->se), &state) != DOCA_SUCCESS)
+				break;
+		}
+		if (state != DOCA_CTX_STATE_IDLE || doca_sync_event_destroy(e->se) != DOCA_SUCCESS) {
+			rc = -1;
+			continue;
+		}
+		e->se = NULL;
+	}
+	if (rc != 0)
+		DOCA_LOG_ERR("flow wake: slot %u: a descriptor event did not stop; retained", fw->slot);
+	else
+		fw->ev_ready = 0;
+	return rc;
 }
 
-static void flow_ev_state_changed(const union doca_data user_data, struct doca_ctx *ctx,
-				  enum doca_ctx_states prev, enum doca_ctx_states next)
-{
-	struct channel_flow_wake *fw = user_data.ptr;
-	(void)ctx; (void)prev;
-	fw->running = next == DOCA_CTX_STATE_RUNNING;
-}
-
-/* The slot's PE and consumer, running, with DMESH_EV_RECV_N receives posted:
- * one for every descriptor the DPU may have in flight on the flow. Session
- * lock held; the consumer's start completes as the control PE progresses. */
+/* The slot's DMESH_EV_K sync events over its event words (in the exported
+ * tail table allocation), on the slot's PE, each waiting. Session lock held. */
 static doca_error_t flow_ev_start(struct channel_dev *dev, struct channel_flow_wake *fw)
 {
-	union doca_data user_data = {.ptr = fw};
-	struct doca_ctx *ctx;
-	doca_error_t result;
-	size_t bytes = (size_t)DMESH_EV_RECV_N * FLOW_EV_SLOT;
-	fw->mem = aligned_alloc(64, bytes);
-	if (fw->mem == NULL)
-		return DOCA_ERROR_NO_MEMORY;
-	memset(fw->mem, 0, bytes);
-	if ((result = doca_pe_create(&fw->pe)) != DOCA_SUCCESS ||
-	    (result = doca_pe_set_event_mode(fw->pe, DOCA_PE_EVENT_MODE_PROGRESS_ALL)) != DOCA_SUCCESS ||
-	    (result = doca_mmap_create(&fw->mmap)) != DOCA_SUCCESS ||
-	    (result = doca_mmap_add_dev(fw->mmap, dev->dev)) != DOCA_SUCCESS ||
-	    (result = doca_mmap_set_permissions(fw->mmap, DOCA_ACCESS_FLAG_PCI_READ_WRITE)) != DOCA_SUCCESS ||
-	    (result = doca_mmap_set_memrange(fw->mmap, fw->mem, bytes)) != DOCA_SUCCESS ||
-	    (result = doca_mmap_start(fw->mmap)) != DOCA_SUCCESS ||
-	    (result = doca_buf_inventory_create(DMESH_EV_RECV_N, &fw->inv)) != DOCA_SUCCESS ||
-	    (result = doca_buf_inventory_start(fw->inv)) != DOCA_SUCCESS ||
-	    (result = doca_comch_consumer_create(dev->control->connection, fw->mmap, &fw->consumer)) != DOCA_SUCCESS)
-		return result;
-	ctx = doca_comch_consumer_as_ctx(fw->consumer);
-	if ((result = doca_pe_connect_ctx(fw->pe, ctx)) != DOCA_SUCCESS ||
-	    (result = doca_comch_consumer_set_imm_data_len(fw->consumer, DMESH_EV_IMM_LEN)) != DOCA_SUCCESS ||
-	    (result = doca_comch_consumer_task_post_recv_set_conf(fw->consumer, flow_ev_recv_done, flow_ev_recv_failed,
-								  DMESH_EV_RECV_N)) != DOCA_SUCCESS ||
-	    (result = doca_ctx_set_user_data(ctx, user_data)) != DOCA_SUCCESS ||
-	    (result = doca_ctx_set_state_changed_cb(ctx, flow_ev_state_changed)) != DOCA_SUCCESS)
-		return result;
-	result = doca_ctx_start(ctx);
-	if (result != DOCA_SUCCESS && result != DOCA_ERROR_IN_PROGRESS)
-		return result;
-	uint64_t deadline = channel_now_ms() + FLOW_EV_START_MS;
-	while (!fw->running) {
-		(void)doca_pe_progress(fw->pe);
-		(void)doca_pe_progress(dev->control->pe);
-		if (channel_now_ms() >= deadline)
-			return DOCA_ERROR_TIME_OUT;
-	}
-	for (uint32_t i = 0; i < DMESH_EV_RECV_N; ++i) {
-		struct doca_buf *buf;
-		struct doca_comch_consumer_task_post_recv *task;
-		if ((result = doca_buf_inventory_buf_get_by_addr(fw->inv, fw->mmap, (uint8_t *)fw->mem + i * FLOW_EV_SLOT,
-								 FLOW_EV_SLOT, &buf)) != DOCA_SUCCESS)
-			return result;
-		if ((result = doca_comch_consumer_task_post_recv_alloc_init(fw->consumer, buf, &task)) != DOCA_SUCCESS) {
-			(void)doca_buf_dec_refcount(buf, NULL);
-			return result;
+	uint64_t t0 = channel_now_ms();
+	doca_error_t result = DOCA_SUCCESS;
+	for (uint32_t j = 0; j < DMESH_EV_K && result == DOCA_SUCCESS; ++j) {
+		struct channel_flow_ev *e = &fw->ev[j];
+		struct doca_ctx *ctx;
+		enum doca_ctx_states state = DOCA_CTX_STATE_IDLE;
+		e->fw = fw;
+		e->j = j;
+		e->word = (volatile uint64_t *)((uint8_t *)dev->tails + DMESH_EV_WORD(fw->slot, j));
+		*e->word = 0;
+		if ((result = doca_sync_event_create(&e->se)) != DOCA_SUCCESS ||
+		    (result = doca_sync_event_add_publisher_location_remote_pci(e->se)) != DOCA_SUCCESS ||
+		    (result = doca_sync_event_add_subscriber_location_cpu(e->se, dev->dev)) != DOCA_SUCCESS ||
+		    (result = doca_sync_event_set_addr(e->se, (uint64_t *)e->word)) != DOCA_SUCCESS)
+			break;
+		ctx = doca_sync_event_as_ctx(e->se);
+		if ((result = doca_pe_connect_ctx(fw->pe, ctx)) != DOCA_SUCCESS ||
+		    (result = doca_sync_event_task_wait_neq_set_conf(e->se, flow_ev_done, flow_ev_done, 2)) != DOCA_SUCCESS)
+			break;
+		result = doca_ctx_start(ctx);
+		if (result != DOCA_SUCCESS && result != DOCA_ERROR_IN_PROGRESS)
+			break;
+		result = DOCA_SUCCESS;
+		for (int spins = 0; spins < CHANNEL_CTX_STOP_SPINS && state != DOCA_CTX_STATE_RUNNING; ++spins) {
+			if ((result = doca_ctx_get_state(ctx, &state)) != DOCA_SUCCESS)
+				break;
+			if (state != DOCA_CTX_STATE_RUNNING)
+				(void)doca_pe_progress(fw->pe);
 		}
-		if ((result = doca_task_submit(doca_comch_consumer_task_post_recv_as_task(task))) != DOCA_SUCCESS) {
-			(void)doca_buf_dec_refcount(buf, NULL);
-			doca_task_free(doca_comch_consumer_task_post_recv_as_task(task));
-			return result;
-		}
+		if (result == DOCA_SUCCESS && state != DOCA_CTX_STATE_RUNNING)
+			result = DOCA_ERROR_TIME_OUT;
+		if (result == DOCA_SUCCESS)
+			flow_ev_wait(e, 0);
 	}
-	return doca_comch_consumer_get_id(fw->consumer, &fw->id);
+	fw->ev_ready = 1;                   /* flow_ev_free releases what was made */
+	if (result != DOCA_SUCCESS || fw->rearm_errors) {
+		DOCA_LOG_ERR("flow wake: slot %u: descriptor events failed (%s, %lu waits failed)", fw->slot,
+			     doca_error_get_name(result), (unsigned long)fw->rearm_errors);
+		return result != DOCA_SUCCESS ? result : DOCA_ERROR_IO_FAILED;
+	}
+	DOCA_LOG_INFO("flow wake: slot %u: %u descriptor events waiting (%lu ms)", fw->slot, DMESH_EV_K,
+		      (unsigned long)(channel_now_ms() - t0));
+	return DOCA_SUCCESS;
 }
 
 /* The slot's PE and its sync event over the slot's word of the tail table
  * page (dev->tails, exported to the DPU with the session), running. */
 static doca_error_t flow_wake_start(struct channel_dev *dev, struct channel_flow_wake *fw)
 {
-	if (dev->desc_event)
-		return flow_ev_start(dev, fw);
 	struct doca_ctx *ctx;
 	enum doca_ctx_states state = DOCA_CTX_STATE_IDLE;
 	doca_error_t result;
@@ -666,9 +660,6 @@ static int flow_wakes_open_locked(struct channel_dev *dev)
 		errno = error_number(result);
 		return -1;
 	}
-	if (dev->desc_event)
-		DOCA_LOG_INFO("flow wake: descriptor events, one consumer per flow slot (%u receives each)",
-			      DMESH_EV_RECV_N);
 	return 0;
 }
 
@@ -684,10 +675,10 @@ int channel_flow_fd(struct channel_dev *dev, uint32_t flow_id)
 /* Completes the slot's wait task once its word changed. */
 void channel_flow_progress(struct channel_dev *dev, uint32_t flow_id)
 {
-	struct doca_pe *pe = dev->flow_wake[flow_id]->pe;
-	/* Descriptor events: every event that completed, at most one per receive. */
-	int bound = dev->desc_event ? (int)DMESH_EV_RECV_N : 4;
-	for (int n = 0; n < bound && doca_pe_progress(pe); ++n) {}
+	struct channel_flow_wake *fw = dev->flow_wake[flow_id];
+	/* Descriptor events: every event that completed, at most one per event. */
+	int bound = fw->ev_ready ? (int)DMESH_EV_K : 4;
+	for (int n = 0; n < bound && doca_pe_progress(fw->pe); ++n) {}
 }
 
 /* A wait task on the word's current value, then the PE's request: the next
@@ -695,8 +686,8 @@ void channel_flow_progress(struct channel_dev *dev, uint32_t flow_id)
 int channel_flow_arm(struct channel_dev *dev, uint32_t flow_id)
 {
 	struct channel_flow_wake *fw = dev->flow_wake[flow_id];
-	if (dev->desc_event) {
-		/* The next descriptor event raises the slot's fd. */
+	if (fw->ev_ready) {
+		/* Descriptor events: every event always waits; the next one raises the fd. */
 		doca_error_t result = doca_pe_request_notification(fw->pe);
 		if (result != DOCA_SUCCESS) { errno = error_number(result); return -1; }
 		return 0;
@@ -735,12 +726,13 @@ static int tails_send_locked(struct channel_dev *dev)
 	if (!dev->tails) {
 		void *buf = NULL;
 		/* The whole page: the flow slots' sync event words follow the tails. */
-		result = alloc_buffer_and_set_mmap(&dev->tails_mmap, dev->dev, &buf, DMESH_TAILS_ALLOC,
+		result = alloc_buffer_and_set_mmap(&dev->tails_mmap, dev->dev, &buf,
+						   dev->desc_event ? DMESH_TAILS_ALLOC_EV : DMESH_TAILS_ALLOC,
 						   DOCA_ACCESS_FLAG_PCI_READ_WRITE);
 		if (result != DOCA_SUCCESS) { errno = error_number(result); return -1; }
 		dev->tails = buf;
 	}
-	memset((void *)dev->tails, 0, DMESH_TAILS_ALLOC);
+	memset((void *)dev->tails, 0, dev->desc_event ? DMESH_TAILS_ALLOC_EV : DMESH_TAILS_ALLOC);
 	result = doca_mmap_export_pci(dev->tails_mmap, dev->dev, &desc, &len);
 	if (result != DOCA_SUCCESS) { errno = error_number(result); return -1; }
 	if (len == 0 || len > DMESH_SESSION_TAILS_MAX) { errno = EMSGSIZE; return -1; }
@@ -1171,14 +1163,19 @@ static int conn_open(struct channel_dev *dev, const struct channel_conn_config *
         dmesh_session_put_u32(payload, cfg->backend_worker);
         dmesh_session_put_u32(payload + 4, cfg->backend_token);
         memcpy(payload + offset, &metadata, sizeof(metadata));
-        /* Descriptor events: the slot's consumer takes this flow's descriptors. */
+        /* Descriptor events: the slot's events (made with its first flow) take this flow's descriptors. */
+        int ev_rc = 0;
         if (dev->desc_event) {
             struct channel_flow_wake *fw = dev->flow_wake[conn->flow_id];
-            fw->conn = conn;
-            dmesh_session_put_u32(payload + len, fw->id);
-            len += 4;
+            doca_error_t r = fw->ev_ready ? DOCA_SUCCESS : flow_ev_start(dev, fw);
+            if (r != DOCA_SUCCESS) { errno = error_number(r); ev_rc = -1; }
+            else {
+                fw->conn = conn;
+                dmesh_session_put_u32(payload + len, 1);
+                len += 4;
+            }
         }
-        if (session_send_locked(dev, type, conn->flow_id, conn->generation,
+        if (ev_rc == 0 && session_send_locked(dev, type, conn->flow_id, conn->generation,
                                payload, len) == 0) {
             conn->open_sent = 1;
             conn->open_deadline_ms = channel_now_ms() + CHANNEL_REPLY_MS;
