@@ -24,8 +24,8 @@ conventions: read it before writing code here):
 - `integrations/grpc/` — gRPC adapters over the host library, one directory per language.
 - `control/` — the control plane: `controller/` (one per cluster), `host/` (host daemon and DRA
   driver), `dpu/` (the DPU's feed clients). Run from the repository root: `python3 -m control.host.dpumeshd`.
-- `apps/` — programs over `worker_api.h`, each its own meson project: `dma_bench/` (the DMA
-  benchmark pair), `dmesh-router-cpp/`.
+- `bench/` — benchmarks ([bench/README.md](bench/README.md) says which one measures what). `dma_bench/`
+  is a pair of C programs with its own meson project; the others drive the proxy and gRPC.
 - `legacy/` — old measurements, plans and benches, kept as records. Nothing builds or uses them.
 - `linkerd2-proxy/` — a git submodule (Rust), a fork whose `linkerd/doca` crate plugs the DMA path
   into Linkerd's outbound stack (cargo feature `doca`). The pointer follows the fork's `main`.
@@ -39,7 +39,7 @@ The DPU side builds with **meson + ninja**; DPA kernels are compiled by a separa
 ```bash
 cd src/transport && meson setup build && ninja -C build   # DPU archives, incl. the DPA kernels
 make lib examples                                         # host library, from the root
-cd apps/dma_bench && meson setup build && ninja -C build  # DPU: dpu/dpumesh_dpu, host: host/dpumesh_host
+cd bench/dma_bench && meson setup build && ninja -C build  # DPU: dpu/dpumesh_dpu, host: host/dpumesh_host
 ```
 
 `src/transport` produces only archives (`libdmesh_dpu.a`, `peer/libdmesh_peer.a`,
@@ -73,29 +73,12 @@ addresses from `LINKERD2_PROXY_DOCA_DEV_PCI_ADDR` (`03:00.1`) and
 
 ### DMA benchmark pair — `dpumesh_host` + `dpumesh_dpu`
 
-`apps/dma_bench`: `dpumesh_host` streams fixed-size messages through `libdpumesh` (one QP per
+`bench/dma_bench`: `dpumesh_host` streams fixed-size messages through `libdpumesh` (one QP per
 thread; `BENCH_MODE=sink|echo`, `BENCH_THREADS`, `BENCH_SIZE`, `BENCH_DURATION`, `BENCH_WINDOW`);
 `dpumesh_dpu` (`DMESH_MODE=sink|echo`, `DMESH_BUSY_POLL`) serves the flows with one worker, counting
 every forward copy and, in echo mode, sending the bytes back. Both print a per-second line and a
 `*_BENCH_DONE` summary; the DPU's `recv_dma_per_sec` is the ground truth for "DMAs per second" (the
 host library joins small posts into 8064-byte copies). Restart the DPU side per run.
-
-### The two routers — no-tower baselines
-
-Two standalone data planes serve DMA connections without any of linkerd's L7
-machinery, for measuring what the proxy's stack costs on an identical
-transport. Both drive the *same* C datapath (`worker_api.h`) and take the same
-`DMESH_ROUTER_*` environment variables, so only the HTTP engine differs. Measured with `h2load -c1 -m100 -n20000`, h2 on
-both legs, 1 core: **`dmesh-router-cpp` ~100k req/s (jemalloc + no-copy headers; ~68k before), `dmesh-router` ~31k,
-DMA linkerd2-proxy ~16.6k**.
-
-- `apps/dmesh-router-cpp/` — C++ + libnghttp2, standalone meson project that
-  links the same transport archives. See `apps/dmesh-router-cpp/README.md`.
-  HTTP/2 backend leg only.
-- `linkerd2-proxy/dmesh-router/` — Rust + hyper, member of the proxy workspace
-  (details below). HTTP/1.1 or HTTP/2 backend leg.
-
-They cannot run at the same time (both want `03:00.1`/`94:00.1`).
 
 ### `dmesh-router` — the no-tower baseline
 
@@ -107,6 +90,10 @@ on an identical datapath. `cargo build --release -p dmesh-router`; env knobs and
 the host-side run recipe are in `dmesh-router/README.md`. Unlike the proxy it has
 tests (`cargo test -p dmesh-router`), which run over in-memory pipes and need no
 hardware.
+
+With `h2load -c1 -m100 -n20000`, h2 on both legs, 1 core: `dmesh-router` ~31k req/s, the DMA
+linkerd2-proxy ~16.6k. The same router in C++ over nghttp2 reached ~100k; it is kept in
+`legacy/dmesh-router-cpp/`.
 
 ### Local proxy harness (`linkerd2-proxy/scripts/`)
 
@@ -137,8 +124,8 @@ Host = `192.168.100.1` (rapids4, x86); DPU = `192.168.100.2` (BF-3, where
 sessions run). DOCA 3.1 both ends. The host keeps its own copy of this repo at
 `~/bf-workspace` (same git history — pull + `ninja` there after changing host code).
 
-- DPU: `DMESH_DEV_PCI=03:00.1 DMESH_REP_PCI=94:00.1 apps/dma_bench/build/dpumesh_dpu`
-- Host: `DPUMESH_PCI_ADDR=94:00.1 DPUMESH_POD_IP=<ip> ~/bf-workspace/apps/dma_bench/build/dpumesh_host`
+- DPU: `DMESH_DEV_PCI=03:00.1 DMESH_REP_PCI=94:00.1 bench/dma_bench/build/dpu/dpumesh_dpu`
+- Host: `DPUMESH_PCI_ADDR=94:00.1 DPUMESH_POD_IP=<ip> ~/bf-workspace/bench/dma_bench/build/host/dpumesh_host`
 
 DPU DOCA devices are `03:00.0/03:00.1`; the host-side BlueField PF is
 `94:00.0/94:00.1` (`94:00.2` is the SoC management interface and returns

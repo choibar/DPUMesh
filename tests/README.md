@@ -3,7 +3,7 @@
 `make test` builds and runs every C, Python and shell test below on any machine with the DOCA headers;
 no device is opened. It prints one line per test, and a test's output only when it fails. What only
 hardware can show (copies, wakes, teardown with copies in flight) is checked by running
-`apps/dma_bench` and [`bench/`](../bench/README.md) on the testbed.
+[`bench/`](../bench/README.md) on the testbed.
 
 | Path | Tests |
 |---|---|

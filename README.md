@@ -13,10 +13,9 @@ file does; it also holds the code conventions.
 | `src/transport/` | host, DPU | The transport between host and DPU, and the only C code that uses DOCA. `common/`: what both sides share. `host/`: the host library's end. `dpu/`: the DPU's end. `device/`: the DPA kernels. `control/`: who a Pod is and what it may reach. `peer/`: flows between nodes. |
 | `linkerd2-proxy/` | DPU | The proxy: a fork of linkerd2-proxy (git submodule) whose `linkerd/doca` crate links the archives that `src/transport` builds. |
 | `control/` | cluster, host, DPU | The control plane's own programs. `controller/`: signs the topology and the service targets, one per cluster. `host/`: the host's daemon, and `dra/`, the driver that gives each Pod a function of its own. `dpu/`: receives the signed feeds. |
-| `apps/` | host, DPU | `dma_bench` (the DMA benchmark), `dmesh-router-cpp` (an HTTP/2 router without a mesh). |
 | `examples/` | host | One working example per API. |
 | `tests/` | any | [`make test`](tests/README.md); needs no device. |
-| `bench/` | host, DPU | End-to-end benchmarks: [which one measures what](bench/README.md). |
+| `bench/` | host, DPU | Benchmarks, from the DMA path alone to gRPC between nodes: [which one measures what](bench/README.md). |
 | `design/` | | [CODE.md](design/CODE.md), [API.md](design/API.md), [HOST.md](design/HOST.md) (host library), [GRPC.md](design/GRPC.md), [DPA_THREADS.md](design/DPA_THREADS.md) (the copies), [LINKERD.md](design/LINKERD.md) (control plane) |
 | `measurement/` | | Measurements: data, figures, reports, scripts. |
 | `legacy/` | | Old measurements, plans and benches, kept as records. Nothing uses them. |

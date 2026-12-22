@@ -6,12 +6,12 @@
 /bench-results/
 
 # local test binary
-apps/dmesh-router-cpp/test/test_transcode
+/legacy/dmesh-router-cpp/test/test_transcode
 
 # host library build tree
 /build/
 /src/transport/build/
-/apps/dma_bench/build/
+/bench/dma_bench/build/
 
 # Python interpreter caches
 __pycache__/

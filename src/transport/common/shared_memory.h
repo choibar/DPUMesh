@@ -15,7 +15,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#ifdef __cplusplus /* apps/dmesh-router-cpp */
+#ifdef __cplusplus
 #define _Static_assert static_assert
 #endif
 

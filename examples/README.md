@@ -31,7 +31,7 @@ LD_PRELOAD=build/lib/libdpumesh_preload.so DPUMESH_TARGETS=hello-dpumesh:9095 h2
 
 `preload/tcp_client.c` is plain TCP and compares every reply. Its server is
 `preload/tcp_echo.c` over kernel TCP, and over the transport the DPU's echo program (`DMESH_MODE=echo dpumesh_dpu`,
-[apps/dma_bench](../apps/dma_bench)):
+[bench/dma_bench](../bench/dma_bench)):
 
 ```sh
 printf 'RUN 100 64 1\nQUIT\n' | LD_PRELOAD=build/lib/libdpumesh_preload.so DPUMESH_TARGETS=hello-dpumesh:9095 build/bin/tcp_client <service-ip> 9095

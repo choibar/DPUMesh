@@ -1,4 +1,4 @@
-# C sources: include/, src/, apps/ and tests/.
+# C sources: include/, src/, bench/ and tests/.
 # integrations/grpc has its own file (Google C++ style).
 BasedOnStyle: LLVM
 IndentWidth: 4

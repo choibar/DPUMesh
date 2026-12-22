@@ -1,9 +1,9 @@
 // bench-echo measures the transport alone, without gRPC: BENCH_P dmeshgo
 // connections to the service at DPUMESH_SERVICE_IP:DPUMESH_SERVICE_PORT, each
 // streaming fixed-size messages with a bounded number in flight while a reader
-// consumes the echoes. The peer is apps/dma_bench/dpu/dpumesh_dpu in
+// consumes the echoes. The peer is bench/dma_bench/dpu/dpumesh_dpu in
 // DMESH_MODE=echo, so the numbers compare with the C benchmark
-// (apps/dma_bench/host/dpumesh_host).
+// (bench/dma_bench/host/dpumesh_host).
 //
 // Env: BENCH_P (connections, 1), BENCH_SIZE (bytes, 8192), BENCH_WINDOW
 // (bytes in flight per connection, 262144), BENCH_DURATION (seconds, 5),

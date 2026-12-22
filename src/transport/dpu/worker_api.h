@@ -3,7 +3,7 @@
 
 /*
  * The DPU library as its programs use it: the proxy (linkerd/doca binds these
- * functions), apps/dma_bench and apps/dmesh-router-cpp.
+ * functions) and bench/dma_bench.
  *
  * dmesh_workers_create() opens the Comch endpoints that host processes connect
  * to, starts the dispatcher thread that places their flows, and returns the data

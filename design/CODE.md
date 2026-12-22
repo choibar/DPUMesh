@@ -88,7 +88,7 @@ directory's `README.md` how to build and use it.
 | `src/transport/common/session_protocol.h` | the messages of a session |
 | `src/transport/host/channel.c` | host end: session, flows, rings, windows, wakes |
 | `src/transport/host/comch_client.c`, `registration_client.c` | host end of the message channel; the Pod's sealed identity from the host daemon |
-| `src/transport/dpu/worker_api.h` | what the proxy and the programs in `apps/` call |
+| `src/transport/dpu/worker_api.h` | what the proxy and the DMA benchmark (`bench/dma_bench`) call |
 | `src/transport/dpu/session.c` | DPU end of the message channel; one session per host process |
 | `src/transport/dpu/dispatcher.c` | the one thread that owns the sessions, places each new flow on a worker and opens and closes it there |
 | `src/transport/dpu/placement.c`, `flow_balance.c` | which worker a flow goes to; when it moves |

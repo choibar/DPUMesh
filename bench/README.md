@@ -6,7 +6,7 @@ their own scripts, are in [`measurement/`](../measurement/).
 
 | Benchmark | Measures | Needs |
 |---|---|---|
-| [`apps/dma_bench`](../apps/dma_bench) | the DMA path alone: host library ↔ DPU, no proxy, no gRPC | one host and its DPU |
+| [`dma_bench/`](dma_bench) | the DMA path alone: host library ↔ DPU, no proxy, no gRPC | one host and its DPU |
 | [`grpc/`](grpc/README.md) | 64-byte gRPC echo through the proxy, or over kernel TCP, in any language | one host and its DPU |
 | [`peer-e2e/`](peer-e2e/README.md) | gRPC between two nodes over RDMA | two hosts and DPUs, Kubernetes |
 | [`sf-identity/`](sf-identity/README.md) | nothing; it shows that each Pod is recognized by its own host SF | one host and its DPU, Kubernetes |
