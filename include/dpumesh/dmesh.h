@@ -11,98 +11,109 @@
 #include <stddef.h>
 #include <sys/types.h>
 
-#include "dmesh_common.h"
-
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-/* Internal transport context. */
-struct dpumesh_ctx;
+/* ===== Constants ===== */
+
+/* dmesh_qp_t.role: CLIENT connected, SERVER was accepted. A QP the application
+ * holds has no other. */
+#define DMESH_ROLE_FREE           0
+#define DMESH_ROLE_CLIENT         1
+#define DMESH_ROLE_SERVER         2
+#define DMESH_ROLE_SERVER_PENDING 3
+
+/* dmesh_qp_t.remote_pod of a client QP: the DPU selects the backend. The
+ * library sets no other of these. */
+#define DMESH_POD_BLANK  (-1)
+#define DMESH_POD_REMOTE (-2)
+#define DMESH_POD_ABORT  (-3)
+
+#define DMESH_PORT_BLANK 0
+#define DMESH_SVC_NONE   (-1)
+/* Accepted QPs have local ports from here up, connected ones below it. */
+#define DMESH_UPORT_BASE 32768
 
 /* ===== Handles ===== */
 
-/* One transport channel per process. */
+/* The library's own state of a channel and of a QP. */
+struct dmesh_context;
+struct dmesh_connection;
+
+/* The process's channel. */
 typedef struct dmesh_channel {
-    struct dpumesh_ctx *ctx;
-    int            block_size;  /* max contiguous alloc/post reservation */
+    struct dmesh_context *ctx;
+    int block_size; /* dmesh_post_max */
 } dmesh_channel_t;
 
-/* A QP's private wait set (internal). */
-struct dmesh_eq;
-
-/* One persistent full-duplex service byte stream. */
+/* One full-duplex byte stream. Only user_data may be written. */
 typedef struct dmesh_qp {
     dmesh_channel_t *ep;
-    struct dmesh_eq *eq;       /* its readiness fd and event state (internal) */
-    void     *user_data;       /* application-owned context */
-    int       role;            /* DMESH_ROLE_CLIENT (connect) | DMESH_ROLE_SERVER (accept) */
+    struct dmesh_connection *eq;
+    void *user_data; /* the application's */
+    int role;
 
-    /* addressing */
-    uint16_t  local_port;      /* my port (this conn's id) */
-    int16_t   dst_service;     /* peer service (the service connected to / caller's) */
-    int16_t   remote_pod;      /* SERVER: the DPU-facing peer pod (learned at accept),
-                                * or DMESH_POD_REMOTE when the peer is on another
-                                * node — a pod id is a node-local transport
-                                * identifier, so a remote peer has none, and the
-                                * reply routes from the DPU's conntrack instead.
-                                * CLIENT: always DMESH_POD_BLANK — the DPU selects the
-                                * backend, so the host never names one. */
-    uint16_t  remote_port;     /* SERVER: the peer uP (learned at accept); CLIENT: 0. */
-    /* Independent inbound and outbound close state. */
-    uint8_t   peer_closed;     /* INBOUND: the peer's FIN landed -> EOF (sticky) */
-    uint8_t   fin_sent;        /* OUTBOUND: our FIN is on the wire (sticky) */
-    uint16_t  seq;             /* per-QP outbound descriptor counter */
+    uint16_t local_port;
+    int16_t dst_service;  /* the library's id of the service: the one connected to, or
+                           * the one this process serves */
+    int16_t remote_pod;   /* client: DMESH_POD_BLANK, server: 0 */
+    uint16_t remote_port; /* client: DMESH_PORT_BLANK, server: a number for the
+                           * connection, which later ones use again */
 
-    /* inbound view (rx_slot>=0 => one fragment is held on the conn; the socket
-     * facade's partial-read cursor lives here too) */
-    int            rx_slot;    /* landing byte-offset in host RX buffer; -1 = none */
+    /* Each direction ends on its own, for good. */
+    uint8_t peer_closed; /* the end of the peer's stream was polled */
+    uint8_t fin_sent;    /* this side's stream has ended */
+    uint16_t seq;        /* sends so far; 0 = nothing was ever sent */
+
+    /* Unused, and part of the ABI: rx_slot is -1, the others are 0. Received
+     * bytes come with DMESH_EVENT_RECV alone. */
+    int rx_slot;
     const uint8_t *rx_buf;
-    uint32_t       rx_len;
-    uint32_t       rx_pos;
-
-    /* Outbound bytes live in the per-conn TX byte-ring (keyed by local_port);
-     * the conn holds no TX buffer state of its own. */
+    uint32_t rx_len;
+    uint32_t rx_pos;
 } dmesh_qp_t;
 
 /* ===== Events ===== */
 
 typedef enum {
-    DMESH_EVENT_RECV     = 1, /* one inbound byte-stream fragment; holds an RX credit */
-    DMESH_EVENT_RECV_FIN = 2, /* peer closed the conn (EOF); no credit held */
-    DMESH_EVENT_TX_READY = 3, /* an EAGAIN-blocked QP should retry dmesh_alloc */
-    DMESH_EVENT_TX_ERROR = 4, /* deferred buffered-tail submission failed */
-    DMESH_EVENT_PREPARE  = 5, /* migration: the DPU moves this client QP's stream;
-                               * open a spare stream to its target, the "ip:port"
-                               * in buf/len, then dmesh_spare_ready the spare */
-    DMESH_EVENT_SCALE    = 6, /* flow scaling: buf points to a dmesh_scale_t for
-                               * this client QP's target; answer with
-                               * dmesh_scale_ack on this QP */
+    /* Bytes arrived, as a fragment cut anywhere. The buffer is the caller's until
+     * dmesh_release_rx_buffer. */
+    DMESH_EVENT_RECV = 1,
+    /* The peer ended its stream. */
+    DMESH_EVENT_RECV_FIN = 2,
+    /* dmesh_alloc, which gave EAGAIN, should be tried again. */
+    DMESH_EVENT_TX_READY = 3,
+    /* The stream broke: later sends fail. Comes once. */
+    DMESH_EVENT_TX_ERROR = 4,
+    /* Migration: the DPU moves this client QP's stream. Open a spare stream to its
+     * target, the "ip:port" in buf/len, then call dmesh_spare_ready on the spare. */
+    DMESH_EVENT_PREPARE = 5,
+    /* Flow scaling: buf points to a dmesh_scale_t for this client QP's target.
+     * Answer with dmesh_scale_ack on this QP. */
+    DMESH_EVENT_SCALE = 6,
 } dmesh_event_type_t;
 
 /* A SCALE request: each client of target should keep count streams to it. The
  * DPU places one svc-to-svc pair's streams on distinct workers, so count
  * streams spread the pair's traffic over count DPU cores. */
 typedef struct dmesh_scale {
-    uint32_t token;      /* echoed by dmesh_scale_ack */
-    uint32_t count;      /* >= 1 */
-    char     target[24]; /* "ip:port", NUL-terminated */
+    uint32_t token;  /* for dmesh_scale_ack */
+    uint32_t count;  /* >= 1 */
+    char target[24]; /* "ip:port", NUL-terminated */
 } dmesh_scale_t;
 
 typedef struct dmesh_event {
-    dmesh_qp_t         *qp;       /* the QP polled (use qp->user_data for your
-                                   * per-conn context) */
-    dmesh_event_type_t  type;
-    const uint8_t      *buf;      /* RECV: points INTO the RX mmap (zero-copy); valid
-                                   * until dmesh_release_rx_buffer. PREPARE / SCALE:
-                                   * the request, valid until the QP's next poll.
-                                   * Else NULL. */
-    uint32_t            len;      /* RECV: byte-stream fragment length; PREPARE /
-                                   * SCALE: the request's size. Else 0. */
-    int32_t             _rx_token; /* internal release token; -1 = nothing held */
+    dmesh_qp_t *qp; /* the QP polled */
+    dmesh_event_type_t type;
+    /* RECV: the bytes, in registered memory, until dmesh_release_rx_buffer.
+     * PREPARE and SCALE: the request, until the QP's next poll. Else NULL and 0. */
+    const uint8_t *buf;
+    uint32_t len;
+    int32_t _rx_token; /* the library's; -1 = no buffer to release */
 } dmesh_event_t;
 
-/* ===== Channel: the process's listening socket (ibv_open_device + PD) ===== */
+/* ===== Channel: the process's listening socket ===== */
 
 /* Create a channel serving $DPUMESH_SERVICE, or "<pod ip>:$DPUMESH_PORT" when
  * only the port is set (a client with neither). NULL indicates failure. */
@@ -111,9 +122,10 @@ dmesh_channel_t *dmesh_create_channel(void);
 /* Destroy an idle channel. Returns EBUSY while a QP remains, changing nothing,
  * or while a receive buffer is still held, having stopped the channel: release
  * it and destroy again. Safe on NULL. */
-int dmesh_destroy_channel(dmesh_channel_t *s);
+int dmesh_destroy_channel(dmesh_channel_t *ch);
 
-int dmesh_post_max(dmesh_channel_t *s);    /* max length of one alloc/post (block size) */
+/* The longest message of one dmesh_alloc, in bytes. */
+int dmesh_post_max(dmesh_channel_t *ch);
 
 /* Readiness fd (an epoll set, level-triggered) of the channel's own work: the
  * session's control messages, keepalive and loss, and the streams the DPU
@@ -129,37 +141,45 @@ int dmesh_channel_fd(dmesh_channel_t *ch);
  * thread at a time. */
 dmesh_qp_t *dmesh_accept(dmesh_channel_t *ch);
 
-/* ===== QP: a connected socket (rdma_cm) ===== */
+/* ===== QP: a connected socket ===== */
 
 /* Connect a QP to a "<host>:<port>" service target: host is a Service DNS name
  * ("name" in this Pod's namespace, "name.namespace", or a full name) or an
- * IPv4 literal, port the Service port. Returns EINVAL (malformed target),
- * ENOENT (no such name), EAGAIN (DNS temporarily unavailable — retry), ENOSPC,
- * ENOMEM, EMFILE, or the session's errno after a transport loss. */
+ * IPv4 literal, port the Service port. Waits until the DPU has the stream open.
+ * Returns NULL with:
+ *   EINVAL     malformed target.
+ *   ENOENT     no such name.
+ *   EAGAIN     DNS is temporarily unavailable: retry.
+ *   ENOSPC     every stream, or every address the library can keep, is in use.
+ *   ENOMEM     no memory.
+ *   ETIMEDOUT  the DPU did not answer.
+ * or the error the DPU gave, or the session's errno after a transport loss. */
 dmesh_qp_t *dmesh_create_qp(dmesh_channel_t *ch, const char *target);
 
 /* Readiness fd (an epoll set, level-triggered): poll it, then call
- * dmesh_poll_qp() until it returns 0, which settles the fd and arms the
- * transport's doorbell for the next sleep. -1 when unavailable. */
+ * dmesh_poll_qp() until it returns 0, which settles the fd and arms it for
+ * the next sleep. -1 when the process had no fds left for it. */
 int dmesh_qp_fd(dmesh_qp_t *qp);
 
-/* Flush, send FIN, release RX credit, and destroy the QP and its fd. The
- * pointer is invalid on return. Defer destruction until the current poll
- * batch is fully dispatched. */
-int dmesh_destroy_qp(dmesh_qp_t *c);
+/* Wait until the DPU has everything that was sent, end the stream, and destroy
+ * the QP and its fd. The pointer is invalid on return: first finish with the
+ * events of the last poll. Receive buffers still held have to be released as
+ * before. Safe on NULL. */
+int dmesh_destroy_qp(dmesh_qp_t *qp);
 
-/* Discard unsent bytes, reset the connected stream, and destroy the QP. */
-int dmesh_abort_qp(dmesh_qp_t *c);
+/* The same without the wait: bytes the DPU does not have yet are lost. */
+int dmesh_abort_qp(dmesh_qp_t *qp);
 
-/* ===== Send (ibv_post_send) ===== */
+/* ===== Send ===== */
 
 /* Reserve `len` contiguous bytes in registered TX memory. A successful
  * reservation opens a transmit call that dmesh_post_send closes; the QP admits
  * no other transmit until then. Returns NULL with:
- *   EAGAIN   QP window or shared block pool exhausted. DMESH_EVENT_TX_READY is armed.
- *   EINVAL   invalid length or unestablished connection.
- *   EDEADLK  a transmit call is already open on this QP. */
-void *dmesh_alloc(dmesh_qp_t *c, uint32_t len);
+ *   EAGAIN   no room now; DMESH_EVENT_TX_READY tells when to retry.
+ *   EINVAL   invalid length.
+ *   EDEADLK  a transmit call is already open on this QP.
+ * or the errno of a broken stream. */
+void *dmesh_alloc(dmesh_qp_t *qp, uint32_t len);
 
 /* Commit bytes from the current dmesh_alloc() reservation, close the transmit
  * call and submit them at once, a partial transport batch included. `buf` must
@@ -168,17 +188,17 @@ void *dmesh_alloc(dmesh_qp_t *c, uint32_t len);
  * bytes committed for the next post or dmesh_flush. Ownership transfers to the
  * transport on success. A flow fault the transport reports later arrives once
  * as DMESH_EVENT_TX_ERROR and is sticky on the QP. */
-int dmesh_post_send(dmesh_qp_t *c, const void *buf, uint32_t len);
+int dmesh_post_send(dmesh_qp_t *qp, const void *buf, uint32_t len);
 
 /* Submit committed bytes a failed post left behind; a post submits its own,
  * so otherwise a no-op. A descriptor fault returns EBADMSG, an open transmit
  * call EDEADLK. */
-int dmesh_flush(dmesh_qp_t *c);
+int dmesh_flush(dmesh_qp_t *qp);
 
 /* ===== Event polling ===== */
 
 /* Nonblocking single-consumer poll of one QP. Returns up to max_events events,
- * 0 when empty, or EINVAL. Order is preserved across partial batches. A
+ * 0 when empty, or -1 with EINVAL. Order is preserved across partial batches. A
  * TX_ERROR event has no RX buffer and makes later TX calls fail with the
  * latched transport error. A lost transport session ends the process (exit
  * status 75); with DPUMESH_EXIT_ON_LOSS=0 this returns -1 with the session's
@@ -189,16 +209,16 @@ int dmesh_poll_qp(dmesh_qp_t *qp, dmesh_event_t *events, int max_events);
  * (native OPEN/READY completed and it is available to the reconnecting
  * client); the DPU then drains the stream the spare replaces. A binding may
  * additionally warm the application handshake before answering. */
-int dmesh_spare_ready(dmesh_qp_t *c);
+int dmesh_spare_ready(dmesh_qp_t *qp);
 
 /* Answer a SCALE event on the QP it came on: applied is how many of the
  * application's clients of the target now keep the requested count (0: none
  * can, e.g. no client uses a scaling-aware resolver). */
-int dmesh_scale_ack(dmesh_qp_t *c, uint32_t token, uint32_t applied);
+int dmesh_scale_ack(dmesh_qp_t *qp, uint32_t token, uint32_t applied);
 
 /* Release the zero-copy RX buffer held by a RECV event and invalidate event->buf.
  * Idempotent, valid after QP closure, and a no-op for other event types. */
-void dmesh_release_rx_buffer(dmesh_channel_t *s, dmesh_event_t *event);
+void dmesh_release_rx_buffer(dmesh_channel_t *ch, dmesh_event_t *event);
 
 #ifdef __cplusplus
 }

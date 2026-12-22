@@ -1,117 +1,105 @@
-/* Minimal native DPUmesh client. The hello-dpumesh Service replies
- * with the same byte stream, so this shows the complete application contract:
- * channel -> connected QP -> zero-copy receive -> ordered teardown. Like every
- * process, the client also waits on the channel's fd, whose work
- * dmesh_accept() does. */
-#define _GNU_SOURCE
+/* A DPUmesh client: sends one message to an echo service and prints the reply.
+ * It waits for the QP and for the channel, whose work dmesh_accept() does: every
+ * process does that, also one that accepts nothing. */
 #include <errno.h>
 #include <poll.h>
-#include <stdint.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <unistd.h>
 
 #include <dpumesh/dmesh.h>
 
-#define EVENT_BATCH 16
-#define REPLY_MAX   4096
+#define EVENT_BATCH     16
+#define MESSAGE_MAX     4096
+#define WAIT_TIMEOUT_MS 5000
 
-static int wait_fds(int channel_fd, int qp_fd)
+struct reply {
+    char bytes[MESSAGE_MAX];
+    size_t length;
+};
+
+static bool add_to_reply(struct reply *reply, const dmesh_event_t *event)
 {
-    struct pollfd pfd[2] = {
-        { .fd = channel_fd, .events = POLLIN },
-        { .fd = qp_fd, .events = POLLIN },
-    };
-    int rc;
-    do {
-        rc = poll(pfd, 2, 5000);
-    } while (rc < 0 && errno == EINTR);
-    if (rc <= 0)
-        return -1;
-    return 0;
+    if (event->len > sizeof(reply->bytes) - reply->length)
+        return false;
+    memcpy(reply->bytes + reply->length, event->buf, event->len);
+    reply->length += event->len;
+    return true;
 }
 
-/* The channel's work, then the QP's events. */
-static int drain(dmesh_channel_t *channel, dmesh_qp_t *qp,
-                 char *reply, size_t *reply_len)
+/* Waits for work and does it. Returns false when the stream or the channel
+ * failed, or nothing came in time. */
+static bool make_progress(dmesh_channel_t *channel, dmesh_qp_t *qp, struct reply *reply)
 {
-    if (dmesh_accept(channel) != NULL || errno != EAGAIN)
-        return -1;                       /* a client is offered no stream */
+    struct pollfd fds[] = {
+        {.fd = dmesh_channel_fd(channel), .events = POLLIN},
+        {.fd = dmesh_qp_fd(qp), .events = POLLIN},
+    };
     dmesh_event_t events[EVENT_BATCH];
-    int n;
-    while ((n = dmesh_poll_qp(qp, events, EVENT_BATCH)) > 0) {
-        for (int i = 0; i < n; i++) {
-            dmesh_event_t *event = &events[i];
-            if (event->type == DMESH_EVENT_RECV) {
-                if (event->len > REPLY_MAX - *reply_len) {
-                    dmesh_release_rx_buffer(channel, event);
-                    return -1;
-                }
-                memcpy(reply + *reply_len, event->buf, event->len);
-                *reply_len += event->len;
-                dmesh_release_rx_buffer(channel, event);
-            } else if (event->type == DMESH_EVENT_RECV_FIN ||
-                       event->type == DMESH_EVENT_TX_ERROR) {
-                return -1;
-            }
+    bool is_ok = true;
+    int count;
+
+    do {
+        count = poll(fds, 2, WAIT_TIMEOUT_MS);
+    } while (count < 0 && errno == EINTR);
+    if (count <= 0)
+        return false;
+    if (dmesh_accept(channel) != NULL || errno != EAGAIN)
+        return false;
+    /* Until it returns 0: only then does the fd wait for new events. */
+    while ((count = dmesh_poll_qp(qp, events, EVENT_BATCH)) > 0) {
+        for (int i = 0; i < count; ++i) {
+            if (events[i].type == DMESH_EVENT_RECV)
+                is_ok &= add_to_reply(reply, &events[i]);
+            else if (events[i].type == DMESH_EVENT_RECV_FIN ||
+                     events[i].type == DMESH_EVENT_TX_ERROR)
+                is_ok = false;
+            dmesh_release_rx_buffer(channel, &events[i]);
         }
     }
-    return n;
+    return is_ok && count == 0;
+}
+
+static bool exchange(dmesh_channel_t *channel, dmesh_qp_t *qp, const char *message)
+{
+    uint32_t length = (uint32_t)strlen(message);
+    struct reply reply = {.length = 0};
+    void *buffer;
+
+    while ((buffer = dmesh_alloc(qp, length)) == NULL)
+        if (errno != EAGAIN || !make_progress(channel, qp, &reply))
+            return false;
+    memcpy(buffer, message, length);
+    if (dmesh_post_send(qp, buffer, length) != 0)
+        return false;
+    while (reply.length < length)
+        if (!make_progress(channel, qp, &reply))
+            return false;
+    if (reply.length != length || memcmp(reply.bytes, message, length) != 0) {
+        fprintf(stderr, "the reply is not the message\n");
+        return false;
+    }
+    fwrite(reply.bytes, 1, reply.length, stdout);
+    return true;
 }
 
 int main(int argc, char **argv)
 {
-    const char *service = argc > 1 ? argv[1] : "echo-dpumesh:9095";
+    const char *target = argc > 1 ? argv[1] : "echo-dpumesh:9095";
     const char *message = argc > 2 ? argv[2] : "hello from DPUmesh\n";
-    size_t message_len = strlen(message), reply_len = 0;
-    char reply[REPLY_MAX];
-    int rc = 1;
+    size_t length = strlen(message);
 
-    if (getenv("DPUMESH_SERVICE") || message_len == 0 || message_len > REPLY_MAX) {
+    if (getenv("DPUMESH_SERVICE") != NULL || length == 0 || length > MESSAGE_MAX) {
         fprintf(stderr, "usage: env -u DPUMESH_SERVICE %s [host:port] [message]\n", argv[0]);
         return 2;
     }
-
     dmesh_channel_t *channel = dmesh_create_channel();
-    dmesh_qp_t *qp = channel ? dmesh_create_qp(channel, service) : NULL;
-    int channel_fd = channel ? dmesh_channel_fd(channel) : -1;
-    int qp_fd = qp ? dmesh_qp_fd(qp) : -1;
-    if (!channel || !qp || channel_fd < 0 || qp_fd < 0) {
-        perror("DPUmesh setup");
-        goto out;
-    }
-
-    void *tx;
-    while ((tx = dmesh_alloc(qp, (uint32_t)message_len)) == NULL) {
-        if (errno != EAGAIN || wait_fds(channel_fd, qp_fd) != 0 ||
-            drain(channel, qp, reply, &reply_len) < 0) {
-            perror("dmesh_alloc");
-            goto out;
-        }
-    }
-    memcpy(tx, message, message_len);
-    if (dmesh_post_send(qp, tx, (uint32_t)message_len) != 0 ||
-        dmesh_flush(qp) != 0) {
-        perror("DPUmesh send");
-        goto out;
-    }
-
-    while (reply_len < message_len) {
-        if (wait_fds(channel_fd, qp_fd) != 0 || drain(channel, qp, reply, &reply_len) < 0) {
-            fprintf(stderr, "DPUmesh reply timed out or failed\n");
-            goto out;
-        }
-    }
-    if (reply_len != message_len || memcmp(reply, message, message_len) != 0) {
-        fprintf(stderr, "echo reply did not match the request\n");
-        goto out;
-    }
-    fwrite(reply, 1, reply_len, stdout);
-    rc = 0;
-
-out:
+    dmesh_qp_t *qp = channel != NULL ? dmesh_create_qp(channel, target) : NULL;
+    bool is_ok = qp != NULL && exchange(channel, qp, message);
+    if (!is_ok)
+        fprintf(stderr, "no echo from %s: %s\n", target, strerror(errno));
     dmesh_destroy_qp(qp);
     dmesh_destroy_channel(channel);
-    return rc;
+    return is_ok ? 0 : 1;
 }
