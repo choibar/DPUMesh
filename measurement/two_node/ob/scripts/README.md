@@ -232,7 +232,7 @@ Pod IP가 생기기 전에도 할당된 claim을 게시하므로 DRA prepare가 
   4795는 기존 host-agent가 쓰는 4791과 분리한 DRA control 포트다.
 - PF0에서 `plan.json`의 `sf_per_node`만큼 사용 가능한 host SF(Redis 제외).
   기본 YAML에서는 jet1 3개, jet2 7개가 필요하다.
-  [SF fixture](../../../../bench/sf-identity/README.md)의 준비 절차를 따르되 PF0용으로
+  [배포 문서](../../../../deploy/README.md)의 준비 절차를 따르되 PF0용으로
   필요한 pool 크기를 준비한다.
   SF pool은 proxy와 DRA driver 시작 전에 준비한다. 이 sweep은 SF 하드웨어 pool을 생성하거나 삭제하지 않는다.
 - 각 Host의 `/opt/dpumesh-sf/lib/`에 현재 `feature/peer/per-node`의 Host library,
@@ -316,7 +316,7 @@ rapids4에서 제어 스크립트 실행
 rapids4에 현재 checkout을 준비한다. 실행에 필요한 소스는 다음과 같다.
 
 - `measurement/two_node/ob/config_inter.yaml`, `config_inter_scale.yaml`, `config_intra.yaml`, `scripts/`
-- `bench/peer-e2e/run-dpu.sh`, `bench/proxy-env.sh`, `control/controller/*.py`
+- `deploy/run-proxy.sh`, `bench/peer-e2e/run-dpu.sh`, `bench/proxy-env.sh`, `control/controller/*.py`
 
 OB W15 런타임 환경은 `scripts/dpumesh/runtime.py`의 설정과 현재 실험 plan으로 구성한다.
 

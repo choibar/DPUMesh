@@ -1,6 +1,6 @@
 #!/bin/bash
-# The fixture's base image: Ubuntu 24.04 plus this host's rdma-core user
-# libraries (the DOCA runtime links against them; Ubuntu's own rdma-core is
+# A base image for Pods that use DPUMesh: Ubuntu 24.04 plus this host's rdma-core
+# user libraries (the DOCA runtime links against them; Ubuntu's own rdma-core is
 # older than the one DOCA ships with). DOCA and the DPUMesh build are not in
 # the image: the DRA driver mounts them read-only through CDI. Imported into
 # containerd's k8s.io namespace on this node.

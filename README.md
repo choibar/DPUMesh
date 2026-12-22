@@ -13,6 +13,7 @@ file does; it also holds the code conventions.
 | `src/transport/` | host, DPU | The transport between host and DPU, and the only C code that uses DOCA. `common/`: what both sides share. `host/`: the host library's end. `dpu/`: the DPU's end. `device/`: the DPA kernels. `control/`: who a Pod is and what it may reach. `peer/`: flows between nodes. |
 | `linkerd2-proxy/` | DPU | The proxy: a fork of linkerd2-proxy (git submodule) whose `linkerd/doca` crate links the archives that `src/transport` builds. |
 | `control/` | cluster, host, DPU | The control plane's own programs. `controller/`: signs the topology and the service targets, one per cluster. `host/`: the host's daemon, and `dra/`, the driver that gives each Pod a function of its own. `dpu/`: receives the signed feeds. |
+| `deploy/` | cluster, host, DPU | [What the administrator does](deploy/README.md) before Pods can use DPUMesh, and the scripts for it. |
 | `examples/` | host | One working example per API. |
 | `tests/` | any | [`make test`](tests/README.md); needs no device. |
 | `bench/` | host, DPU | Benchmarks, from the DMA path alone to gRPC between nodes: [which one measures what](bench/README.md). |

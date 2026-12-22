@@ -1,7 +1,7 @@
 #!/bin/bash
 # Create and activate host-facing SFs (controller 1) on a BlueField-3 DPU.
 #
-#   sudo scripts/create_sf.sh -p <pf_index> -s <num_sf> [-o <first_sfnum>] [-d] [-n]
+#   sudo deploy/create-sfs.sh -p <pf_index> -s <num_sf> [-o <first_sfnum>] [-d] [-n]
 #
 #   -p  PF index (pfnum) the SFs hang off; the DPU PCI address is looked up
 #       from `mlxdevm port show` (the pcipf port with controller 1 pfnum <p>)

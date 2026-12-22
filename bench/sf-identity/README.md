@@ -12,7 +12,6 @@ daemon on the host vouches for it.
 | `control/dpu/feed_fetcher.py` | DPU | fetches the signed feeds from the controller over mTLS |
 | the proxy with `DMESH_FUNCTIONS=host-sf` | DPU | one control endpoint per host SF |
 | `control/host/dra` (`dpumesh-dra`) | host | offers the SFs, waits for the DPU before a Pod starts, and gives the container its SF's uverbs node, `DPUMESH_DEV` and read-only mounts of the runtime |
-| `scripts/create_sf.sh -R` | DPU | creates the SFs, without RoCE |
 
 When a Pod ends, the driver offers its SF again only after the DPU has confirmed the release, and the
 DPU never binds a released SF to the same Pod again. A reused SF therefore never carries the identity
@@ -24,27 +23,24 @@ How a request is authorized is in [`design/LINKERD.md`](../../design/LINKERD.md)
 
 | File | Runs on | Does |
 |---|---|---|
-| `setup-pki.sh`, `build-image.sh` | host | keys and certificates (`~/sf-identity-kit`), the Pods' base image |
-| `cluster.yaml` | cluster | namespaces, ServiceAccounts, roles and device classes |
-| `run-host.sh` | host | the controller and the DRA driver |
-| `run-dpu.sh` | DPU | the feed fetcher, the mock control plane and the proxy |
+| `run-host.sh` | host | the controller and the DRA driver of `deploy/`, in the background |
+| `run-dpu.sh` | DPU | the mock Linkerd control plane, then `deploy/run-proxy.sh` |
 | `pods.py` | host | prints the server and client Pods |
 
 ## Run
 
-The defaults are those of jet2 and its DPU.
+This is [`deploy/`](../../deploy/README.md) with the values of jet2 and its DPU, and mock Linkerd services.
 
-1. DPU: `sudo scripts/create_sf.sh -p 1 -s <n> -o 100 -R`. The host PF needs `PF_TOTAL_SF` and
-   `PF_SF_BAR_SIZE` in firmware. Create the SFs first: proxy and driver read the pool once.
+1. Firmware and SFs: steps 1 and 2 there.
 2. Host:
 
    ```sh
    make lib examples
    (cd integrations/grpc/go && go build -o ../../../build/bin/channel-bench ./cmd/channel-bench)
-   (cd control/host/dra && go build -o ~/sf-identity-kit/dpumesh-dra .)
-   bench/sf-identity/setup-pki.sh
-   bench/sf-identity/build-image.sh
-   kubectl apply -f bench/sf-identity/cluster.yaml
+   (cd control/host/dra && go build -o ../../../build/bin/dpumesh-dra .)
+   NODE=jet2 KIT=~/sf-identity-kit deploy/create-keys.sh
+   deploy/build-pod-image.sh
+   kubectl apply -f deploy/cluster.yaml
    bench/sf-identity/run-host.sh
    ```
 

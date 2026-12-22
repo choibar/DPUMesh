@@ -19,10 +19,10 @@ same flags and wire format, so any client can call any server
 
 ## On the DPU
 
-`build-dpu.sh` builds what these benchmarks run on the DPU. `proxy-env.sh` is the part their start
-scripts share: the proxy's environment with the **mock** Linkerd control plane (identity, destination and
-policy servers of the proxy repository), and starting those mocks. Against a real Linkerd control plane
-the proxy needs none of it: [`design/LINKERD.md`](../design/LINKERD.md).
+How DPUMesh itself is built and started is in [`deploy/`](../deploy/README.md); the benchmarks call those
+scripts. What they add is the **mock** Linkerd control plane (identity, destination and policy servers of
+the proxy repository): `build-dpu.sh` builds it, and `proxy-env.sh` starts it and gives the proxy its
+addresses.
 
 ## Recording a run
 

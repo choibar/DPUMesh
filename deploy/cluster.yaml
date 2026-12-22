@@ -1,5 +1,5 @@
-# Cluster objects of the SF identity fixture: the identities the controller and
-# the node DRA driver use, and the DeviceClass Pods request a host SF through.
+# Cluster objects of DPUMesh: the identities the controller and the DRA drivers
+# use, and the DeviceClass Pods request a host SF through.
 apiVersion: v1
 kind: Namespace
 metadata: {name: dpumesh-sf}

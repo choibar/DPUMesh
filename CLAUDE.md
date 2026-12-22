@@ -24,6 +24,9 @@ conventions: read it before writing code here):
 - `integrations/grpc/` — gRPC adapters over the host library, one directory per language.
 - `control/` — the control plane: `controller/` (one per cluster), `host/` (host daemon and DRA
   driver), `dpu/` (the DPU's feed clients). Run from the repository root: `python3 -m control.host.dpumeshd`.
+- `deploy/` — what an administrator runs to set DPUMesh up ([deploy/README.md](deploy/README.md)):
+  SFs, keys, controller, DRA driver, proxy. The benchmarks call these scripts; whatever a deployment
+  needs belongs here, not in `bench/`.
 - `bench/` — benchmarks ([bench/README.md](bench/README.md) says which one measures what). `dma_bench/`
   is a pair of C programs with its own meson project; the others drive the proxy and gRPC.
 - `legacy/` — old measurements, plans and benches, kept as records. Nothing builds or uses them.

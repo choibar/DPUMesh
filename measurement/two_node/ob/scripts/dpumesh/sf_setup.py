@@ -18,7 +18,7 @@ STATE_DIR = PurePosixPath('/var/lib/dpumesh-ob-dra-rapids4')
 
 
 def ensure_access():
-    fixture = REPO / 'bench/sf-identity/cluster.yaml'
+    fixture = REPO / 'deploy/cluster.yaml'
     for obj in yaml.safe_load_all(fixture.read_text()):
         kind = obj['kind']
         meta = obj['metadata']

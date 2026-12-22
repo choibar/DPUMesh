@@ -13,7 +13,7 @@ is the mock one of the proxy repository. How the inter-node path works is in
 | File | Runs on | Does |
 |---|---|---|
 | `../build-dpu.sh` | both DPUs | builds transport, proxy and mocks (DOCA 3.5) |
-| `run-dpu.sh` | both DPUs | the mocks and the proxy, in the foreground |
+| `run-dpu.sh` | both DPUs | the mocks, then `deploy/run-proxy.sh`, in the foreground |
 | `pods.py` | cluster admin | prints the client and server Pods and their Services |
 | `measure.py` | cluster admin | one measurement of the deployed fixture |
 | `fence_stats.py` | anywhere | summarizes the proxy's optional RDMA batch statistics |
@@ -28,7 +28,8 @@ is the mock one of the proxy repository. How the inter-node path works is in
 - **Pod registration.** Either host SFs ([`bench/sf-identity`](../sf-identity/README.md), the default)
   or, with `DMESH_FUNCTIONS=''` on the DPU, the PF with `python3 -m control.host.dpumeshd` on each host. `pods.py`
   makes Pods for the second one.
-- **IPsec.** One `dpumesh_crypto_owner` per NIC. Never start a second one on the same NIC.
+- **IPsec.** One `dpumesh_crypto_owner` per NIC ([`deploy/`](../../deploy/README.md#more-than-one-node)).
+  Never start a second one on the same NIC.
 
 ## `run-dpu.sh`
 
