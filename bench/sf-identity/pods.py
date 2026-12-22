@@ -10,7 +10,7 @@ registration. Nothing the Pod sets says who it is: the DPU names it by its SF.
 (non-root, no capability at all): the node's container runtime then has to
 grant an unlimited memlock (containerd LimitMEMLOCK=infinity).
 --channel requests the host agent's channel (dpumesh.io/channel, the
-sealed-registration path of dpumeshd --native-channels) instead of an SF: the
+sealed-registration path of dpumeshd) instead of an SF: the
 device plugin then hands the PF's uverbs node, the runtime mounts and the
 registration socket.
 

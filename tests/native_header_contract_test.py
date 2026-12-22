@@ -20,17 +20,29 @@ def main():
             binary = Path(directory) / "probe"
             command = shlex.split(os.environ.get(variable, default))
             command += [
-                "-x", language, f"-std={standard}", "-Wall", "-Wextra", "-Werror",
-                "-I", str(root / "include"), str(root / "tests/native_abi_probe.c"),
-                "-o", str(binary),
+                "-x",
+                language,
+                f"-std={standard}",
+                "-Wall",
+                "-Wextra",
+                "-Werror",
+                "-I",
+                str(root / "include"),
+                str(root / "tests/native_abi_probe.c"),
+                "-o",
+                str(binary),
             ]
             subprocess.run(command, check=True)
             actual = subprocess.check_output([str(binary)], text=True)
             if actual != expected:
-                diff = "".join(difflib.unified_diff(
-                    expected.splitlines(True), actual.splitlines(True),
-                    fromfile="native ABI reference (LP64)", tofile=language,
-                ))
+                diff = "".join(
+                    difflib.unified_diff(
+                        expected.splitlines(True),
+                        actual.splitlines(True),
+                        fromfile="native ABI reference (LP64)",
+                        tofile=language,
+                    )
+                )
                 raise SystemExit(diff)
             print(f"native_header_contract_test ({language}): PASS")
 

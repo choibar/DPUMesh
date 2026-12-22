@@ -9,8 +9,8 @@ export LD_LIBRARY_PATH="$root/lib:/usr/local/lib/dpumesh:${LD_LIBRARY_PATH:-}"
 : "${DPUMESH_PEER_RDMA_DEVICE:?verbs device}"
 : "${DPUMESH_PEER_GID_INDEX:?RoCE GID index}"
 export DMESH_PEER_REGISTRATION=1 DMESH_SHARDED=1
-# Serve dedicated host SFs by default. An explicit empty value keeps the
-# legacy host-agent/PF fixture available; a vhca list selects specific SFs.
+# Serve dedicated host SFs by default. An explicit empty value serves
+# Pods over the PF; a vhca list selects specific SFs.
 export DMESH_FUNCTIONS=${DMESH_FUNCTIONS-host-sf}
 export DMESH_NUM_WORKERS=${DMESH_NUM_WORKERS:-1}
 export DMESH_BUSY_POLL=${DMESH_BUSY_POLL:-0}
@@ -54,7 +54,6 @@ export LINKERD2_PROXY_INBOUND_DEFAULT_POLICY=all-unauthenticated
 export LINKERD2_PROXY_DOCA_DEV_PCI_ADDR=${DPU_PCI:-03:00.0}
 export LINKERD2_PROXY_DOCA_REP_PCI_ADDR=${REP_PCI:-0b:00.0}
 export LINKERD2_PROXY_DOCA_SERVER_NAME=DPUMesh0 LINKERD2_PROXY_CORES=1
-unset DMESH_NO_TEARDOWN
 run=${PEER_BENCH_RUN_DIR:-/run/dpumesh-runtime/native}
 mkdir -p "$run"
 for m in mock-identity mock-policy mock-destination; do

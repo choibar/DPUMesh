@@ -170,9 +170,6 @@ static void wire_boundaries(void)
     h.body_len = 8;
     h.handle = DMESH_PEER_HANDLE_OWNER_BIT;
     assert(peer_sec_data_encode(&h, wire) == -1);
-    uint8_t legacy[64] = {0};
-    memcpy(legacy, "DMSD", 4);
-    assert(peer_sec_data_decode(legacy, sizeof(legacy), &out) == -1);
 }
 
 static void control_backpressure(const struct dmesh_peer_pair *pair)
@@ -185,23 +182,23 @@ static void control_backpressure(const struct dmesh_peer_pair *pair)
         .frame_reserve = reserve, .frame_commit = commit, .frame_cancel = cancel};
     struct dmesh_peer_table table = {.transport = &transport};
     struct dmesh_peer_channel channel = {
-        .pair_scoped = 1, .pair_protocol = a, .conn = a, .state = DMESH_PEER_OPEN, .incarnation = 1};
-    channel.tx_frame = calloc(1, sizeof(struct dmesh_peer_msg_header) + DMESH_PEER_FRAME_MAX);
-    assert(channel.tx_frame);
+        .pair_protocol = a, .conn = a, .state = DMESH_PEER_OPEN, .incarnation = 1};
+    channel.blocked_body = calloc(1, DMESH_PEER_FRAME_MAX);
+    assert(channel.blocked_body);
     uint8_t previous[4];
     memcpy(previous, wire, sizeof(previous));
     blocked = 1;
     commits = 0;
-    assert(peer_carrier_send(&table, &channel, DMESH_PEER_MSG_STREAM_FIN, handle, NULL, 0) == 0);
-    assert(channel.tx_len && channel.tx_parts_type == DMESH_PEER_MSG_STREAM_FIN);
-    assert(peer_send_parts(&table, &channel, channel.tx_parts_type, handle, NULL, 0) == 1);
+    assert(peer_control_send(&table, &channel, DMESH_PEER_MSG_STREAM_FIN, handle, NULL, 0) == 0);
+    assert(channel.blocked_type == DMESH_PEER_MSG_STREAM_FIN);
+    assert(peer_control_post(&table, &channel, channel.blocked_type, handle, NULL, 0) == 1);
     assert(!commits && !memcmp(previous, wire, sizeof(previous)));
     blocked = 0;
-    assert(peer_send_parts(&table, &channel, channel.tx_parts_type, handle, NULL, 0) == 0);
+    assert(peer_control_post(&table, &channel, channel.blocked_type, handle, NULL, 0) == 0);
     assert(commits == 1);
     receive(b, 4);
     assert(message.type == DMESH_PEER_MSG_STREAM_FIN);
-    free(channel.tx_frame);
+    free(channel.blocked_body);
     peer_pair_protocol_free(a);
     peer_pair_protocol_free(b);
 }
@@ -216,7 +213,7 @@ int main(void)
     struct peer_pair_protocol *b = peer_pair_protocol_new(&pair, DMESH_PEER_HANDLE_OWNER_BIT);
     assert(a && b);
     uint32_t handle = DMESH_PEER_HANDLE_OWNER_BIT | 1;
-    struct dmesh_peer_channel channel = {.pair_scoped = 1, .pair_protocol = b, .handle_count = 1};
+    struct dmesh_peer_channel channel = {.pair_protocol = b, .handle_count = 1};
     channel.handles = calloc(1, sizeof(*channel.handles));
     assert(channel.handles);
     channel.handles[0] = (struct dmesh_peer_handle){.in_use = 1, .wire_handle = handle};

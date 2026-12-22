@@ -1,449 +1,376 @@
-#include <assert.h>
-#include <errno.h>
-#include <stdint.h>
+/* The send memory: what a reservation needs, how a stream takes, reuses and
+ * returns blocks, and how a sender that found no space learns of new space
+ * (DMESH_EVENT_TX_READY). The tests move the state by hand, without flows. */
+#include <pthread.h>
 #include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
 
-/* White-box coverage for the production EAGAIN -> TX_READY state machine. Keeping
- * the test at core level makes ACK and shared-pool transitions deterministic without
- * requiring a DPU or weakening the public API with test-only controls. */
-#include "../src/core/dmesh_core.c"
+#include "src/core/dmesh_core.c"
+#include "src/core/send_stream.c"
+#include "support/memory_flows.c"
 
-#define TEST_PORT 17
+#define BLOCK_MESSAGE (300u * 1024u) /* one fills a block: a second does not fit */
+#define MESSAGE_UNITS 38u            /* BLOCK_MESSAGE / SEND_UNIT_BYTES, rounded up */
 
-struct fixture {
-    struct dpumesh_ctx *ctx;
-    struct dmesh_port_slot *ports;
-    struct dmesh_eq *eq;
-    dmesh_channel_t channel;
-    dmesh_qp_t qp;
-    uint8_t dma[128];
-    uint32_t block_next[2];
-};
+static uint8_t *const memory = (uint8_t *)UINT64_C(0x10000000); /* never accessed */
 
-static void fixture_init(struct fixture *f, int pool_empty)
+/* A channel of which `count` connections have a QP. */
+static struct dmesh_context *open_context(uint32_t count)
 {
-    memset(f, 0, sizeof(*f));
-    f->ctx = calloc(1, sizeof(*f->ctx));
-    f->ports = calloc(TEST_PORT + 1, sizeof(*f->ports));
-    f->eq = calloc(1, sizeof(*f->eq));
-    assert(f->ctx != NULL && f->ports != NULL && f->eq != NULL);
+    struct dmesh_context *context = aligned_alloc(64, sizeof(*context));
 
-    f->ctx->slot_size = 16;
-    f->ctx->block_size = 64;
-    f->ctx->blocks_per_conn = 2;
-    f->ctx->su_depth = 8;       /* 2 blocks × 4 transport units/block */
-    f->ctx->recycle_reserve = 1;
-    f->ctx->n_blocks = 2;
-    f->ctx->dma_buffer = f->dma;
-    f->ctx->ports = f->ports;
-    f->ctx->block_next = f->block_next;
-    f->block_next[0] = 1;
-    f->block_next[1] = 2;
-    atomic_init(&f->ctx->block_free,
-                (uint_fast64_t)(pool_empty ? f->ctx->n_blocks : 0));
-    atomic_init(&f->ctx->pool_epoch, (uint_fast64_t)0);
-    atomic_init(&f->ctx->pool_waiter_count, (uint_fast32_t)0);
-    atomic_init(&f->ctx->pool_wait_cursor, (uint_fast32_t)0);
-    for (uint32_t i = 0; i < DMESH_PORT_WORDS; i++)
-        atomic_init(&f->ctx->pool_waiters[i], (uint_fast64_t)0);
-
-    f->channel.ctx = f->ctx;
-    f->eq->ch = &f->channel;
-    f->eq->notify_efd = -1;
-    atomic_init(&f->eq->events, 0u);
-    atomic_init(&f->eq->wants_notify, 0);
-
-    f->qp.ep = &f->channel;
-    f->qp.eq = f->eq;
-    f->qp.local_port = TEST_PORT;
-    struct dmesh_port_slot *psl = &f->ports[TEST_PORT];
-    psl->role = DMESH_ROLE_CLIENT;
-    psl->user = &f->qp;
-    psl->eq = f->eq;
-    atomic_init(&psl->tx_c, 0);
-    atomic_init(&psl->tx_s, 0);
-    for (int i = 0; i < TX_BLOCKS_PER_CONN; i++) {
-        psl->pblk[i] = -1;
-        atomic_init(&psl->blk_used[i], 0);
+    assert(context != NULL);
+    memset(context, 0, sizeof(*context));
+    context->channel.ctx = context;
+    pthread_mutex_init(&context->wake_lock, NULL);
+    send_pool_init(&context->pool, memory, wake_block_waiter, context);
+    for (uint32_t i = 0; i < DMESH_MAX_FLOWS; ++i) {
+        struct dmesh_connection *connection = &context->connections[i];
+        connection->context = context;
+        connection->flow_id = i + 1;
+        connection->event_fd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+        send_stream_init(&connection->stream);
+        if (i < count) {
+            connection->qp.eq = connection;
+            connection->has_waiter = true;
+            connection->state = CONNECTION_OPEN;
+        }
     }
-    atomic_init(&psl->tx_f, (uint_fast64_t)0);
-    atomic_init(&psl->su_head, (uint_fast16_t)0);
-    atomic_init(&psl->su_tail, (uint_fast16_t)0);
-    atomic_init(&psl->tx_wait_state, (uint_fast32_t)DMESH_TX_WAIT_IDLE);
-    atomic_init(&psl->tx_wait_reason, (uint_fast32_t)DMESH_TX_WAIT_NONE);
-    atomic_init(&psl->tx_wait_tail_blk, (uint_fast64_t)0);
-    atomic_init(&psl->tx_wait_tx_w, (uint_fast64_t)0);
-    atomic_init(&psl->tx_wait_pool_epoch, (uint_fast64_t)0);
-    atomic_init(&psl->tx_wait_su_tail, (uint_fast16_t)0);
+    return context;
 }
 
-static void fixture_destroy(struct fixture *f)
+static void close_context_of_test(struct dmesh_context *context)
 {
-    free(f->ports[TEST_PORT].su_seq);
-    free(f->ports[TEST_PORT].su_end);
-    free(f->ports[TEST_PORT].su_done);
-    if (f->eq->notify_efd >= 0) close(f->eq->notify_efd);
-    free(f->eq);
-    free(f->ports);
-    free(f->ctx);
+    for (uint32_t i = 0; i < DMESH_MAX_FLOWS; ++i)
+        close(context->connections[i].event_fd);
+    free(context);
 }
 
-static void *ready_from_other_thread(void *arg)
+static bool is_woken(struct dmesh_connection *connection)
 {
-    struct fixture *f = arg;
-    eq_raise(f->eq, DMESH_EQ_TX_READY, NULL);
+    uint64_t count;
+    return read(connection->event_fd, &count, sizeof(count)) == sizeof(count);
+}
+
+/* The poller gets one event, TX_READY, or none. */
+static bool takes_tx_ready(struct dmesh_connection *connection)
+{
+    dmesh_event_t events[4];
+    int count = take_events(connection, events, 4);
+    assert(count == 0 || (count == 1 && events[0].type == DMESH_EVENT_TX_READY &&
+                          events[0].qp == &connection->qp && events[0]._rx_token == -1));
+    return count == 1;
+}
+
+static uint32_t offset_of(const void *buffer)
+{
+    return (uint32_t)((const uint8_t *)buffer - memory);
+}
+
+/* Reserves, commits and submits a message; returns its number of units. */
+static uint32_t write_message(struct dmesh_connection *connection, uint32_t bytes)
+{
+    struct send_unit unit;
+    uint32_t units = 0;
+
+    assert(dmesh_alloc(&connection->qp, bytes) != NULL);
+    send_stream_commit(&connection->stream, bytes);
+    while (send_stream_next_unit(&connection->stream, &unit)) {
+        send_stream_unit_submitted(&connection->stream, &unit);
+        ++units;
+    }
+    return units;
+}
+
+static bool finds_no_space(struct dmesh_connection *connection, uint32_t bytes)
+{
+    errno = 0;
+    return dmesh_alloc(&connection->qp, bytes) == NULL && errno == EAGAIN;
+}
+
+/* The DPU copied everything up to `end`. */
+static void acknowledge(struct dmesh_connection *connection, uint32_t units, uint64_t end)
+{
+    handle_event(connection,
+                 &(struct dmesh_flow_event){.type = DMESH_FLOW_SENT, .sent = {units, end}});
+}
+
+/* ---- Units ---- */
+
+/* A copy of more than 128 bytes has to start aligned and to be a multiple of
+ * 128, so a unit ends aligned unless it is the last, and the message after that
+ * starts at the next aligned byte. */
+static void test_units(void)
+{
+    struct dmesh_context *context = open_context(1);
+    struct dmesh_connection *connection = &context->connections[0];
+    struct send_stream *stream = &connection->stream;
+    struct send_unit unit;
+    uint8_t *buffer = dmesh_alloc(&connection->qp, 20000);
+
+    assert(buffer == memory && !send_stream_next_unit(stream, &unit));
+    send_stream_commit(stream, 20000);
+    for (uint32_t offset = 0; offset < 16384; offset += SEND_UNIT_BYTES) {
+        assert(send_stream_next_unit(stream, &unit));
+        assert(unit.offset == offset && unit.bytes == SEND_UNIT_BYTES &&
+               unit.end == offset + SEND_UNIT_BYTES);
+        send_stream_unit_submitted(stream, &unit);
+    }
+    assert(send_stream_next_unit(stream, &unit) && unit.bytes == 20000 - 16384);
+    assert(unit.end == 20096);
+
+    /* A unit that is not submitted is the next one again. */
+    struct send_unit again;
+    assert(send_stream_next_unit(stream, &again) && again.offset == unit.offset &&
+           again.bytes == unit.bytes);
+    send_stream_unit_submitted(stream, &unit);
+    assert(!send_stream_next_unit(stream, &unit));
+    assert(offset_of(dmesh_alloc(&connection->qp, 100)) == 20096);
+
+    /* The acknowledgement may come before the sender noted the submission. */
+    acknowledge(connection, 3, 20096);
+    assert(!send_stream_is_in_flight(stream));
+    send_stream_commit(stream, 100);
+    assert(send_stream_next_unit(stream, &unit) && unit.bytes == 100);
+    acknowledge(connection, 1, unit.end);
+    send_stream_unit_submitted(stream, &unit);
+    assert(!send_stream_is_in_flight(stream) && stream->units_submitted == stream->units_freed);
+    close_context_of_test(context);
+}
+
+/* Two messages committed before the first is submitted go out together, and the
+ * second unit of an unaligned run is aligned. */
+static void test_units_after_failed_submission(void)
+{
+    struct dmesh_context *context = open_context(1);
+    struct dmesh_connection *connection = &context->connections[0];
+    struct send_stream *stream = &connection->stream;
+    struct send_unit unit;
+
+    assert(dmesh_alloc(&connection->qp, 100) == memory);
+    send_stream_commit(stream, 100);
+    assert(dmesh_alloc(&connection->qp, 9000) == memory + 100);
+    send_stream_commit(stream, 9000);
+    assert(send_stream_next_unit(stream, &unit) && unit.offset == 0 &&
+           unit.bytes == SEND_UNIT_BYTES);
+    send_stream_unit_submitted(stream, &unit);
+    assert(send_stream_next_unit(stream, &unit) && unit.offset == SEND_UNIT_BYTES &&
+           unit.bytes == 9100 - SEND_UNIT_BYTES);
+
+    /* A close drops what was not submitted. */
+    send_stream_discard(stream);
+    assert(!send_stream_next_unit(stream, &unit) && send_stream_is_in_flight(stream));
+    acknowledge(connection, 1, SEND_UNIT_BYTES);
+    assert(!send_stream_is_in_flight(stream));
+    close_context_of_test(context);
+}
+
+/* ---- Space ---- */
+
+/* The stream has all blocks it may have. A new one needs its first one free. */
+static void test_own_block(void)
+{
+    struct dmesh_context *context = open_context(1);
+    struct dmesh_connection *connection = &context->connections[0];
+    struct send_stream *stream = &connection->stream;
+
+    for (uint32_t i = 0; i < SEND_STREAM_BLOCKS; ++i)
+        assert(write_message(connection, BLOCK_MESSAGE) == MESSAGE_UNITS);
+    uint64_t written = stream->written;
+    assert(finds_no_space(connection, BLOCK_MESSAGE));
+    assert(connection->space_wait == SPACE_AWAITED && context->waiting_senders == 1);
+    assert(context->block_waiters == 0 && stream->written == written);
+
+    /* Copies within the first block do not free it. */
+    acknowledge(connection, 1, SEND_UNIT_BYTES);
+    assert(!takes_tx_ready(connection));
+    acknowledge(connection, MESSAGE_UNITS, SEND_BLOCK_BYTES + SEND_UNIT_BYTES);
+    assert(context->waiting_senders == 0);
+    assert(takes_tx_ready(connection) && !takes_tx_ready(connection)); /* once */
+    assert(connection->space_wait == SPACE_NOT_AWAITED);
+    /* The drain is the poller's own: it needs no wake. */
+    assert(!is_woken(connection));
+
+    /* The first block serves again. */
+    assert(offset_of(dmesh_alloc(&connection->qp, BLOCK_MESSAGE)) == 0);
+    close_context_of_test(context);
+}
+
+/* Every unit in flight has room in the flow's ring, or its bytes get none. */
+static void test_unit_limit(void)
+{
+    struct dmesh_context *context = open_context(1);
+    struct dmesh_connection *connection = &context->connections[0];
+    struct send_stream *stream = &connection->stream;
+
+    for (uint32_t i = 0; i < SEND_UNITS_IN_FLIGHT - 1; ++i)
+        assert(write_message(connection, 10) == 1);
+    assert(finds_no_space(connection, 2 * SEND_UNIT_BYTES)); /* needs two or three */
+    assert(write_message(connection, 10) == 1);
+    assert(connection->space_wait == SPACE_NOT_AWAITED); /* that one canceled the wait */
+    uint64_t written = stream->written;
+    assert(finds_no_space(connection, 1) && stream->written == written);
+    assert(connection->space_wait == SPACE_AWAITED && context->block_waiters == 0);
+    acknowledge(connection, 1, DMESH_FORWARD_ALIGNMENT);
+    assert(takes_tx_ready(connection));
+    assert(write_message(connection, 1) == 1);
+    close_context_of_test(context);
+}
+
+/* What is freed after the reservation failed and before the sender waits ends
+ * the wait at once. */
+static void test_space_freed_before_the_wait(void)
+{
+    struct dmesh_context *context = open_context(1);
+    struct dmesh_connection *connection = &context->connections[0];
+    struct send_shortage shortage;
+
+    for (uint32_t i = 0; i < SEND_UNITS_IN_FLIGHT; ++i)
+        (void)write_message(connection, 1);
+    assert(send_stream_reserve(&context->pool, &connection->stream, 1, &shortage) == NULL);
+    acknowledge(connection, 1, DMESH_FORWARD_ALIGNMENT);
+    wait_for_space(connection, &shortage);
+    assert(is_woken(connection) && takes_tx_ready(connection));
+
+    /* The same for a block that came back to the pool. */
+    shortage = (struct send_shortage){.freed = UINT64_MAX, .is_pool_empty = true};
+    wait_for_space(connection, &shortage);
+    assert(is_woken(connection) && takes_tx_ready(connection));
+    assert(context->waiting_senders == 0 && context->block_waiters == 0);
+    close_context_of_test(context);
+}
+
+/* Takes every block that is free. */
+static uint32_t empty_pool(struct dmesh_context *context, uint32_t *blocks)
+{
+    uint32_t count = 0;
+
+    while ((blocks[count] = take_block(&context->pool)) != SEND_BLOCKS)
+        ++count;
+    assert(send_pool_is_empty(&context->pool));
+    return count;
+}
+
+static void test_shared_pool(void)
+{
+    struct dmesh_context *context = open_context(3);
+    struct dmesh_connection *first = &context->connections[0];
+    struct dmesh_connection *second = &context->connections[1];
+    struct dmesh_connection *third = &context->connections[2];
+    uint32_t blocks[SEND_BLOCKS + 1];
+
+    assert(empty_pool(context, blocks) == SEND_BLOCKS);
+    assert(finds_no_space(first, 8) && finds_no_space(second, 8));
+    assert(context->waiting_senders == 2 && context->block_waiters == 3);
+    (void)is_woken(first); /* a waiter has every poller look for copied bytes */
+    (void)is_woken(second);
+
+    /* A block is for one sender. */
+    return_block(&context->pool, blocks[5]);
+    assert(first->space_wait == SPACE_FREED && is_woken(first));
+    assert(second->space_wait == SPACE_AWAITED && !is_woken(second));
+    assert(context->waiting_senders == 1);
+    return_block(&context->pool, blocks[6]);
+    assert(second->space_wait == SPACE_FREED && is_woken(second));
+    assert(context->waiting_senders == 0 && context->block_waiters == 0);
+
+    /* A sender that retries before it polls finds the space, and no event is
+     * left over. */
+    assert(offset_of(dmesh_alloc(&first->qp, 8)) == blocks[6] * SEND_BLOCK_BYTES);
+    assert(!takes_tx_ready(first) && takes_tx_ready(second));
+
+    /* A sender whose wait was canceled does not use up a block's wake. */
+    assert(offset_of(dmesh_alloc(&second->qp, 8)) == blocks[5] * SEND_BLOCK_BYTES);
+    assert(finds_no_space(third, 8));
+    cancel_space_wait(third);
+    assert(context->block_waiters == 0);
+    atomic_fetch_or(&context->block_waiters, flow_bit(third->flow_id));
+    return_block(&context->pool, blocks[7]);
+    assert(third->space_wait == SPACE_NOT_AWAITED && context->block_waiters == 0);
+    close_context_of_test(context);
+}
+
+/* A failed reservation leaves the stream as it was, also when the message did
+ * not fit the rest of a block. The pool is empty, but the stream's own first
+ * block can come free too, and ends the wait. */
+static void test_empty_pool_and_own_block(void)
+{
+    struct dmesh_context *context = open_context(1);
+    struct dmesh_connection *connection = &context->connections[0];
+    struct send_stream *stream = &connection->stream;
+    uint32_t blocks[SEND_BLOCKS + 1];
+
+    assert(write_message(connection, BLOCK_MESSAGE) == MESSAGE_UNITS);
+    (void)empty_pool(context, blocks);
+    uint64_t written = stream->written;
+    assert(finds_no_space(connection, BLOCK_MESSAGE));
+    assert(stream->written == written && stream->committed == written &&
+           stream->submitted == written && stream->end_block == 1);
+    assert(context->block_waiters == flow_bit(1));
+    acknowledge(connection, MESSAGE_UNITS, written);
+    assert(takes_tx_ready(connection) && context->block_waiters == 0);
+    assert(dmesh_alloc(&connection->qp, BLOCK_MESSAGE) == memory);
+    close_context_of_test(context);
+}
+
+/* A stream keeps one freed block and returns the others; at its end it returns
+ * all. */
+static void test_blocks_return(void)
+{
+    struct dmesh_context *context = open_context(1);
+    struct dmesh_connection *connection = &context->connections[0];
+    struct send_stream *stream = &connection->stream;
+    uint32_t blocks[SEND_BLOCKS + 1];
+
+    for (uint32_t i = 0; i < 4; ++i)
+        (void)write_message(connection, BLOCK_MESSAGE);
+    acknowledge(connection, 4 * MESSAGE_UNITS, stream->submitted);
+    (void)write_message(connection, BLOCK_MESSAGE); /* starts over in the kept block */
+    assert(stream->end_block - stream->first_block == 1 &&
+           stream->spare_block == NO_SPARE_BLOCK);
+    acknowledge(connection, MESSAGE_UNITS, stream->submitted);
+    send_stream_return_blocks(&context->pool, stream);
+    assert(empty_pool(context, blocks) == SEND_BLOCKS);
+    close_context_of_test(context);
+}
+
+/* ---- Wakes ---- */
+
+static void *return_a_block(void *context)
+{
+    return_block(&((struct dmesh_context *)context)->pool, 0);
     return NULL;
 }
 
-/* While its poller drains, an EQ's own events stay off its eventfd (the
- * poller takes them next), but another thread's raise still writes it:
- * dropping that one would leave the EQ asleep until the backstop. */
-static void test_drain_quiets_only_its_own_thread(void)
+/* The wake that another thread's block is worth is not lost while the poller
+ * drains. */
+static void test_wake_from_other_thread(void)
 {
-    struct fixture f;
-    fixture_init(&f, 0);
-    f.eq->notify_efd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
-    assert(f.eq->notify_efd >= 0);
-    atomic_store(&f.eq->wants_notify, 1);
-    atomic_store(&f.ports[TEST_PORT].tx_wait_state, DMESH_TX_WAIT_READY);
+    struct dmesh_context *context = open_context(1);
+    struct dmesh_connection *connection = &context->connections[0];
+    uint32_t blocks[SEND_BLOCKS + 1];
+    pthread_t thread;
 
-    eq_raise(f.eq, DMESH_EQ_TX_READY, f.eq);
-    uint64_t value = 0;
-    assert(read(f.eq->notify_efd, &value, sizeof(value)) == -1);
-    assert(errno == EAGAIN);
-    assert(dpumesh_qp_take(&f.qp, DMESH_EQ_TX_READY) == 1);
-
-    atomic_store(&f.ports[TEST_PORT].tx_wait_state, DMESH_TX_WAIT_READY);
-    pthread_t other;
-    assert(pthread_create(&other, NULL, ready_from_other_thread, &f) == 0);
-    assert(pthread_join(other, NULL) == 0);
-    assert(read(f.eq->notify_efd, &value, sizeof(value)) == sizeof(value));
-    assert(value == 1);
-    assert(dpumesh_qp_take(&f.qp, DMESH_EQ_TX_READY) == 1);
-    fixture_destroy(&f);
-}
-
-static void fill_qp_window(struct fixture *f)
-{
-    struct dmesh_port_slot *psl = &f->ports[TEST_PORT];
-    psl->tx_w = 128;
-    atomic_store_explicit(&psl->tx_c, 128, memory_order_relaxed);
-    atomic_store_explicit(&psl->tx_s, 128, memory_order_relaxed);
-    psl->tail_blk = 0;
-    psl->head_blk_next = 2;
-    psl->nblk_owned = 2;
-    psl->pblk[0] = 0;
-    psl->pblk[1] = 1;
-}
-
-static void test_qp_window_wakes_at_block_reclaim(void)
-{
-    struct fixture f;
-    fixture_init(&f, 1);
-    fill_qp_window(&f);
-
-    errno = 0;
-    assert(dpumesh_tx_reserve(f.ctx, TEST_PORT, 8) == NULL);
-    assert(errno == EAGAIN);
-    struct dmesh_port_slot *psl = &f.ports[TEST_PORT];
-    assert(atomic_load(&psl->tx_wait_state) == DMESH_TX_WAIT_ARMED);
-    assert(atomic_load(&psl->tx_wait_reason) == DMESH_TX_WAIT_QP_RECLAIM);
-
-    /* An ACK within the same physical block does not make a new block admissible. */
-    psl->su_seq[0] = 1;
-    psl->su_end[0] = 32;
-    psl->su_done[0] = 0;
-    psl->su_seq[1] = 2;
-    psl->su_end[1] = 64;
-    psl->su_done[1] = 0;
-    atomic_store(&psl->su_head, (uint_fast16_t)2);
-    tx_reclaim_ack(f.ctx, TEST_PORT, 1, NULL);
-    assert(atomic_load(&psl->tx_wait_state) == DMESH_TX_WAIT_ARMED);
-    assert(!(atomic_load(&f.eq->events) & DMESH_EQ_TX_READY));
-
-    /* Crossing the block boundary produces exactly one EQ event. */
-    tx_reclaim_ack(f.ctx, TEST_PORT, 2, NULL);
-    assert(atomic_load(&psl->tx_wait_state) == DMESH_TX_WAIT_READY);
-    assert(atomic_load(&f.eq->events) & DMESH_EQ_TX_READY);
-    assert(dpumesh_qp_take(&f.qp, DMESH_EQ_TX_READY) == 1);
-    assert(dpumesh_qp_take(&f.qp, DMESH_EQ_TX_READY) == 0);
-    assert(atomic_load(&psl->tx_wait_state) == DMESH_TX_WAIT_IDLE);
-    fixture_destroy(&f);
-}
-
-static void test_out_of_order_ack_waits_for_contiguous_prefix(void)
-{
-    struct fixture f;
-    fixture_init(&f, 0);
-    struct dmesh_port_slot *psl = &f.ports[TEST_PORT];
-    uint8_t *buf = dpumesh_tx_reserve(f.ctx, TEST_PORT, 32);
-    assert(buf != NULL);
-    assert(dpumesh_tx_commit(f.ctx, TEST_PORT, buf, 32) == 0);
-    size_t moff;
-    uint32_t len;
-    assert(dpumesh_tx_next_send(f.ctx, TEST_PORT, &moff, &len) == 1 && len == 16);
-    dpumesh_tx_track(f.ctx, TEST_PORT, 100, len);
-    assert(dpumesh_tx_next_send(f.ctx, TEST_PORT, &moff, &len) == 1 && len == 16);
-    dpumesh_tx_track(f.ctx, TEST_PORT, 101, len);
-
-    tx_reclaim_ack(f.ctx, TEST_PORT, 101, NULL);       /* later engine finishes first */
-    assert(atomic_load(&psl->tx_f) == 0);
-    assert(atomic_load(&psl->su_tail) == 0);
-    tx_reclaim_ack(f.ctx, TEST_PORT, 100, NULL);
-    assert(atomic_load(&psl->tx_f) == 32);
-    assert(atomic_load(&psl->su_tail) == 2);
-    tx_reclaim_ack(f.ctx, TEST_PORT, 101, NULL);       /* stale duplicate */
-    assert(atomic_load(&psl->tx_f) == 32);
-    fixture_destroy(&f);
-}
-
-static void test_ack_tracking_precedes_forward_publication(void)
-{
-    struct fixture f;
-    fixture_init(&f, 0);
-    struct dmesh_port_slot *psl = &f.ports[TEST_PORT];
-    uint8_t *buf = dpumesh_tx_reserve(f.ctx, TEST_PORT, 16);
-    assert(buf != NULL);
-    assert(dpumesh_tx_commit(f.ctx, TEST_PORT, buf, 16) == 0);
-    size_t moff;
-    uint32_t len;
-    assert(dpumesh_tx_next_send(f.ctx, TEST_PORT, &moff, &len) == 1);
-
-    dpumesh_tx_track(f.ctx, TEST_PORT, 700, len);
-    tx_reclaim_ack(f.ctx, TEST_PORT, 700, NULL);
-    assert(atomic_load(&psl->tx_f) == 16);
-    assert(atomic_load(&psl->su_head) == atomic_load(&psl->su_tail));
-    fixture_destroy(&f);
-}
-
-static void test_failed_forward_publication_rolls_back_tracking(void)
-{
-    struct fixture f;
-    fixture_init(&f, 0);
-    struct dmesh_port_slot *psl = &f.ports[TEST_PORT];
-    uint8_t *buf = dpumesh_tx_reserve(f.ctx, TEST_PORT, 16);
-    assert(buf != NULL);
-    assert(dpumesh_tx_commit(f.ctx, TEST_PORT, buf, 16) == 0);
-    size_t first_moff, retry_moff;
-    uint32_t len;
-    assert(dpumesh_tx_next_send(f.ctx, TEST_PORT, &first_moff, &len) == 1);
-    dpumesh_tx_track(f.ctx, TEST_PORT, 701, len);
-    assert(dpumesh_tx_untrack(f.ctx, TEST_PORT, 701, len) == 0);
-    assert(atomic_load(&psl->tx_s) == 0);
-    assert(atomic_load(&psl->su_head) == atomic_load(&psl->su_tail));
-    assert(dpumesh_tx_next_send(f.ctx, TEST_PORT, &retry_moff, &len) == 1);
-    assert(retry_moff == first_moff);
-    fixture_destroy(&f);
-}
-
-static void test_send_unit_fifo_never_overwrites_unacked_entries(void)
-{
-    struct fixture f;
-    fixture_init(&f, 0);
-    struct dmesh_port_slot *psl = &f.ports[TEST_PORT];
-    assert(tx_tracking_ensure(f.ctx, psl) == 0);
-
-    for (uint16_t seq = 100; seq < 108; seq++)
-        assert(dpumesh_tx_track(f.ctx, TEST_PORT, seq, 1) == 0);
-    assert(atomic_load(&psl->su_head) == 8);
-    assert(atomic_load(&psl->su_tail) == 0);
-
-    uint16_t first_seq = psl->su_seq[0];
-    uint64_t first_end = psl->su_end[0];
-    errno = 0;
-    assert(dpumesh_tx_track(f.ctx, TEST_PORT, 108, 1) == -1);
-    assert(errno == EAGAIN);
-    assert(atomic_load(&psl->su_head) == 8);
-    assert(psl->su_seq[0] == first_seq && psl->su_end[0] == first_end);
-
-    tx_reclaim_ack(f.ctx, TEST_PORT, 100, NULL);
-    assert(atomic_load(&psl->su_tail) == 1);
-    assert(dpumesh_tx_track(f.ctx, TEST_PORT, 108, 1) == 0);
-    assert(atomic_load(&psl->su_head) == 9);
-    assert(psl->su_seq[0] == 108);
-    fixture_destroy(&f);
-}
-
-static void test_send_unit_pressure_wakes_after_ack(void)
-{
-    struct fixture f;
-    fixture_init(&f, 0);
-    struct dmesh_port_slot *psl = &f.ports[TEST_PORT];
-    assert(tx_tracking_ensure(f.ctx, psl) == 0);
-
-    /* Seven data cells fill the data budget; the eighth is reserved for an
-     * ordered close marker. A new allocation parks without mutating tx_w. */
-    for (uint16_t seq = 1; seq <= 7; seq++)
-        assert(dpumesh_tx_track(f.ctx, TEST_PORT, seq, 0) == 0);
-    errno = 0;
-    assert(dpumesh_tx_reserve(f.ctx, TEST_PORT, 8) == NULL);
-    assert(errno == EAGAIN);
-    assert(atomic_load(&psl->tx_wait_state) == DMESH_TX_WAIT_ARMED);
-    assert(atomic_load(&psl->tx_wait_reason) == DMESH_TX_WAIT_SU_RECLAIM);
-    assert(psl->tx_w == 0);
-
-    tx_reclaim_ack(f.ctx, TEST_PORT, 1, NULL);
-    assert(atomic_load(&psl->tx_wait_state) == DMESH_TX_WAIT_READY);
-    assert(dpumesh_qp_take(&f.qp, DMESH_EQ_TX_READY) == 1);
-    assert(dpumesh_tx_reserve(f.ctx, TEST_PORT, 8) == f.dma);
-    fixture_destroy(&f);
-}
-
-static void test_arm_recheck_closes_lost_wakeup(void)
-{
-    struct fixture f;
-    fixture_init(&f, 1);
-    fill_qp_window(&f);
-    struct dmesh_port_slot *psl = &f.ports[TEST_PORT];
-
-    /* Model an ACK that wins immediately before ARMED is published. The arm-side
-     * snapshot recheck must queue readiness without waiting for another ACK. */
-    atomic_store(&psl->tx_f, (uint_fast64_t)64);
-    tx_wait_arm(f.ctx, psl, TEST_PORT, DMESH_TX_WAIT_QP_RECLAIM);
-    assert(atomic_load(&psl->tx_wait_state) == DMESH_TX_WAIT_READY);
-    assert(dpumesh_qp_take(&f.qp, DMESH_EQ_TX_READY) == 1);
-    fixture_destroy(&f);
-}
-
-static void test_shared_pool_return_and_direct_retry(void)
-{
-    struct fixture f;
-    fixture_init(&f, 1);
-    struct dmesh_port_slot *psl = &f.ports[TEST_PORT];
-
-    errno = 0;
-    assert(dpumesh_tx_reserve(f.ctx, TEST_PORT, 8) == NULL);
-    assert(errno == EAGAIN);
-    assert(atomic_load(&psl->tx_wait_reason) == DMESH_TX_WAIT_SHARED_POOL);
-    assert(atomic_load(&f.ctx->pool_waiter_count) == 1);
-
-    block_pool_return(f.ctx, 0);
-    assert(atomic_load(&psl->tx_wait_state) == DMESH_TX_WAIT_READY);
-    assert(atomic_load(&f.eq->events) & DMESH_EQ_TX_READY);
-
-    /* Polling applications may retry first. Success consumes the block and cancels
-     * the queued event: taking it finds the QP no longer READY, preserving
-     * one-shot semantics. */
-    assert(dpumesh_tx_reserve(f.ctx, TEST_PORT, 8) == f.dma);
-    assert(atomic_load(&psl->tx_wait_state) == DMESH_TX_WAIT_IDLE);
-    assert(dpumesh_qp_take(&f.qp, DMESH_EQ_TX_READY) == 0);
-    assert(!(atomic_load(&f.eq->events) & DMESH_EQ_TX_READY));
-    fixture_destroy(&f);
-}
-
-static void test_pool_eagain_does_not_commit_padding(void)
-{
-    struct fixture f;
-    fixture_init(&f, 1);
-    struct dmesh_port_slot *psl = &f.ports[TEST_PORT];
-    psl->tx_w = 60;
-    atomic_store_explicit(&psl->tx_c, 60, memory_order_relaxed);
-    atomic_store_explicit(&psl->tx_s, 60, memory_order_relaxed);
-    psl->head_blk_next = 1;
-    psl->nblk_owned = 1;
-    psl->pblk[0] = 0;
-    atomic_store_explicit(&psl->blk_used[0], 60, memory_order_relaxed);
-
-    /* The 8-byte message needs padding into a new block, but the pool is empty.
-     * EAGAIN must leave the logical write head untouched so retry is a no-op. */
-    errno = 0;
-    assert(dpumesh_tx_reserve(f.ctx, TEST_PORT, 8) == NULL);
-    assert(errno == EAGAIN);
-    assert(psl->tx_w == 60 &&
-           atomic_load_explicit(&psl->tx_c, memory_order_relaxed) == 60 &&
-           atomic_load_explicit(&psl->tx_s, memory_order_relaxed) == 60);
-    assert(psl->head_blk_next == 1 && psl->pblk[0] == 0);
-    fixture_destroy(&f);
-}
-
-static void test_default_four_mib_window_and_dynamic_fifo(void)
-{
-    struct dpumesh_ctx *ctx = calloc(1, sizeof(*ctx));
-    struct dmesh_port_slot *ports = calloc(TEST_PORT + 1, sizeof(*ports));
-    uint8_t *dma = calloc(1, 4u * 1024u * 1024u);
-    uint32_t *next = calloc(8, sizeof(*next));
-    assert(ctx && ports && dma && next);
-
-    ctx->slot_size = 8192;
-    ctx->block_size = 512 * 1024;
-    ctx->blocks_per_conn = 8;
-    ctx->su_depth = 8192;
-    ctx->recycle_reserve = 1;
-    ctx->n_blocks = 8;
-    ctx->dma_buffer = dma;
-    ctx->ports = ports;
-    ctx->block_next = next;
-    for (int i = 0; i < 8; i++) next[i] = (uint32_t)(i + 1);
-    atomic_init(&ctx->block_free, (uint_fast64_t)0);
-    atomic_init(&ctx->pool_epoch, (uint_fast64_t)0);
-    for (uint32_t i = 0; i < DMESH_PORT_WORDS; i++)
-        atomic_init(&ctx->pool_waiters[i], (uint_fast64_t)0);
-
-    struct dmesh_port_slot *psl = &ports[TEST_PORT];
-    psl->role = DMESH_ROLE_CLIENT;
-    atomic_init(&psl->tx_c, 0);
-    atomic_init(&psl->tx_s, 0);
-    for (int i = 0; i < TX_BLOCKS_PER_CONN; i++) {
-        psl->pblk[i] = -1;
-        atomic_init(&psl->blk_used[i], 0);
-    }
-    atomic_init(&psl->tx_f, (uint_fast64_t)0);
-    atomic_init(&psl->su_head, (uint_fast16_t)0);
-    atomic_init(&psl->su_tail, (uint_fast16_t)0);
-    atomic_init(&psl->tx_wait_state, (uint_fast32_t)DMESH_TX_WAIT_IDLE);
-    atomic_init(&psl->tx_wait_reason, (uint_fast32_t)DMESH_TX_WAIT_NONE);
-
-    for (int i = 0; i < 8; i++) {
-        uint8_t *buf = dpumesh_tx_reserve(ctx, TEST_PORT, 512 * 1024);
-        assert(buf != NULL);
-        assert(dpumesh_tx_commit(ctx, TEST_PORT, buf, 512 * 1024) == 0);
-    }
-    assert(psl->tx_w == 4u * 1024u * 1024u);
-    errno = 0;
-    assert(dpumesh_tx_reserve(ctx, TEST_PORT, 1) == NULL);
-    assert(errno == EAGAIN);
-
-    size_t moff;
-    uint32_t len;
-    for (uint16_t seq = 1; seq <= 512; seq++) {
-        assert(dpumesh_tx_next_send(ctx, TEST_PORT, &moff, &len) == 1);
-        assert(len == 8192);
-        assert(dpumesh_tx_track(ctx, TEST_PORT, seq, len) == 0);
-    }
-    assert(dpumesh_tx_next_send(ctx, TEST_PORT, &moff, &len) == 0);
-    assert(atomic_load(&psl->su_head) == 512);
-
-    /* Once the complete 512 KiB prefix is acknowledged, the next reserve recycles
-     * that extent while the remaining 3.5 MiB stays in flight. */
-    for (uint16_t seq = 1; seq <= 64; seq++)
-        tx_reclaim_ack(ctx, TEST_PORT, seq, NULL);
-    assert(atomic_load(&psl->tx_f) == 512u * 1024u);
-    assert(dpumesh_tx_reserve(ctx, TEST_PORT, 1) != NULL);
-
-    free(psl->su_seq);
-    free(psl->su_end);
-    free(psl->su_done);
-    free(next);
-    free(dma);
-    free(ports);
-    free(ctx);
+    (void)empty_pool(context, blocks);
+    assert(finds_no_space(connection, 8));
+    (void)is_woken(connection);
+    connection->is_draining = true;
+    assert(pthread_create(&thread, NULL, return_a_block, context) == 0);
+    assert(pthread_join(thread, NULL) == 0);
+    assert(is_woken(connection) && takes_tx_ready(connection));
+    close_context_of_test(context);
 }
 
 int main(void)
 {
-    test_qp_window_wakes_at_block_reclaim();
-    test_out_of_order_ack_waits_for_contiguous_prefix();
-    test_ack_tracking_precedes_forward_publication();
-    test_failed_forward_publication_rolls_back_tracking();
-    test_send_unit_fifo_never_overwrites_unacked_entries();
-    test_send_unit_pressure_wakes_after_ack();
-    test_arm_recheck_closes_lost_wakeup();
-    test_shared_pool_return_and_direct_retry();
-    test_pool_eagain_does_not_commit_padding();
-    test_default_four_mib_window_and_dynamic_fifo();
-    test_drain_quiets_only_its_own_thread();
+    test_units();
+    test_units_after_failed_submission();
+    test_own_block();
+    test_unit_limit();
+    test_space_freed_before_the_wait();
+    test_shared_pool();
+    test_empty_pool_and_own_block();
+    test_blocks_return();
+    test_wake_from_other_thread();
     puts("native_writable_test: PASS");
     return 0;
 }

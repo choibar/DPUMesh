@@ -8,7 +8,7 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
-#include "src/transport/peer/peer_authority.h"
+#include "src/transport/control/peer_authority.h"
 
 #define A "aaaaaaaa-1234-1234-1234-123456789abc"
 #define B "bbbbbbbb-1234-1234-1234-123456789abc"
@@ -40,7 +40,7 @@ static enum dmesh_topology_result parse(const char *records)
     char body[4096];
     int n = snprintf(body, sizeof(body), "version=1\n%s", records);
     struct dmesh_topology_tables *tables = NULL;
-    enum dmesh_topology_result result = dmesh_topology_parse(body, (size_t)n, NULL, &tables);
+    enum dmesh_topology_result result = dmesh_topology_parse(body, (size_t)n, &tables);
     dmesh_topology_tables_free(tables);
     return result;
 }
@@ -62,7 +62,7 @@ static void parse_cases(void)
 
     char body[] = "version=1\nfunction=node-b,7," B ",pod-b,-\nfunction=node-a,305," A ",pod-a,svc-a\n";
     struct dmesh_topology_tables *tables = NULL;
-    assert(dmesh_topology_parse(body, strlen(body), NULL, &tables) == DMESH_TOPOLOGY_ADOPTED);
+    assert(dmesh_topology_parse(body, strlen(body), &tables) == DMESH_TOPOLOGY_ADOPTED);
     const struct dmesh_gen_function *fn = dmesh_topology_function(tables, "node-a", 305);
     assert(fn && !strcmp(fn->pod_uid, A) && !strcmp(fn->pod_name, "pod-a") &&
            !strcmp(fn->service_name, "svc-a"));

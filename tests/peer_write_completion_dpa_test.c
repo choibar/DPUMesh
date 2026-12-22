@@ -401,7 +401,7 @@ static void immediate_counters(void)
     assert(!l->failed && l->tx_head == (UINT64_C(1) << 32) + 12);
     immediate_completion(s, q, 0, 12); /* Duplicate credit is harmless. */
     assert(!l->failed && q->status[0].head == l->tx_head);
-    /* Raw H2 fragments need not contain a complete 4B legacy DATA header. */
+    /* Raw H2 fragments need not contain a complete 4-byte DATA header. */
     for (uint32_t bytes = 1; bytes <= 3; bytes++) {
         uint64_t tail = l->rx_tail;
         immediate_completion(s, q, bytes, (uint32_t)tail + bytes);

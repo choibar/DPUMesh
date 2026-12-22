@@ -7,7 +7,8 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
-#include "src/transport/peer/peer_authority.h"
+#include "src/transport/control/peer_authority.h"
+#include "tests/support/registration_seal.h"
 
 static const char *uid = "12345678-1234-1234-1234-123456789abc";
 static EVP_PKEY *signer;
@@ -42,9 +43,9 @@ static void assertion(struct dmesh_registration_assertion_msg *out,
     struct dmesh_workload_identity *id = &out->identity;
     id->type = DMESH_IDENTITY_TYPE;
     id->version = DMESH_IDENTITY_VERSION;
-    dmesh_wire_put_u64_le(id->issued_at_le, 100);
-    dmesh_wire_put_u64_le(id->expires_at_le, 130);
-    dmesh_wire_put_u64_le(id->channel_generation_le, 1);
+    dmesh_wire_put_le(id->issued_at_le, sizeof(id->issued_at_le), 100);
+    dmesh_wire_put_le(id->expires_at_le, sizeof(id->expires_at_le), 130);
+    dmesh_wire_put_le(id->channel_generation_le, sizeof(id->channel_generation_le), 1);
     memset(id->daemon_incarnation, 3, 16);
     memcpy(id->nonce, nonce, 32);
     strcpy(id->cluster_id, "cluster-a");
@@ -56,7 +57,7 @@ static void assertion(struct dmesh_registration_assertion_msg *out,
     strcpy(id->container_name, "client");
     memset(id->container_id, 'a', 64);
     strcpy(id->pod_ip, "10.1.0.2");
-    assert(dmesh_registration_seal(key, out) == 0);
+    seal_registration(out, key);
 }
 
 int main(void)
@@ -120,7 +121,7 @@ int main(void)
     unsigned cursor = 0;
     assert(peer_authority_retiring(a, &cursor, &r));
     assert(r.session_id == 1 && r.session_epoch == 1);
-    assert(peer_authority_pod(old, uid)->ip_be == 0x0a010002);
+    assert(peer_authority_pod(old, uid)->ip == 0x0a010002);
     assert(peer_authority_tables(old)->version == 1);
 
     bytes = document(doc, 1, 1, "10.1.0.2");
@@ -134,8 +135,9 @@ int main(void)
 
     nonce[0]++;
     assertion(&reg, key, nonce);
-    dmesh_wire_put_u64_le(reg.identity.channel_generation_le, 2);
-    assert(!dmesh_registration_seal(key, &reg));
+    dmesh_wire_put_le(reg.identity.channel_generation_le,
+                      sizeof(reg.identity.channel_generation_le), 2);
+    seal_registration(&reg, key);
     assert(!peer_authority_register(a, 1, 2, key, nonce, 110, &reg));
     assert(peer_authority_retired_done(a, 1, 1) == ENOENT);
     assert(peer_authority_session(a, 1, 2, &r));

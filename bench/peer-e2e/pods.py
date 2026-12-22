@@ -55,7 +55,7 @@ def main():
     p.add_argument('--host-path', default='/opt/dpumesh-native-migration')
     p.add_argument('--host-pci', required=True)
     p.add_argument('--host-cpus', default='4-11')
-    # The channel allocation (dpumeshd --native-channels --pci-addr ...
+    # The channel allocation (dpumeshd --pci-addr ...
     # --library-mount <native dir>:/opt/native --library-mount /opt/mellanox)
     # then supplies the uverbs node and runtime: no privilege, no host path.
     p.add_argument('--unprivileged', action='store_true')

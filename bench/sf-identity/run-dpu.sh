@@ -21,7 +21,7 @@ install -m 600 "$KIT/pki/dpu-server.key" "$KIT/pki/node.key" "$ETC/"
 install -m 600 "$KIT"/controller-pub/*.key "$ETC/controller-pub/"
 install -m 644 "$KIT/node-static.pub" "$ETC/"
 
-# MODE=agent: the host agent (dpumeshd --native-channels) relays the feeds
+# MODE=agent: the host agent (dpumeshd) relays the feeds
 # to the receiver and seals each PF session's Pod; no SF endpoints.
 if [ "${MODE:-sf}" = agent ]; then
     python3 "$root/dpu/feed_receiver.py" --bind "$LOCAL_ADDRESS" --port 4788 --root "$ETC/feeds" \

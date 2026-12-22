@@ -1,880 +1,848 @@
-/* Host-only contract coverage for the LD_PRELOAD/native boundary. The production
- * shim is included directly so the test exercises its real POSIX state machine;
- * native calls are deterministic fakes and require no DOCA device. */
-#define DMESH_PRELOAD_TEST 1
-#include "../src/facade/dmesh_preload.c"
-
+/* The preload façade over a scripted native API: the façade's source is included,
+ * so that the tests see its sockets, and no device is needed. */
 #include <assert.h>
-#include <stdatomic.h>
 
-static dmesh_channel_t fake_channel = {
-    .block_size = 4,
-};
+#include "src/facade/dmesh_preload.c"
+
+/* ---- The native API ---- */
+
+static dmesh_channel_t fake_channel = {.block_size = 4};
 static dmesh_qp_t fake_qp = {
     .ep = &fake_channel,
     .role = DMESH_ROLE_CLIENT,
     .local_port = 7,
 };
-static uint8_t fake_reservation[64];
-static uint8_t fake_posted[256];
-static atomic_int fake_alloc_calls;
-static atomic_int fake_fail_allocs;
-static atomic_int fake_fail_forever;
-static atomic_int fake_post_calls;
-static atomic_int fake_flush_calls;
-static atomic_int fake_fail_fin;
-static atomic_int fake_inflight;
-static atomic_int fake_release_calls;
-static atomic_int fake_kick_calls;
-static atomic_int fake_poll_active;
-static atomic_int fake_poll_max_active;
-static atomic_int fake_poll_delay_us;
-static atomic_int fake_destroy_calls;
-static atomic_int fake_destroy_during_poll;
-static size_t fake_posted_len;
-static dmesh_event_t fake_events[16];
-static int fake_event_count;
-static int fake_event_pos;
 
-static void fake_reset(void) {
-    atomic_store(&fake_alloc_calls, 0);
-    atomic_store(&fake_fail_allocs, 0);
-    atomic_store(&fake_fail_forever, 0);
-    atomic_store(&fake_post_calls, 0);
-    atomic_store(&fake_flush_calls, 0);
-    atomic_store(&fake_fail_fin, 0);
-    atomic_store(&fake_inflight, 0);
-    atomic_store(&fake_release_calls, 0);
-    atomic_store(&fake_kick_calls, 0);
-    atomic_store(&fake_poll_active, 0);
-    atomic_store(&fake_poll_max_active, 0);
-    atomic_store(&fake_poll_delay_us, 0);
-    atomic_store(&fake_destroy_calls, 0);
-    atomic_store(&fake_destroy_during_poll, 0);
-    fake_posted_len = 0;
-    fake_event_count = 0;
-    fake_event_pos = 0;
-    memset(fake_posted, 0, sizeof(fake_posted));
+static atomic_int allocs, posts, releases, wakes, destroys;
+static atomic_int allocs_to_fail;
+static atomic_bool fails_every_alloc, fails_fin;
+static atomic_int active_polls, most_active_polls, poll_delay_us;
+static atomic_bool was_destroyed_during_poll;
+static uint8_t reservation[64];
+static uint8_t posted[256];
+static size_t posted_bytes;
+static dmesh_event_t events_to_poll[16];
+static int event_count, next_event;
+static int served_port = -1;
+static uint32_t meshed_ip; /* network order; 0 = nothing is meshed */
+static uint16_t meshed_port;
+
+int dmesh_served_port(void)
+{
+    return served_port;
 }
 
-/* ---- Native API fakes required by the included production shim. ---- */
-static int fake_listen_port = -1;
-static uint32_t fake_mesh_ip;       /* net order; 0 = nothing is meshed */
-static uint16_t fake_mesh_port;
-int dmesh_config_listen_port(void) { return fake_listen_port; }
-int dmesh_resolve_addr_via(dpumesh_ctx_t *ctx, uint32_t ip_net,
-                           uint16_t port_host) {
-    (void)ctx;
-    if (fake_mesh_ip && ip_net == fake_mesh_ip && port_host == fake_mesh_port)
+int dmesh_target_member(uint32_t ip, uint16_t port)
+{
+    if (meshed_ip != 0 && ip == meshed_ip && port == meshed_port)
         return 7;
     errno = ENOENT;
     return -1;
 }
-void dmesh_resolve_invalidate(uint32_t ip_net, uint16_t port_host) {
-    (void)ip_net; (void)port_host;
+
+void dmesh_target_invalidate(uint32_t ip, uint16_t port)
+{
+    (void)ip;
+    (void)port;
 }
-dmesh_channel_t *dmesh_create_channel(void) { return &fake_channel; }
-int dmesh_destroy_channel(dmesh_channel_t *channel) { (void)channel; return 0; }
-int dmesh_channel_fd(dmesh_channel_t *channel) { (void)channel; return -1; }
-dmesh_qp_t *dmesh_accept(dmesh_channel_t *channel) {
-    (void)channel; errno = EAGAIN; return NULL;
+
+dmesh_channel_t *dmesh_create_channel(void)
+{
+    return &fake_channel;
 }
-/* A real fd, so a connected socket can be watched. */
-static int fake_qp_efd = -1;
-int dmesh_qp_fd(dmesh_qp_t *qp) {
-    (void)qp;
-    if (fake_qp_efd < 0) fake_qp_efd = eventfd(0, EFD_CLOEXEC);
-    return fake_qp_efd;
-}
-void dpumesh_qp_kick_pending(dmesh_qp_t *qp) {
-    (void)qp;
-    atomic_fetch_add(&fake_kick_calls, 1);
-}
-dmesh_qp_t *dmesh_qp_open(dmesh_channel_t *channel, int service) {
-    (void)channel; (void)service; return &fake_qp;
-}
-int dmesh_destroy_qp(dmesh_qp_t *qp) {
-    (void)qp;
-    atomic_fetch_add(&fake_destroy_calls, 1);
-    if (atomic_load(&fake_poll_active) != 0)
-        atomic_store(&fake_destroy_during_poll, 1);
+
+int dmesh_destroy_channel(dmesh_channel_t *destroyed)
+{
+    (void)destroyed;
     return 0;
 }
-int dmesh_abort_qp(dmesh_qp_t *qp) { (void)qp; return 0; }
-int dmesh_send_fin(dmesh_qp_t *qp) {
+
+int dmesh_channel_fd(dmesh_channel_t *of)
+{
+    (void)of;
+    return -1;
+}
+
+dmesh_qp_t *dmesh_accept(dmesh_channel_t *of)
+{
+    (void)of;
+    errno = EAGAIN;
+    return NULL;
+}
+
+/* A real fd, so that a connected socket can be watched. */
+int dmesh_qp_fd(dmesh_qp_t *qp)
+{
+    static int fd = -1;
+
     (void)qp;
-    if (atomic_load(&fake_fail_fin)) {
-        errno = EIO;
-        return -1;
-    }
+    if (fd < 0)
+        fd = eventfd(0, EFD_CLOEXEC);
+    return fd;
+}
+
+void dmesh_qp_wake_if_pending(dmesh_qp_t *qp)
+{
+    (void)qp;
+    ++wakes;
+}
+
+dmesh_qp_t *dmesh_qp_open(dmesh_channel_t *of, int service_id)
+{
+    assert(of == &fake_channel && service_id == 7);
+    return &fake_qp;
+}
+
+int dmesh_destroy_qp(dmesh_qp_t *qp)
+{
+    (void)qp;
+    ++destroys;
+    if (active_polls != 0)
+        was_destroyed_during_poll = true;
     return 0;
 }
-int dmesh_poll_qp(dmesh_qp_t *qp, dmesh_event_t *events, int max_events) {
+
+int dmesh_abort_qp(dmesh_qp_t *qp)
+{
     (void)qp;
-    int active = atomic_fetch_add(&fake_poll_active, 1) + 1;
-    int maximum = atomic_load(&fake_poll_max_active);
-    while (active > maximum &&
-           !atomic_compare_exchange_weak(&fake_poll_max_active, &maximum, active)) {}
-    int delay = atomic_load(&fake_poll_delay_us);
-    if (delay > 0) usleep((useconds_t)delay);
-    int n = 0;
-    while (n < max_events && fake_event_pos < fake_event_count)
-        events[n++] = fake_events[fake_event_pos++];
-    atomic_fetch_sub(&fake_poll_active, 1);
-    return n;
+    return 0;
 }
-void *dmesh_alloc(dmesh_qp_t *qp, uint32_t len) {
+
+int dmesh_send_fin(dmesh_qp_t *qp)
+{
     (void)qp;
-    atomic_fetch_add(&fake_alloc_calls, 1);
-    int failures = atomic_load(&fake_fail_allocs);
+    errno = EIO;
+    return fails_fin ? -1 : 0;
+}
+
+int dmesh_poll_qp(dmesh_qp_t *qp, dmesh_event_t *events, int max_events)
+{
+    int active = ++active_polls;
+    int most = most_active_polls;
+    int count = 0;
+
+    assert(qp == &fake_qp);
+    while (active > most && !atomic_compare_exchange_weak(&most_active_polls, &most, active))
+        ;
+    if (poll_delay_us > 0)
+        usleep((useconds_t)poll_delay_us);
+    while (count < max_events && next_event < event_count)
+        events[count++] = events_to_poll[next_event++];
+    --active_polls;
+    return count;
+}
+
+void *dmesh_alloc(dmesh_qp_t *qp, uint32_t len)
+{
+    int failures = allocs_to_fail;
+
+    assert(qp == &fake_qp && len <= sizeof(reservation));
+    ++allocs;
     while (failures > 0 &&
-           !atomic_compare_exchange_weak(&fake_fail_allocs, &failures, failures - 1)) {}
-    if (failures > 0 || atomic_load(&fake_fail_forever)) {
+           !atomic_compare_exchange_weak(&allocs_to_fail, &failures, failures - 1))
+        ;
+    if (failures > 0 || fails_every_alloc) {
         errno = EAGAIN;
         return NULL;
     }
-    assert(len <= sizeof(fake_reservation));
-    return fake_reservation;
+    return reservation;
 }
-int dmesh_post_send(dmesh_qp_t *qp, const void *buf, uint32_t len) {
+
+int dmesh_post_send(dmesh_qp_t *qp, const void *buf, uint32_t len)
+{
     (void)qp;
-    assert(buf == fake_reservation);
-    assert(fake_posted_len + len <= sizeof(fake_posted));
-    memcpy(fake_posted + fake_posted_len, buf, len);
-    fake_posted_len += len;
-    atomic_fetch_add(&fake_post_calls, 1);
+    assert(buf == reservation && posted_bytes + len <= sizeof(posted));
+    memcpy(posted + posted_bytes, buf, len);
+    posted_bytes += len;
+    ++posts;
     return 0;
 }
-int dmesh_flush(dmesh_qp_t *qp) {
-    (void)qp;
-    atomic_fetch_add(&fake_flush_calls, 1);
-    atomic_store(&fake_inflight, 1);
-    return 0;
-}
-int dmesh_tx_inflight(dmesh_qp_t *qp) {
-    (void)qp;
-    return atomic_load(&fake_inflight);
-}
-void dmesh_release_rx_buffer(dmesh_channel_t *channel, dmesh_event_t *event) {
-    (void)channel;
-    if (event && event->_rx_token >= 0) {
-        event->_rx_token = -1;
-        atomic_fetch_add(&fake_release_calls, 1);
-    }
+
+void dmesh_release_rx_buffer(dmesh_channel_t *of, dmesh_event_t *event)
+{
+    assert(of == &fake_channel && event->_rx_token >= 0);
+    event->_rx_token = -1;
+    ++releases;
 }
 
-static pfd_t *test_pfd(void) {
-    pfd_t *e = pfd_new(&fake_qp);
-    assert(e != NULL);
-    fake_qp.user_data = e;
-    g_ch = &fake_channel;
-    return e;
+/* ---- Helpers ---- */
+
+static struct mesh_socket *new_test_socket(void)
+{
+    allocs = posts = releases = wakes = destroys = 0;
+    allocs_to_fail = 0;
+    fails_every_alloc = fails_fin = false;
+    active_polls = most_active_polls = poll_delay_us = 0;
+    was_destroyed_during_poll = false;
+    posted_bytes = 0;
+    event_count = next_event = 0;
+    channel = &fake_channel;
+    struct mesh_socket *sock = new_socket(&fake_qp, AF_INET);
+    assert(sock != NULL);
+    return sock;
 }
 
-static void test_pfd_free(pfd_t *e) {
-    release_rx_list(e->rx_head);
-    real_close(e->sigfd);
-    real_close(e->efd);
-    pthread_mutex_destroy(&e->tx_mu);
-    pthread_mutex_destroy(&e->mu);
-    free(e);
-    fake_qp.user_data = NULL;
+static void free_test_socket(struct mesh_socket *sock)
+{
+    release_fragments(sock->first_fragment);
+    assert(sock->references == 1);
+    discard_socket(sock);
 }
 
-static int fd_ready(pfd_t *e, short events) {
-    struct pollfd p = { .fd = e->efd, .events = events };
-    int n = poll(&p, 1, 0);
-    return n > 0 && (p.revents & events) != 0;
+/* A descriptor of the application. */
+static int new_fd(struct mesh_socket *sock)
+{
+    int fd = track_fd(sock, real_dup(sock->app_end));
+
+    assert(fd >= 0);
+    return fd;
 }
 
-/* The dispatcher's pass over one woken QP. */
-static void drain(pfd_t *e) {
-    int failed;
-    (void)dispatcher_drain_qp(e, NULL, 0, &failed);
-    assert(!failed);
-}
-
-static void fake_emit_event(dmesh_event_type_t type, dmesh_qp_t *qp) {
-    assert(fake_event_count < (int)(sizeof(fake_events) /
-                                         sizeof(fake_events[0])));
-    fake_events[fake_event_count++] = (dmesh_event_t){
-        .qp = qp,
-        .type = type,
-        ._rx_token = -1,
-    };
-}
-
-static void test_native_chunking_delegates_batching(void) {
-    fake_reset();
-    pfd_t *e = test_pfd();
-    const char payload[] = "abcdefghij";
-    assert(shim_send(e, payload, sizeof(payload) - 1, 0) ==
-           (ssize_t)(sizeof(payload) - 1));
-    assert(atomic_load(&fake_alloc_calls) == 3);
-    assert(atomic_load(&fake_post_calls) == 3);
-    assert(atomic_load(&fake_flush_calls) == 0);
-    assert(fake_posted_len == sizeof(payload) - 1);
-    assert(memcmp(fake_posted, payload, sizeof(payload) - 1) == 0);
-    test_pfd_free(e);
-}
-
-/* A gather write fills each reservation across iovec boundaries: [3,5,2]
- * bytes with a 4-byte post limit are 4+4+2, not one post per element. */
-static void test_writev_gathers_across_iovecs(void) {
-    fake_reset();
-    pfd_t *e = test_pfd();
-    struct iovec iov[] = {
-        { (void *)"abc", 3 }, { (void *)"", 0 }, { (void *)"defgh", 5 }, { (void *)"ij", 2 },
-    };
-    assert(shim_send_iov(e, iov, 4, 0) == 10);
-    assert(atomic_load(&fake_alloc_calls) == 3);
-    assert(atomic_load(&fake_post_calls) == 3);
-    assert(fake_posted_len == 10);
-    assert(memcmp(fake_posted, "abcdefghij", 10) == 0);
-    test_pfd_free(e);
-}
-
-/* A reservation refused with EAGAIN consumes no iovec bytes: the retry after
- * TX_READY sends the whole stream exactly once, in order. */
-static void test_writev_eagain_keeps_cursor(void) {
-    fake_reset();
-    pfd_t *e = test_pfd();
-    struct iovec iov[] = { { (void *)"head", 4 }, { (void *)"payload", 7 } };
-    atomic_store(&fake_fail_allocs, 1);
-    errno = 0;
-    assert(shim_send_iov(e, iov, 2, MSG_DONTWAIT) == -1);
-    assert(errno == EAGAIN);
-    assert(fake_posted_len == 0);
-    fake_emit_event(DMESH_EVENT_TX_READY, &fake_qp);
-    drain(e);
-    assert(shim_send_iov(e, iov, 2, MSG_DONTWAIT) == 11);
-    assert(fake_posted_len == 11);
-    assert(memcmp(fake_posted, "headpayload", 11) == 0);
-    test_pfd_free(e);
-}
-
-/* Drops a table entry that a socket call installed, without a dispatcher. */
-static void untrack_fd(int fd) {
-    pfd_t *e = pfd_get(fd);
-    assert(e);
-    pthread_mutex_lock(&g_tbl_mu);
-    g_fds[fd] = NULL;
-    e->active_ops--;
-    pthread_mutex_unlock(&g_tbl_mu);
+/* What close() does, without the dispatcher. */
+static void drop_fd(int fd)
+{
+    pthread_mutex_lock(&table_lock);
+    assert(sockets[fd] != NULL);
+    --sockets[fd]->descriptors;
+    sockets[fd] = NULL;
+    pthread_mutex_unlock(&table_lock);
     real_close(fd);
-    pfd_unwatch(e);
-    test_pfd_free(e);
 }
 
-/* A dual-stack client connects to an IPv4 service through a v4-mapped IPv6
- * address; it is meshed like an AF_INET connect, and its names read back in
- * the socket's own family. A native IPv6 destination stays kernel TCP. */
-static void test_connect_v4_mapped_ipv6_is_meshed(void) {
-    fake_reset();
-    g_ch = &fake_channel;
-    g_epfd = epoll_create1(EPOLL_CLOEXEC);
-    assert(g_epfd >= 0);
-    assert(inet_pton(AF_INET, "10.99.1.1", &fake_mesh_ip) == 1);
-    fake_mesh_port = 3550;
-    /* Nonblocking, so a connect that escapes to kernel TCP fails the test
-     * instead of waiting on an unroutable address. */
-    int fd = socket(AF_INET6, SOCK_STREAM | SOCK_NONBLOCK, 0);
-    assert(fd >= 0);
-    struct sockaddr_in6 to = { .sin6_family = AF_INET6, .sin6_port = htons(3550) };
-    assert(inet_pton(AF_INET6, "::ffff:10.99.1.1", &to.sin6_addr) == 1);
-    assert(connect(fd, (struct sockaddr *)&to, sizeof to) == 0);
-    pfd_t *e = pfd_get(fd);
-    assert(e && e->conn == &fake_qp && e->family == AF_INET6);
-    pfd_put(e);
-    struct sockaddr_in6 peer;
-    socklen_t len = sizeof peer;
-    assert(getpeername(fd, (struct sockaddr *)&peer, &len) == 0);
-    assert(len == sizeof peer && peer.sin6_family == AF_INET6 && ntohs(peer.sin6_port) == 3550);
-    assert(IN6_IS_ADDR_V4MAPPED(&peer.sin6_addr) &&
-           memcmp(&peer.sin6_addr.s6_addr[12], &fake_mesh_ip, 4) == 0);
-    int value = 0;
-    len = sizeof value;
-    assert(getsockopt(fd, SOL_SOCKET, SO_DOMAIN, &value, &len) == 0 && value == AF_INET6);
-    len = sizeof value;
-    assert(getsockopt(fd, SOL_SOCKET, SO_PROTOCOL, &value, &len) == 0 && value == IPPROTO_TCP);
-    untrack_fd(fd);
+/* For a socket that an intercepted call made. */
+static struct mesh_socket *peek_socket(int fd)
+{
+    struct mesh_socket *sock = get_socket(fd);
 
-    int kfd = socket(AF_INET6, SOCK_STREAM, 0);
-    struct sockaddr_in6 native = { .sin6_family = AF_INET6, .sin6_port = htons(3550),
-                                   .sin6_addr = IN6ADDR_LOOPBACK_INIT };
-    (void)connect(kfd, (struct sockaddr *)&native, sizeof native);   /* refused: kernel TCP */
-    assert(pfd_get(kfd) == NULL);
-    real_close(kfd);
-    fake_mesh_ip = 0;
-    real_close(g_epfd);
-    g_epfd = -1;
+    assert(sock != NULL);
+    put_socket(sock);
+    return sock;
 }
 
-/* A server bound to [::] listens over DPUmesh like an IPv4 one, and what it
- * accepts carries IPv6-shaped names. */
-static void test_ipv6_listener_is_converted(void) {
-    fake_reset();
-    g_ch = &fake_channel;
-    int fd = socket(AF_INET6, SOCK_STREAM, 0);
-    assert(fd >= 0);
-    struct sockaddr_in6 any = { .sin6_family = AF_INET6, .sin6_addr = IN6ADDR_ANY_INIT };
-    assert(bind(fd, (struct sockaddr *)&any, sizeof any) == 0);
-    socklen_t len = sizeof any;
-    assert(real_getsockname(fd, (struct sockaddr *)&any, &len) == 0);
-    fake_listen_port = ntohs(any.sin6_port);
-    assert(listen(fd, 16) == 0);
-    pfd_t *l = pfd_get(fd);
-    assert(l && l->listener && l->family == AF_INET6);
-    pfd_put(l);
-    struct sockaddr_in6 name;
-    len = sizeof name;
-    assert(getsockname(fd, (struct sockaddr *)&name, &len) == 0);
-    assert(name.sin6_family == AF_INET6 && ntohs(name.sin6_port) == fake_listen_port);
-    int value = 0;
-    len = sizeof value;
-    assert(getsockopt(fd, SOL_SOCKET, SO_ACCEPTCONN, &value, &len) == 0 && value == 1);
+static bool polls(const struct mesh_socket *sock, short events)
+{
+    struct pollfd app_end = {.fd = sock->app_end, .events = events};
 
-    pfd_t *in = pfd_new(&fake_qp);
-    assert(in);
-    in->pport = 40001;
-    accept_q_push(in);
-    struct sockaddr_in6 peer;
-    len = sizeof peer;
-    int afd = accept4(fd, (struct sockaddr *)&peer, &len, SOCK_NONBLOCK);
-    assert(afd >= 0);
-    assert(len == sizeof peer && peer.sin6_family == AF_INET6 && ntohs(peer.sin6_port) == 40001);
-    assert(IN6_IS_ADDR_V4MAPPED(&peer.sin6_addr));
-    len = sizeof value;
-    assert(getsockopt(afd, SOL_SOCKET, SO_DOMAIN, &value, &len) == 0 && value == AF_INET6);
-    untrack_fd(afd);
-    atomic_store_explicit(&g_listener, NULL, memory_order_release);
-    untrack_fd(fd);
-    fake_listen_port = -1;
+    return poll(&app_end, 1, 0) > 0 && (app_end.revents & events) != 0;
 }
 
-static void test_nonblocking_eagain_and_pollout_edge(void) {
-    fake_reset();
-    pfd_t *e = test_pfd();
-    atomic_store(&fake_fail_allocs, 1);
+static void emit(dmesh_event_type_t type)
+{
+    assert(event_count < (int)(sizeof(events_to_poll) / sizeof(events_to_poll[0])));
+    events_to_poll[event_count++] =
+        (dmesh_event_t){.qp = &fake_qp, .type = type, ._rx_token = -1};
+}
 
-    assert(fd_ready(e, POLLOUT));
+static void emit_received(const char *bytes)
+{
+    emit(DMESH_EVENT_RECV);
+    events_to_poll[event_count - 1].buf = (const uint8_t *)bytes;
+    events_to_poll[event_count - 1].len = (uint32_t)strlen(bytes);
+    events_to_poll[event_count - 1]._rx_token = event_count;
+}
+
+/* The dispatcher's pass over a QP that woke. */
+static void dispatch_qp(struct mesh_socket *sock)
+{
+    pthread_mutex_lock(&poll_lock);
+    drain_qp(sock);
+    pthread_mutex_unlock(&poll_lock);
+}
+
+static void expect_received(struct mesh_socket *sock, const char *bytes, int flags)
+{
+    char buffer[32];
+    size_t length = strlen(bytes);
+
+    assert(receive(sock, buffer, length, flags | MSG_DONTWAIT) == (ssize_t)length);
+    assert(memcmp(buffer, bytes, length) == 0);
+}
+
+static void expect_receive_error(struct mesh_socket *sock, int error)
+{
+    char byte;
+
     errno = 0;
-    assert(shim_send(e, "x", 1, MSG_DONTWAIT) == -1);
-    assert(errno == EAGAIN);
-    assert(atomic_load(&fake_alloc_calls) == 1);
-    assert(!fd_ready(e, POLLOUT));
-
-    fake_emit_event(DMESH_EVENT_TX_READY, &fake_qp);
-    drain(e);
-    assert(fd_ready(e, POLLOUT));
-    assert(shim_send(e, "x", 1, MSG_DONTWAIT) == 1);
-    assert(atomic_load(&fake_alloc_calls) == 2);
-    assert(atomic_load(&fake_post_calls) == 1);
-    assert(atomic_load(&fake_flush_calls) == 0);
-    test_pfd_free(e);
+    assert(receive(sock, &byte, 1, MSG_DONTWAIT) == -1 && errno == error);
 }
 
-struct send_thread_arg {
-    pfd_t *e;
-    atomic_int done;
+static void expect_send_error(struct mesh_socket *sock, int error)
+{
+    errno = 0;
+    assert(send_bytes(sock, "x", 1, MSG_DONTWAIT) == -1 && errno == error);
+}
+
+static void expect_posted(const char *bytes, int in_posts)
+{
+    assert(posted_bytes == strlen(bytes) && memcmp(posted, bytes, posted_bytes) == 0);
+    assert(posts == in_posts);
+}
+
+/* ---- Sending ---- */
+
+/* A send is cut into posts of the native limit, here 4 bytes, and each goes out
+ * by itself: batching is the library's. */
+static void test_send_in_posts(void)
+{
+    struct mesh_socket *sock = new_test_socket();
+
+    assert(send_bytes(sock, "abcdefghij", 10, 0) == 10);
+    assert(allocs == 3);
+    expect_posted("abcdefghij", 3);
+    assert(send_bytes(sock, "k", 1, 0) == 1 && send_bytes(sock, "l", 1, 0) == 1);
+    expect_posted("abcdefghijkl", 5);
+    free_test_socket(sock);
+}
+
+/* A gather write fills each post across the vector's elements: 3, 5 and 2 bytes
+ * are 4 + 4 + 2, not one post for each element. */
+static void test_gather_write(void)
+{
+    struct mesh_socket *sock = new_test_socket();
+    struct iovec vector[] = {{"abc", 3}, {"", 0}, {"defgh", 5}, {"ij", 2}};
+
+    assert(send_vector(sock, vector, 4, 0) == 10 && allocs == 3);
+    expect_posted("abcdefghij", 3);
+    free_test_socket(sock);
+}
+
+/* What found no space is not consumed: the retry after TX_READY sends the whole
+ * stream once and in order. */
+static void test_gather_write_without_space(void)
+{
+    struct mesh_socket *sock = new_test_socket();
+    struct iovec vector[] = {{"head", 4}, {"payload", 7}};
+
+    allocs_to_fail = 1;
+    errno = 0;
+    assert(send_vector(sock, vector, 2, MSG_DONTWAIT) == -1 && errno == EAGAIN);
+    assert(posted_bytes == 0);
+    emit(DMESH_EVENT_TX_READY);
+    dispatch_qp(sock);
+    assert(send_vector(sock, vector, 2, MSG_DONTWAIT) == 11);
+    expect_posted("headpayload", 3);
+    free_test_socket(sock);
+}
+
+/* The descriptor polls writable exactly while there is space. */
+static void test_poll_writable(void)
+{
+    struct mesh_socket *sock = new_test_socket();
+
+    allocs_to_fail = 1;
+    assert(polls(sock, POLLOUT));
+    expect_send_error(sock, EAGAIN);
+    assert(allocs == 1 && !polls(sock, POLLOUT));
+    emit(DMESH_EVENT_TX_READY);
+    dispatch_qp(sock);
+    assert(polls(sock, POLLOUT));
+    assert(send_bytes(sock, "x", 1, MSG_DONTWAIT) == 1 && allocs == 2);
+    expect_posted("x", 1);
+
+    /* A send that finds space before its TX_READY ends the wait as well. */
+    allocs_to_fail = 1;
+    expect_send_error(sock, EAGAIN);
+    assert(!polls(sock, POLLOUT));
+    assert(send_bytes(sock, "y", 1, MSG_DONTWAIT) == 1 && polls(sock, POLLOUT));
+    free_test_socket(sock);
+}
+
+struct sender {
+    struct mesh_socket *sock;
+    atomic_bool is_done;
     ssize_t result;
 };
 
-static void *blocking_sender(void *arg) {
-    struct send_thread_arg *a = arg;
-    a->result = shim_send(a->e, "blocking", 8, 0);
-    atomic_store(&a->done, 1);
+static void *send_blocking(void *argument)
+{
+    struct sender *sender = argument;
+
+    sender->result = send_bytes(sender->sock, "blocking", 8, 0);
+    sender->is_done = true;
     return NULL;
 }
 
-static void test_blocking_send_waits_for_event(void) {
-    fake_reset();
-    pfd_t *e = test_pfd();
-    atomic_store(&fake_fail_allocs, 1);
-    struct send_thread_arg arg = { .e = e, .done = 0, .result = -1 };
+/* A blocking send sleeps until TX_READY. */
+static void test_blocking_send(void)
+{
+    struct sender sender = {.sock = new_test_socket()};
     pthread_t thread;
-    assert(pthread_create(&thread, NULL, blocking_sender, &arg) == 0);
 
-    for (int i = 0; i < 1000 && atomic_load(&fake_alloc_calls) == 0; i++)
+    allocs_to_fail = 1;
+    assert(pthread_create(&thread, NULL, send_blocking, &sender) == 0);
+    for (int i = 0; i < 1000 && allocs == 0; ++i)
         usleep(1000);
-    assert(atomic_load(&fake_alloc_calls) == 1);
     usleep(20000);
-    assert(atomic_load(&fake_alloc_calls) == 1);  /* no timer/busy retry */
-    assert(!atomic_load(&arg.done));
-
-    fake_emit_event(DMESH_EVENT_TX_READY, &fake_qp);
-    drain(e);
+    assert(allocs == 1 && !sender.is_done);
+    emit(DMESH_EVENT_TX_READY);
+    dispatch_qp(sender.sock);
     assert(pthread_join(thread, NULL) == 0);
-    assert(arg.result == 8);
-    assert(atomic_load(&fake_alloc_calls) == 3);  /* two 4-byte posts after wake */
-    assert(atomic_load(&fake_flush_calls) == 0);
-    test_pfd_free(e);
+    assert(sender.result == 8 && allocs == 3);
+    expect_posted("blocking", 2);
+    free_test_socket(sender.sock);
 }
 
-static void test_send_timeout_does_not_poll_native(void) {
-    fake_reset();
-    pfd_t *e = test_pfd();
-    e->snd_timeout_ms = 20;
-    atomic_store(&fake_fail_forever, 1);
+static void test_send_timeout(void)
+{
+    struct mesh_socket *sock = new_test_socket();
+
+    sock->send_timeout_ms = 20;
+    fails_every_alloc = true;
     long start = now_ms();
     errno = 0;
-    assert(shim_send(e, "x", 1, 0) == -1);
+    assert(send_bytes(sock, "x", 1, 0) == -1 && errno == EAGAIN);
     long elapsed = now_ms() - start;
-    assert(errno == EAGAIN);
-    assert(elapsed >= 10 && elapsed < 500);
-    assert(atomic_load(&fake_alloc_calls) == 1);
-    test_pfd_free(e);
+    assert(elapsed >= 10 && elapsed < 500 && allocs == 1);
+    free_test_socket(sock);
 }
 
-static void test_rx_partial_peek_credit_and_fin(void) {
-    fake_reset();
-    pfd_t *e = test_pfd();
-    static const uint8_t bytes[] = "abcdef";
-    dmesh_event_t event = {
-        .qp = &fake_qp,
-        .type = DMESH_EVENT_RECV,
-        .buf = bytes,
-        .len = 6,
-        ._rx_token = 17,
-    };
-    assert(pfd_queue_rx(e, &event, 0) == 0);
-    assert(fd_ready(e, POLLIN));
+static void test_send_error_event(void)
+{
+    struct mesh_socket *sock = new_test_socket();
 
-    char out[8] = {0};
-    assert(shim_recv(e, out, 2, MSG_PEEK | MSG_DONTWAIT) == 2);
-    assert(memcmp(out, "ab", 2) == 0);
-    assert(atomic_load(&fake_release_calls) == 0);
-    memset(out, 0, sizeof(out));
-    assert(shim_recv(e, out, 2, MSG_DONTWAIT) == 2);
-    assert(memcmp(out, "ab", 2) == 0);
-    assert(atomic_load(&fake_release_calls) == 0);
-    memset(out, 0, sizeof(out));
-    assert(shim_recv(e, out, 4, MSG_DONTWAIT) == 4);
-    assert(memcmp(out, "cdef", 4) == 0);
-    assert(atomic_load(&fake_release_calls) == 1);
+    emit(DMESH_EVENT_TX_ERROR);
+    dispatch_qp(sock);
+    expect_send_error(sock, EIO);
+    assert(polls(sock, POLLIN));
+    free_test_socket(sock);
+}
 
+/* A file is read no further than what was sent, with and without an offset. */
+static void test_sendfile(void)
+{
+    struct mesh_socket *sock = new_test_socket();
+    int fd = new_fd(sock);
+    FILE *file = tmpfile();
+    off_t offset = 2;
+
+    assert(file != NULL && fputs("0123456789", file) >= 0 && fflush(file) == 0);
+    assert(lseek(fileno(file), 0, SEEK_SET) == 0);
+    assert(sendfile(fd, fileno(file), &offset, 100) == 8 && offset == 10);
+    assert(lseek(fileno(file), 0, SEEK_CUR) == 0);
+    expect_posted("23456789", 2);
+    assert(sendfile(fd, fileno(file), NULL, 3) == 3);
+    assert(lseek(fileno(file), 0, SEEK_CUR) == 3);
+    sock->is_nonblocking = true;
+    fails_every_alloc = true;
     errno = 0;
-    assert(shim_recv(e, out, 1, MSG_DONTWAIT) == -1);
-    assert(errno == EAGAIN);
-    assert(!fd_ready(e, POLLIN));
-    dmesh_event_t fin = { .qp = &fake_qp, .type = DMESH_EVENT_RECV_FIN,
-                       ._rx_token = -1 };
-    assert(pfd_rx_fin(e, &fin, 0) == 0);
-    assert(fd_ready(e, POLLIN));
-    assert(shim_recv(e, out, 1, MSG_DONTWAIT) == 0);
-    test_pfd_free(e);
+    assert(sendfile(fd, fileno(file), NULL, 3) == -1 && errno == EAGAIN);
+    assert(lseek(fileno(file), 0, SEEK_CUR) == 3);
+    offset = 5;
+    assert(sendfile(fd, fileno(file), &offset, 3) == -1 && offset == 5);
+    fclose(file);
+    drop_fd(fd);
+    free_test_socket(sock);
 }
 
-static void test_data_after_fin_fails_closed(void) {
-    fake_reset();
-    pfd_t *e = test_pfd();
-    dmesh_event_t fin = { .qp = &fake_qp, .type = DMESH_EVENT_RECV_FIN,
-                       ._rx_token = -1 };
-    assert(pfd_rx_fin(e, &fin, 0) == 0);
+/* ---- Receiving ---- */
 
-    static const uint8_t byte[] = "x";
-    dmesh_event_t data = { .qp = &fake_qp, .type = DMESH_EVENT_RECV, .buf = byte,
-                        .len = 1, ._rx_token = 23 };
-    assert(pfd_queue_rx(e, &data, 0) == -1);
-    assert(e->io_error == EPROTO);
-    assert(atomic_load(&fake_release_calls) == 1);
-    char out;
-    errno = 0;
-    assert(shim_recv(e, &out, 1, MSG_DONTWAIT) == -1);
-    assert(errno == EPROTO);
-    test_pfd_free(e);
-}
-
-static void test_shutdown_read_releases_and_discards_rx(void) {
-    fake_reset();
-    pfd_t *e = test_pfd();
-    static const uint8_t before[] = "before";
-    dmesh_event_t queued = {
-        .qp = &fake_qp,
-        .type = DMESH_EVENT_RECV,
-        .buf = before,
-        .len = sizeof(before) - 1,
-        ._rx_token = 31,
-    };
-    assert(pfd_queue_rx(e, &queued, 0) == 0);
-
-    int fd = real_dup(e->efd);
-    assert(fd >= 0 && fd < PRELOAD_MAX_FDS);
-    pthread_mutex_lock(&g_tbl_mu);
-    g_fds[fd] = e;
-    e->refs = 1;
-    pthread_mutex_unlock(&g_tbl_mu);
-
-    assert(shutdown(fd, SHUT_RD) == 0);
-    assert(e->rd_closed == 1);
-    assert(e->rx_head == NULL && e->rx_tail == NULL);
-    assert(atomic_load(&fake_release_calls) == 1);
-
-    static const uint8_t after[] = "after";
-    dmesh_event_t late = {
-        .qp = &fake_qp,
-        .type = DMESH_EVENT_RECV,
-        .buf = after,
-        .len = sizeof(after) - 1,
-        ._rx_token = 32,
-    };
-    assert(pfd_queue_rx(e, &late, 0) == 0);
-    assert(e->rx_head == NULL && e->rx_tail == NULL);
-    assert(atomic_load(&fake_release_calls) == 2);
-
+/* The receive memory is held until its last byte is read. */
+static void test_partial_receive(void)
+{
+    struct mesh_socket *sock = new_test_socket();
     char byte;
-    assert(shim_recv(e, &byte, 1, MSG_DONTWAIT) == 0);
+
+    emit_received("abcdef");
+    dispatch_qp(sock);
+    assert(polls(sock, POLLIN));
+    expect_received(sock, "ab", MSG_PEEK);
+    expect_received(sock, "ab", 0);
+    assert(releases == 0);
+    expect_received(sock, "cdef", 0);
+    assert(releases == 1);
+    expect_receive_error(sock, EAGAIN);
+    assert(!polls(sock, POLLIN));
+
+    emit(DMESH_EVENT_RECV_FIN);
+    dispatch_qp(sock);
+    for (int i = 0; i < 2; ++i) {
+        assert(polls(sock, POLLIN));
+        assert(receive(sock, &byte, 1, MSG_DONTWAIT) == 0);
+    }
+    free_test_socket(sock);
+}
+
+static void test_receive_across_fragments(void)
+{
+    struct mesh_socket *sock = new_test_socket();
+    char buffer[8];
+
+    emit_received("a");
+    emit_received("b");
+    dispatch_qp(sock);
+    expect_received(sock, "ab", MSG_WAITALL);
+    assert(releases == 2);
+
+    /* What came is returned, also when it is not all. */
+    emit_received("cd");
+    dispatch_qp(sock);
+    assert(receive(sock, buffer, 8, MSG_WAITALL | MSG_DONTWAIT) == 2);
+    assert(memcmp(buffer, "cd", 2) == 0);
+    free_test_socket(sock);
+}
+
+static void test_receive_in_fortified_program(void)
+{
+    struct mesh_socket *sock = new_test_socket();
+    int fd = new_fd(sock);
+    char buffer[8];
+
+    emit_received("abcdef");
+    dispatch_qp(sock);
+    assert(__read_chk(fd, buffer, 2, sizeof(buffer)) == 2);
+    assert(__recv_chk(fd, buffer + 2, 2, sizeof(buffer) - 2, 0) == 2);
+    assert(__recvfrom_chk(fd, buffer + 4, 4, sizeof(buffer) - 4, 0, NULL, NULL) == 2);
+    assert(memcmp(buffer, "abcdef", 6) == 0);
+    drop_fd(fd);
+    free_test_socket(sock);
+}
+
+/* One batch of events writes one signal. */
+static void test_one_signal_per_batch(void)
+{
+    struct mesh_socket *sock = new_test_socket();
+    const char *bytes[] = {"a", "b", "c", "d", "e"};
+    uint8_t signals[16];
+
+    for (int i = 0; i < 5; ++i)
+        emit_received(bytes[i]);
+    dispatch_qp(sock);
+    assert(real_read(sock->app_end, signals, sizeof(signals)) == 1);
+    expect_received(sock, "abcde", MSG_WAITALL);
+    assert(releases == 5);
+    free_test_socket(sock);
+}
+
+/* A receive that finds nothing takes the events itself, blocking or not. */
+static void test_receive_takes_events(void)
+{
+    for (int flags = 0; flags <= MSG_DONTWAIT; flags += MSG_DONTWAIT) {
+        struct mesh_socket *sock = new_test_socket();
+        char byte = 0;
+        emit_received("x");
+        assert(receive(sock, &byte, 1, flags) == 1 && byte == 'x');
+        assert(wakes == 1 && releases == 1);
+        free_test_socket(sock);
+    }
+}
+
+static void test_receive_timeout(void)
+{
+    struct mesh_socket *sock = new_test_socket();
+    char byte;
+
+    sock->receive_timeout_ms = 20;
+    long start = now_ms();
+    errno = 0;
+    assert(receive(sock, &byte, 1, 0) == -1 && errno == EAGAIN);
+    long elapsed = now_ms() - start;
+    assert(elapsed >= 10 && elapsed < 500);
+    free_test_socket(sock);
+}
+
+static void test_data_after_end_of_stream(void)
+{
+    struct mesh_socket *sock = new_test_socket();
+
+    emit(DMESH_EVENT_RECV_FIN);
+    emit_received("x");
+    dispatch_qp(sock);
+    assert(sock->error == EPROTO && sock->qp == NULL && releases == 1);
+    expect_receive_error(sock, EPROTO);
+    free_test_socket(sock);
+}
+
+static void *take_in_thread(void *argument)
+{
+    return take_in_call(argument) ? argument : NULL;
+}
+
+static void wait_for_poll(void)
+{
+    for (int i = 0; i < 1000 && active_polls == 0; ++i)
+        usleep(100);
+    assert(active_polls == 1);
+}
+
+/* One thread at a time polls a QP; another does not wait for it. */
+static void test_one_consumer(void)
+{
+    struct mesh_socket *sock = new_test_socket();
+    void *has_taken;
+    pthread_t thread;
+
+    poll_delay_us = 30000;
+    emit_received("q");
+    assert(pthread_create(&thread, NULL, take_in_thread, sock) == 0);
+    wait_for_poll();
+    assert(!take_in_call(sock));
+    assert(pthread_join(thread, &has_taken) == 0 && has_taken == sock);
+    assert(most_active_polls == 1);
+    expect_received(sock, "q", 0);
+    free_test_socket(sock);
+}
+
+/* ---- Connecting and accepting ---- */
+
+/* A dual-stack client names an IPv4 service by an IPv4-mapped address. It is
+ * meshed like an IPv4 one, and the names read back in the socket's family. A
+ * real IPv6 destination is the kernel's. */
+static void test_connect_to_mapped_address(void)
+{
+    struct sockaddr_in6 to = {.sin6_family = AF_INET6, .sin6_port = htons(3550)};
+    struct sockaddr_in6 loopback = {
+        .sin6_family = AF_INET6, .sin6_port = htons(3550), .sin6_addr = IN6ADDR_LOOPBACK_INIT};
+    struct sockaddr_in6 peer;
+    socklen_t size = sizeof(peer);
+    int value = 0;
+
+    free_test_socket(new_test_socket());
+    wait_set = epoll_create1(EPOLL_CLOEXEC);
+    assert(wait_set >= 0 && inet_pton(AF_INET, "10.99.1.1", &meshed_ip) == 1);
+    meshed_port = 3550;
+    /* Nonblocking: a connect that goes to the kernel fails the test at once. */
+    int fd = socket(AF_INET6, SOCK_STREAM | SOCK_NONBLOCK, 0);
+    assert(fd >= 0 && inet_pton(AF_INET6, "::ffff:10.99.1.1", &to.sin6_addr) == 1);
+    assert(connect(fd, (struct sockaddr *)&to, sizeof(to)) == 0);
+    struct mesh_socket *sock = peek_socket(fd);
+    assert(sock->qp == &fake_qp && sock->family == AF_INET6 && sock->is_nonblocking);
+    assert(connect(fd, (struct sockaddr *)&to, sizeof(to)) == -1 && errno == EISCONN);
+
+    assert(getpeername(fd, (struct sockaddr *)&peer, &size) == 0 && size == sizeof(peer));
+    assert(peer.sin6_family == AF_INET6 && peer.sin6_port == htons(3550));
+    assert(memcmp(&peer.sin6_addr, &to.sin6_addr, sizeof(peer.sin6_addr)) == 0);
+    size = sizeof(value);
+    assert(getsockopt(fd, SOL_SOCKET, SO_DOMAIN, &value, &size) == 0 && value == AF_INET6);
+    assert(getsockopt(fd, SOL_SOCKET, SO_PROTOCOL, &value, &size) == 0 && value == IPPROTO_TCP);
+    assert(getsockopt(fd, SOL_SOCKET, SO_ERROR, &value, &size) == 0 && value == 0);
+    assert(getsockopt(fd, SOL_SOCKET, SO_SNDBUF, &value, &size) == 0 && value > 0);
+    drop_fd(fd);
+    (void)detach_qp(sock);
+    free_test_socket(sock);
+
+    fd = socket(AF_INET6, SOCK_STREAM, 0);
+    (void)connect(fd, (struct sockaddr *)&loopback, sizeof(loopback)); /* refused */
+    assert(get_socket(fd) == NULL);
+    real_close(fd);
+    meshed_ip = 0;
+    real_close(wait_set);
+    wait_set = -1;
+}
+
+/* A server bound to [::] listens over the mesh, and accepts with IPv6 names. */
+static void test_ipv6_listener(void)
+{
+    struct sockaddr_in6 name = {.sin6_family = AF_INET6, .sin6_addr = IN6ADDR_ANY_INIT};
+    socklen_t size = sizeof(name);
+    int value = 0;
+
+    struct mesh_socket *stream = new_test_socket();
+    int fd = socket(AF_INET6, SOCK_STREAM, 0);
+    assert(fd >= 0 && bind(fd, (struct sockaddr *)&name, sizeof(name)) == 0);
+    assert(real_getsockname(fd, (struct sockaddr *)&name, &size) == 0);
+    served_port = ntohs(name.sin6_port);
+    assert(listen(fd, 16) == 0);
+    struct mesh_socket *listening = peek_socket(fd);
+    assert(listening->is_listener && listening->family == AF_INET6 && listener == listening);
+    memset(&name, 0, sizeof(name));
+    assert(getsockname(fd, (struct sockaddr *)&name, &size) == 0);
+    assert(name.sin6_family == AF_INET6 && ntohs(name.sin6_port) == served_port);
+    size = sizeof(value);
+    assert(getsockopt(fd, SOL_SOCKET, SO_ACCEPTCONN, &value, &size) == 0 && value == 1);
+
+    stream->peer_port = 40001;
+    push_socket(&accepted_sockets, stream);
+    size = sizeof(name);
+    int accepted = accept4(fd, (struct sockaddr *)&name, &size, SOCK_NONBLOCK | SOCK_CLOEXEC);
+    assert(accepted >= 0 && peek_socket(accepted) == stream);
+    assert(size == sizeof(name) && name.sin6_family == AF_INET6 &&
+           ntohs(name.sin6_port) == 40001 && IN6_IS_ADDR_V4MAPPED(&name.sin6_addr));
+    size = sizeof(value);
+    assert(getsockopt(accepted, SOL_SOCKET, SO_DOMAIN, &value, &size) == 0 &&
+           value == AF_INET6);
+    assert((fcntl(accepted, F_GETFL) & O_NONBLOCK) != 0 && fcntl(accepted, F_GETFD) != 0);
+
+    assert(fcntl(fd, F_SETFL, O_NONBLOCK) == 0);
+    assert(accept(fd, NULL, NULL) == -1 && errno == EAGAIN);
+    assert(accept(accepted, NULL, NULL) == -1 && errno == EINVAL);
+    drop_fd(accepted);
+    free_test_socket(stream);
+    listener = NULL;
+    drop_fd(fd);
+    free_test_socket(listening);
+    served_port = -1;
+}
+
+/* ---- Closing ---- */
+
+/* Unread bytes, and those that come later, are dropped and their memory is given
+ * back. */
+static void test_shutdown_read(void)
+{
+    struct mesh_socket *sock = new_test_socket();
+    int fd = new_fd(sock);
+    char byte;
+
+    emit_received("before");
+    dispatch_qp(sock);
+    assert(shutdown(fd, SHUT_RD) == 0 && sock->is_read_shut);
+    assert(sock->first_fragment == NULL && releases == 1);
+    emit_received("after");
+    dispatch_qp(sock);
+    assert(sock->first_fragment == NULL && releases == 2 && sock->error == 0);
+    assert(recv(fd, &byte, 1, MSG_DONTWAIT) == 0);
     errno = 0;
     assert(shutdown(fd, 99) == -1 && errno == EINVAL);
-
-    pthread_mutex_lock(&g_tbl_mu);
-    g_fds[fd] = NULL;
-    e->refs = 0;
-    pthread_mutex_unlock(&g_tbl_mu);
-    real_close(fd);
-    test_pfd_free(e);
+    drop_fd(fd);
+    free_test_socket(sock);
 }
 
-static void test_failed_shutdown_write_is_sticky(void) {
-    fake_reset();
-    pfd_t *e = test_pfd();
-    int fd = real_dup(e->efd);
-    assert(fd >= 0 && fd < PRELOAD_MAX_FDS);
-    pthread_mutex_lock(&g_tbl_mu);
-    g_fds[fd] = e;
-    e->refs = 1;
-    pthread_mutex_unlock(&g_tbl_mu);
+/* A failed end of stream is an error that stays. */
+static void test_shutdown_write(void)
+{
+    struct mesh_socket *sock = new_test_socket();
+    int fd = new_fd(sock);
 
-    atomic_store(&fake_fail_fin, 1);
+    assert(shutdown(fd, SHUT_WR) == 0 && sock->is_write_shut && sock->error == 0);
+    expect_send_error(sock, EPIPE);
+    drop_fd(fd);
+    free_test_socket(sock);
+
+    sock = new_test_socket();
+    fd = new_fd(sock);
+    fails_fin = true;
     errno = 0;
     assert(shutdown(fd, SHUT_WR) == -1 && errno == ECONNRESET);
-    assert(e->wr_closed == 1 && e->io_error == ECONNRESET);
-    assert(fd_ready(e, POLLIN));
+    assert(sock->is_write_shut && sock->error == ECONNRESET && polls(sock, POLLIN));
+    expect_send_error(sock, ECONNRESET);
+    drop_fd(fd);
+    free_test_socket(sock);
+}
+
+/* The QP goes only after the thread that polls it is done. */
+static void test_close_waits_for_consumer(void)
+{
+    struct mesh_socket *sock = new_test_socket();
+    int fd = new_fd(sock);
+    pthread_t thread;
+
+    poll_delay_us = 30000;
+    assert(get_socket(fd) == sock); /* the thread's call */
+    drop_fd(fd);
+    assert(pthread_create(&thread, NULL, take_in_thread, sock) == 0);
+    wait_for_poll();
+    tear_down(sock);
+    assert(pthread_join(thread, NULL) == 0);
+    assert(destroys == 1 && !was_destroyed_during_poll && most_active_polls == 1);
+
+    /* The memory stays for the call, which finds an error. */
+    assert(sock->references == 1);
+    expect_receive_error(sock, ECONNRESET);
+    expect_send_error(sock, ECONNRESET);
+    put_socket(sock);
+}
+
+/* ---- Descriptors ---- */
+
+static void test_descriptor_flags(void)
+{
+    struct mesh_socket *sock = new_test_socket();
+    int fd = new_fd(sock);
+
+    assert((fcntl(fd, F_GETFL) & O_NONBLOCK) == 0); /* the application's view */
+    assert(fcntl(fd, F_SETFL, O_NONBLOCK) == 0 && (fcntl(fd, F_GETFL) & O_NONBLOCK) != 0);
+    assert(fcntl64(fd, F_SETFL, 0) == 0 && (fcntl64(fd, F_GETFL) & O_NONBLOCK) == 0);
+    assert(sock->references == 1);
+    drop_fd(fd);
+    free_test_socket(sock);
+}
+
+/* Every duplicate is tracked, and there is none that the table cannot hold. */
+static void test_duplicates(void)
+{
+    struct mesh_socket *sock = new_test_socket();
+    int fd = new_fd(sock);
+    int kernel_fd = real_dup(STDERR_FILENO);
+
     errno = 0;
-    assert(shim_send(e, "x", 1, MSG_DONTWAIT) == -1);
-    assert(errno == ECONNRESET);
-
-    pthread_mutex_lock(&g_tbl_mu);
-    g_fds[fd] = NULL;
-    e->refs = 0;
-    pthread_mutex_unlock(&g_tbl_mu);
-    real_close(fd);
-    test_pfd_free(e);
+    assert(fcntl(fd, F_DUPFD_CLOEXEC, MAX_FDS) == -1 && errno == EMFILE);
+    assert(sock->descriptors == 1);
+    int duplicates[] = {dup(fd), fcntl(fd, F_DUPFD, 0), dup2(fd, kernel_fd)};
+    assert(duplicates[2] == kernel_fd && sock->descriptors == 4);
+    assert(dup2(fd, fd) == fd && dup3(fd, fd, 0) == -1 && errno == EINVAL);
+    assert(sock->descriptors == 4);
+    for (int i = 0; i < 3; ++i) {
+        assert(peek_socket(duplicates[i]) == sock);
+        assert(close(duplicates[i]) == 0);
+    }
+    assert(sock->descriptors == 1 && peek_socket(fd) == sock);
+    drop_fd(fd);
+    free_test_socket(sock);
 }
 
-static void test_fcntl_getfl_without_third_argument(void) {
-    fake_reset();
-    pfd_t *e = test_pfd();
-    assert(e->efd >= 0 && e->efd < PRELOAD_MAX_FDS);
-    pthread_mutex_lock(&g_tbl_mu);
-    g_fds[e->efd] = e;
-    e->refs = 1;
-    pthread_mutex_unlock(&g_tbl_mu);
-    assert((fcntl(e->efd, F_GETFL) & O_NONBLOCK) == 0);
-    assert(e->active_ops == 0);
-    pthread_mutex_lock(&g_tbl_mu);
-    g_fds[e->efd] = NULL;
-    e->refs = 0;
-    pthread_mutex_unlock(&g_tbl_mu);
-    test_pfd_free(e);
-}
-
-static void test_fcntl_dupfd_cannot_escape_tracking_bound(void) {
-    fake_reset();
-    pfd_t *e = test_pfd();
-    assert(e->efd >= 0 && e->efd < PRELOAD_MAX_FDS);
-    pthread_mutex_lock(&g_tbl_mu);
-    g_fds[e->efd] = e;
-    e->refs = 1;
-    pthread_mutex_unlock(&g_tbl_mu);
-
-    errno = 0;
-    assert(fcntl(e->efd, F_DUPFD_CLOEXEC, PRELOAD_MAX_FDS) == -1);
-    assert(errno == EMFILE);
-    assert(e->refs == 1);
-
-    pthread_mutex_lock(&g_tbl_mu);
-    g_fds[e->efd] = NULL;
-    e->refs = 0;
-    pthread_mutex_unlock(&g_tbl_mu);
-    test_pfd_free(e);
-}
-
-static void test_install_fd_preserves_cloexec(void) {
-    for (int cloexec = 0; cloexec <= 1; cloexec++) {
-        fake_reset();
-        pfd_t *e = test_pfd();
-        int target = real_dup(e->sigfd);
-        assert(target >= 0 && target < PRELOAD_MAX_FDS);
-        assert(real_fcntl(target, F_SETFD, cloexec ? FD_CLOEXEC : 0) == 0);
-        assert(!!(real_fcntl(target, F_GETFD) & FD_CLOEXEC) == cloexec);
-
-        assert(install_fd(target, e) == 0);
-        assert(!!(real_fcntl(target, F_GETFD) & FD_CLOEXEC) == cloexec);
-
-        pthread_mutex_lock(&g_tbl_mu);
-        assert(g_fds[target] == e && e->refs == 1);
-        g_fds[target] = NULL;
-        e->refs = 0;
-        pthread_mutex_unlock(&g_tbl_mu);
-        real_close(target);
-        test_pfd_free(e);
+static void test_take_over_keeps_cloexec(void)
+{
+    for (int fd_flags = 0; fd_flags <= FD_CLOEXEC; fd_flags += FD_CLOEXEC) {
+        struct mesh_socket *sock = new_test_socket();
+        int fd = real_dup(STDERR_FILENO);
+        assert(fd >= 0 && real_fcntl(fd, F_SETFD, fd_flags) == 0);
+        assert(take_over_fd(fd, sock) == 0);
+        assert(real_fcntl(fd, F_GETFD) == fd_flags);
+        assert(sockets[fd] == sock && sock->descriptors == 1);
+        drop_fd(fd);
+        free_test_socket(sock);
     }
 }
 
-static void test_retire_waits_for_active_wrapper(void) {
-    fake_reset();
-    pfd_t *e = test_pfd();
-    assert(e->efd >= 0 && e->efd < PRELOAD_MAX_FDS);
-    pthread_mutex_lock(&g_tbl_mu);
-    g_fds[e->efd] = e;
-    e->refs = 1;
-    pthread_mutex_unlock(&g_tbl_mu);
+/* ---- fork ---- */
 
-    pfd_t *held = pfd_get(e->efd);
-    assert(held == e && e->active_ops == 1);
-    pthread_mutex_lock(&g_tbl_mu);
-    g_fds[e->efd] = NULL;
-    e->refs = 0;
-    pthread_mutex_unlock(&g_tbl_mu);
-    real_close(e->sigfd);
-    real_close(e->efd);
-    fake_qp.user_data = NULL;
-    pfd_retire(e);
-    assert(e->retired == 1);               /* storage is still live for `held` */
-    pfd_put(held);                         /* drops the last reference; frees */
+/* The child's inherited sockets fail, and closing them needs no dispatcher. The
+ * handlers are called here without a fork. */
+static void test_fork(void)
+{
+    struct mesh_socket *sock = new_test_socket();
+    int fd = new_fd(sock);
+
+    lock_before_fork();
+    unlock_after_fork();
+    assert(sock->references == 1 && !sock->is_locked_by_fork);
+    lock_before_fork();
+    reset_in_child();
+    assert(channel == NULL && sock->references == 1);
+    assert(sock->is_orphaned && sock->qp == NULL && polls(sock, POLLIN));
+    expect_receive_error(sock, ECONNRESET);
+    expect_send_error(sock, ECONNRESET);
+    assert(close(fd) == 0 && get_socket(fd) == NULL);
+    assert(closed_sockets.first == NULL);
 }
 
-static void test_rx_fragments_preserve_order(void) {
-    fake_reset();
-    pfd_t *e = test_pfd();
-    static const uint8_t first[] = "a";
-    static const uint8_t second[] = "b";
-    dmesh_event_t a = { .qp = &fake_qp, .type = DMESH_EVENT_RECV, .buf = first,
-                     .len = 1, ._rx_token = 1 };
-    dmesh_event_t b = { .qp = &fake_qp, .type = DMESH_EVENT_RECV, .buf = second,
-                     .len = 1, ._rx_token = 2 };
-    assert(pfd_queue_rx(e, &a, 0) == 0);
-    assert(pfd_queue_rx(e, &b, 0) == 0);
-    char out[2];
-    assert(shim_recv(e, out, sizeof(out), MSG_WAITALL | MSG_DONTWAIT) == 2);
-    assert(memcmp(out, "ab", sizeof(out)) == 0);
-    assert(atomic_load(&fake_release_calls) == 2);
-    test_pfd_free(e);
-}
-
-static void test_dispatcher_batches_rx_signal(void) {
-    fake_reset();
-    pfd_t *e = test_pfd();
-    static const uint8_t bytes[] = "abcde";
-    for (int i = 0; i < 5; i++) {
-        fake_events[fake_event_count++] = (dmesh_event_t){
-            .qp = &fake_qp,
-            .type = DMESH_EVENT_RECV,
-            .buf = &bytes[i],
-            .len = 1,
-            ._rx_token = i + 1,
-        };
-    }
-
-    drain(e);
-    uint8_t signals[16];
-    assert(real_read(e->efd, signals, sizeof(signals)) == 1);
-
-    char out[5];
-    assert(shim_recv(e, out, sizeof(out), MSG_WAITALL | MSG_DONTWAIT) == 5);
-    assert(memcmp(out, bytes, sizeof(out)) == 0);
-    assert(atomic_load(&fake_release_calls) == 5);
-    test_pfd_free(e);
-}
-
-static void test_tx_batching_is_library_owned(void) {
-    fake_reset();
-    pfd_t *e = test_pfd();
-
-    assert(shim_send(e, "a", 1, 0) == 1);
-    assert(atomic_load(&fake_flush_calls) == 0);
-
-    assert(shim_send(e, "b", 1, 0) == 1);
-    assert(shim_send(e, "c", 1, 0) == 1);
-    assert(atomic_load(&fake_flush_calls) == 0);
-    assert(atomic_load(&fake_post_calls) == 3);
-    test_pfd_free(e);
-}
-
-static void test_async_tx_error_becomes_socket_error(void) {
-    fake_reset();
-    pfd_t *e = test_pfd();
-    fake_emit_event(DMESH_EVENT_TX_ERROR, &fake_qp);
-    drain(e);
-    errno = 0;
-    assert(shim_send(e, "x", 1, MSG_DONTWAIT) == -1);
-    assert(errno == EIO);
-    assert(fd_ready(e, POLLIN));
-    test_pfd_free(e);
-}
-
-static void test_blocking_recv_drains_qp(void) {
-    fake_reset();
-    pfd_t *e = test_pfd();
-    static const uint8_t byte = 'x';
-    fake_events[fake_event_count++] = (dmesh_event_t){
-        .qp = &fake_qp,
-        .type = DMESH_EVENT_RECV,
-        .buf = &byte,
-        .len = 1,
-        ._rx_token = 1,
-    };
-
-    char out = 0;
-    assert(shim_recv(e, &out, 1, 0) == 1);
-    assert(out == 'x');
-    assert(atomic_load(&fake_kick_calls) == 1);
-    assert(atomic_load(&fake_release_calls) == 1);
-    test_pfd_free(e);
-}
-
-static void test_nonblocking_recv_drains_qp(void) {
-    fake_reset();
-    pfd_t *e = test_pfd();
-    static const uint8_t byte = 'n';
-    fake_events[fake_event_count++] = (dmesh_event_t){
-        .qp = &fake_qp,
-        .type = DMESH_EVENT_RECV,
-        .buf = &byte,
-        .len = 1,
-        ._rx_token = 1,
-    };
-
-    char out = 0;
-    assert(shim_recv(e, &out, 1, MSG_DONTWAIT) == 1);
-    assert(out == 'n');
-    assert(atomic_load(&fake_kick_calls) == 1);
-    assert(atomic_load(&fake_release_calls) == 1);
-    test_pfd_free(e);
-}
-
-struct drain_thread_arg {
-    pfd_t *e;
-    int ready;
-    int drained;
-};
-
-static void *drain_thread(void *arg) {
-    struct drain_thread_arg *a = arg;
-    a->ready = shim_try_drain(a->e, DRAIN_RX, &a->drained);
-    return NULL;
-}
-
-static void wait_for_fake_poll(void) {
-    for (int i = 0; i < 1000 && atomic_load(&fake_poll_active) == 0; i++)
-        usleep(100);
-    assert(atomic_load(&fake_poll_active) == 1);
-}
-
-static void test_qp_consumers_are_serialized(void) {
-    fake_reset();
-    pfd_t *e = test_pfd();
-    static const uint8_t byte = 'q';
-    atomic_store(&fake_poll_delay_us, 30000);
-    fake_events[fake_event_count++] = (dmesh_event_t){
-        .qp = &fake_qp,
-        .type = DMESH_EVENT_RECV,
-        .buf = &byte,
-        .len = 1,
-        ._rx_token = 1,
-    };
-
-    struct drain_thread_arg first = { .e = e };
-    pthread_t thread;
-    assert(pthread_create(&thread, NULL, drain_thread, &first) == 0);
-    wait_for_fake_poll();
-    int second_drained = -1;
-    assert(shim_try_drain(e, DRAIN_RX, &second_drained) == 0);
-    assert(second_drained == 0);
-    assert(pthread_join(thread, NULL) == 0);
-    assert(first.ready == 1 && first.drained == 1);
-    assert(atomic_load(&fake_poll_max_active) == 1);
-
-    char out = 0;
-    assert(shim_recv(e, &out, 1, MSG_DONTWAIT) == 1);
-    assert(out == 'q');
-    test_pfd_free(e);
-}
-
-static void test_close_waits_for_qp_consumer(void) {
-    fake_reset();
-    pfd_t *e = test_pfd();
-    atomic_store(&fake_poll_delay_us, 30000);
-    pthread_mutex_lock(&g_tbl_mu);
-    e->active_ops = 1;
-    pthread_mutex_unlock(&g_tbl_mu);
-    struct drain_thread_arg arg = { .e = e };
-    pthread_t thread;
-    assert(pthread_create(&thread, NULL, drain_thread, &arg) == 0);
-    wait_for_fake_poll();
-    dispatcher_reap_pfd(e);
-    assert(pthread_join(thread, NULL) == 0);
-    assert(atomic_load(&fake_destroy_calls) == 1);
-    assert(atomic_load(&fake_destroy_during_poll) == 0);
-    assert(atomic_load(&fake_poll_max_active) == 1);
-    pfd_put(e);
-}
-
-static void test_fork_child_fails_inherited_socket_closed(void) {
-    fake_reset();
-    pfd_t *e = test_pfd();
-    int fd = real_dup(e->efd);
-    assert(fd >= 0 && fd < PRELOAD_MAX_FDS);
-    pthread_mutex_lock(&g_tbl_mu);
-    g_fds[fd] = e;
-    e->refs = 1;
-    pthread_mutex_unlock(&g_tbl_mu);
-
-    /* Exercise the child transition directly.  The production constructor
-     * registers these handlers with pthread_atfork. */
-    preload_atfork_prepare();
-    preload_atfork_parent();
-    assert(e->active_ops == 0 && !e->fork_locked);
-    preload_atfork_prepare();
-    preload_atfork_child();
-    assert(g_ch == NULL && g_epfd == -1 && g_wake_fd == -1);
-    assert(e->orphaned && e->conn == NULL && e->io_error == ECONNRESET);
-    char byte;
-    errno = 0;
-    assert(shim_recv(e, &byte, 1, MSG_DONTWAIT) == -1);
-    assert(errno == ECONNRESET);
-    assert(close(fd) == 0); /* direct orphan reap; no vanished dispatcher */
-    fake_qp.user_data = NULL;
-}
-
-int main(void) {
-    ENSURE_REAL();
-    test_native_chunking_delegates_batching();
-    test_writev_gathers_across_iovecs();
-    test_writev_eagain_keeps_cursor();
-    test_connect_v4_mapped_ipv6_is_meshed();
-    test_ipv6_listener_is_converted();
-    test_nonblocking_eagain_and_pollout_edge();
-    test_blocking_send_waits_for_event();
-    test_send_timeout_does_not_poll_native();
-    test_rx_partial_peek_credit_and_fin();
-    test_data_after_fin_fails_closed();
-    test_shutdown_read_releases_and_discards_rx();
-    test_failed_shutdown_write_is_sticky();
-    test_rx_fragments_preserve_order();
-    test_dispatcher_batches_rx_signal();
-    test_tx_batching_is_library_owned();
-    test_async_tx_error_becomes_socket_error();
-    test_blocking_recv_drains_qp();
-    test_nonblocking_recv_drains_qp();
-    test_qp_consumers_are_serialized();
-    test_close_waits_for_qp_consumer();
-    test_fcntl_getfl_without_third_argument();
-    test_fcntl_dupfd_cannot_escape_tracking_bound();
-    test_install_fd_preserves_cloexec();
-    test_retire_waits_for_active_wrapper();
-    test_fork_child_fails_inherited_socket_closed();
+int main(void)
+{
+    test_send_in_posts();
+    test_gather_write();
+    test_gather_write_without_space();
+    test_poll_writable();
+    test_blocking_send();
+    test_send_timeout();
+    test_send_error_event();
+    test_sendfile();
+    test_partial_receive();
+    test_receive_across_fragments();
+    test_receive_in_fortified_program();
+    test_one_signal_per_batch();
+    test_receive_takes_events();
+    test_receive_timeout();
+    test_data_after_end_of_stream();
+    test_one_consumer();
+    test_connect_to_mapped_address();
+    test_ipv6_listener();
+    test_shutdown_read();
+    test_shutdown_write();
+    test_close_waits_for_consumer();
+    test_descriptor_flags();
+    test_duplicates();
+    test_take_over_keeps_cloexec();
+    test_fork();
     puts("preload_api_contract_test: PASS");
     return 0;
 }

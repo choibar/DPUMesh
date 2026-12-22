@@ -7,11 +7,11 @@
 #ifdef __cplusplus
 #include <type_traits>
 #define ALIGN(type) alignof(type)
-#define SIGNATURE(name, ...) \
+#define SIGNATURE(name, ...)                                                                   \
     static_assert(std::is_same<decltype(&name), __VA_ARGS__>::value, #name)
 #else
 #define ALIGN(type) _Alignof(type)
-#define SIGNATURE(name, ...) \
+#define SIGNATURE(name, ...)                                                                   \
     _Static_assert(__builtin_types_compatible_p(__typeof__(&name), __VA_ARGS__), #name)
 #endif
 
@@ -32,14 +32,16 @@ SIGNATURE(dmesh_release_rx_buffer, void (*)(dmesh_channel_t *, dmesh_event_t *))
 SIGNATURE(dmesh_spare_ready, int (*)(dmesh_qp_t *));
 SIGNATURE(dmesh_scale_ack, int (*)(dmesh_qp_t *, uint32_t, uint32_t));
 
-#define SIZE(type) do { \
-    printf("sizeof.%s=%zu\n", #type, sizeof(type)); \
-    printf("alignof.%s=%zu\n", #type, (size_t)ALIGN(type)); \
-} while (0)
-#define FIELD(type, field) do { \
-    printf("offset.%s.%s=%zu\n", #type, #field, offsetof(type, field)); \
-    printf("size.%s.%s=%zu\n", #type, #field, sizeof(((type *)0)->field)); \
-} while (0)
+#define SIZE(type)                                                                             \
+    do {                                                                                       \
+        printf("sizeof.%s=%zu\n", #type, sizeof(type));                                        \
+        printf("alignof.%s=%zu\n", #type, (size_t)ALIGN(type));                                \
+    } while (0)
+#define FIELD(type, field)                                                                     \
+    do {                                                                                       \
+        printf("offset.%s.%s=%zu\n", #type, #field, offsetof(type, field));                    \
+        printf("size.%s.%s=%zu\n", #type, #field, sizeof(((type *)0)->field));                 \
+    } while (0)
 #define VALUE(name) printf("value.%s=%lld\n", #name, (long long)(name))
 
 int main(void)

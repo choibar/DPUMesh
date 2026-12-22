@@ -191,14 +191,12 @@ python3 measurement/two_node/ob/scripts/k8sob/gen.py tcp \
 `--rates 1000 2000 3000 4000 5000 --run`을 추가한다.
 각 점의 warmup/main 길이는 YAML 설정을 따르며, 위 중단 조건은 유지한다.
 
-intra-node OB의 forward DMA를 Pod 세션별 DPA thread로 다중화하려면
-`--config measurement/two_node/ob/config_intra.yaml --dpa-mux 64`를 사용한다.
-`--dpa-mux`는 ARM worker 수가 아니라 DPU당 forward session-thread 용량이며,
-기본값은 64이며, 0은 기존 연결별 DPA thread 경로를 재현한다. 양수는 128 이하이고
-가장 많은 SF 앱을 배치한 노드의 앱 수 이상이어야 한다. 값은 `plan.json`과
-실제 runtime의 `DMESH_DPA_MUX`에 기록된다. 이전 17-Pod intra-node 진단에서 32를
-사용하면 실제 forward DPA thread는 16개였다(Redis 제외). 이 옵션은
-Pod의 비특권/SF 할당이나 15개 ARM worker 설정을 변경하지 않는다.
+forward DMA는 항상 Pod 세션마다 DPA thread 하나가 맡고, DPU proxy 하나가 최대
+128개 세션을 받는다. `--dpa-mux`(기본값 64)는 배치 검사에만 쓰인다: 0 또는 128 이하의
+양수이고, 양수는 가장 많은 SF 앱을 배치한 노드의 앱 수 이상이어야 한다. 값은
+`plan.json`과 runtime의 `DMESH_DPA_MUX`에 기록되지만 proxy는 이 변수를 읽지 않으므로,
+0을 줘도 연결별 DPA thread로 바뀌지 않는다. 17-Pod intra-node 진단에서 실제 forward
+DPA thread는 16개였다(Redis 제외).
 
 접속 모듈은 `remote(node, command, data=None, timeout=120, check=True) -> bytes`를 제공하며 node 이름은 `jet1`, `jet2`, `jet1dpu`, `jet2dpu`다.
 기본 `dpumesh/ssh_access.py`는 공개키 SSH와 원격 sudo 비밀번호 인증을 사용한다.

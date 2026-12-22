@@ -23,6 +23,5 @@ export LINKERD2_PROXY_CORES=1 DMESH_NUM_WORKERS=${DMESH_NUM_WORKERS:-1} DMESH_SH
 # Service profiles stay at the dev default (127.0.0.0/24): the bench service
 # 10.99.1.60 gets no profile lookup, as in the 2026-09-25 measurement. Set
 # LINKERD2_PROXY_DESTINATION_PROFILE_NETWORKS to include it to measure that.
-unset DMESH_NO_TEARDOWN
 R=$B/run
 mkdir -p "$R"

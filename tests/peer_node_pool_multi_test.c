@@ -162,19 +162,9 @@ static void worker_load_exchange(void)
         assert(pools[s]->peers[j].local_load_sent==1);
         for(unsigned w=0;w<count;w++) assert(!owners[s][w].nic[j].length);
     }
-    struct dmesh_flow_spec f={.service_ip=htonl(0x0a600001),.service_port=8080};
-    assert(peer_node_pool_load_select(pools[0],&f,loads[0],count,0)==(count>1?1:0));
     /* The outbound local copy is not replaced by received remote telemetry. */
     assert(pools[0]->local_load.worker[0].flow_instr_ps==100);
     assert(pools[0]->local_load.worker[0].worker_instr_ps==100);
-    f.service_ip=htonl(0x0a010102); /* direct B endpoint */
-    assert(peer_node_pool_load_select(pools[0],&f,loads[0],count,0)==(count>1?1:0));
-    f.service_ip=htonl(0x0a600002); /* local-only */
-    assert(peer_node_pool_load_select(pools[0],&f,loads[0],count,0)==-2);
-    if(bidirectional)
-        assert(peer_node_pool_load_select(pools[1],&f,loads[1],count,0)>=0);
-    f.service_ip=htonl(0x0a600003); /* both B and C; worst remote lane */
-    assert(peer_node_pool_load_select(pools[0],&f,loads[0],count,0)==(count>2?2:0));
 
     struct node_peer *peer=&pools[0]->peers[0];
     uint8_t body[PEER_LB_MAX];size_t bytes;
@@ -192,12 +182,7 @@ static void worker_load_exchange(void)
     pump(200);
     assert(peer_node_pool_transport_ready(pools[0]));
     assert(peer->remote_load.remote_received_ns==received); /* duplicate reports cannot renew freshness */
-    uint64_t saved=test_time;test_time+=NS;
-    peer_node_pool_load_publish(pools[0],loads[0],count,NS/4);
-    f.service_ip=htonl(0x0a600001);
-    assert(peer_node_pool_load_select(pools[0],&f,loads[0],count,0)==-2);
-    test_time=saved;
-    puts("node pool LB: real control exchange, fixed lane, destination scope, stale fallback, replay and backpressure PASS");
+    puts("node pool LB: real control exchange, replay and backpressure PASS");
 }
 static void lane_failure_isolation(void)
 {
@@ -245,7 +230,7 @@ static void lane_failure_isolation(void)
     assert(peer_node_pool_transport_ready(pools[2]));
     struct dmesh_worker_load loads[WORKERS]={0};
     for(unsigned j=0;j<count;j++) loads[j].eligible=true;
-    struct dmesh_flow_spec f={.mode=DMESH_FLOW_MODE_CLIENT,.service_ip=htonl(0x0a600001),.service_port=8080};
+    struct dmesh_flow_spec f={.mode=DMESH_FLOW_CLIENT,.service_ip=htonl(0x0a600001),.service_port=8080};
     peer_node_pool_filter_workers(a,&f,loads,count);
     assert(!loads[0].eligible);
     for(unsigned j=1;j<count;j++) assert(loads[j].eligible);

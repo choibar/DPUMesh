@@ -19,7 +19,6 @@ def proxy_environment(node, plan):
         'DPUMESH_LOCAL_KEY': D + '/tls/key.pem',
         'DPUMESH_LOCAL_PORT': '4795',  # Host DRA control
         'DPUMESH_NODE_NAME': node.removesuffix('dpu'),
-        'DPUMESH_NODE_POOL_FIXTURE': '0',
         'DPUMESH_PEER_BIND': DPU_PEER_IP[node],
         'DPUMESH_PEER_POOL': 'node-h2',
         'DPUMESH_PEER_RDMA_DEVICE': 'mlx5_2',

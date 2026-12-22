@@ -250,7 +250,7 @@ int main(void)
                                     sizeof(frame) - 4);
     assert(n == 4 && peer_pair_protocol_decode(a, frame, n, 1, &h, body, sizeof(body)) == n);
     channel = (struct dmesh_peer_channel){
-        .state = DMESH_PEER_OPEN, .pair_scoped = 1, .pair_protocol = a, .incarnation = 7};
+        .state = DMESH_PEER_OPEN, .pair_protocol = a, .incarnation = 7};
     struct peer_connection *clean = allocate(w, 0);
     assert(clean);
     clean->channel = &channel;

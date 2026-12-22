@@ -4,6 +4,7 @@
 #include <sys/stat.h>
 #include "src/transport/peer/peer_node_pool.c"
 #include "src/transport/peer/peer_carrier_tcp.c"
+#include "tests/support/registration_seal.h"
 struct fake {
     unsigned side, prepared, activated, rx, tx, blocked, destroyed;
     int bootstrap, pending,close_fail;
@@ -151,15 +152,15 @@ static struct peer_flow_origin register_rpc(struct peer_authority *authority,uns
     struct dmesh_registration_assertion_msg reg={.type=DMESH_MSG_REG_ASSERTION,.version=DMESH_LOCAL_VERSION};
     struct dmesh_workload_identity *id=&reg.identity;
     id->type=DMESH_IDENTITY_TYPE;id->version=DMESH_IDENTITY_VERSION;
-    dmesh_wire_put_u64_le(id->issued_at_le,100);dmesh_wire_put_u64_le(id->expires_at_le,130);
-    dmesh_wire_put_u64_le(id->channel_generation_le,generation);id->channel_slot_le[0]=(uint8_t)session;
+    dmesh_wire_put_le(id->issued_at_le,8,100);dmesh_wire_put_le(id->expires_at_le,8,130);
+    dmesh_wire_put_le(id->channel_generation_le,8,generation);id->channel_slot_le[0]=(uint8_t)session;
     memset(id->daemon_incarnation,3,16);memcpy(id->nonce,nonce,32);
     strcpy(id->cluster_id,"cluster");strcpy(id->node_name,side?"node-b":"node-a");
     strcpy(id->namespace_name,"bench");strcpy(id->service_account,"default");
     strcpy(id->pod_uid,uid);strcpy(id->pod_ip,ip);
     strcpy(id->pod_name,!strcmp(uid,rpc_src)?"caller":!strcmp(uid,rpc_local)?"local-caller":"backend");
     strcpy(id->container_name,"app");memset(id->container_id,'a',64);
-    assert(!dmesh_registration_seal(seal,&reg));
+    seal_registration(&reg,seal);
     assert(!peer_authority_register(authority,session,1,seal,nonce,110,&reg));
     struct peer_flow_origin origin={.session_id=session,.session_epoch=1,.generation=generation,.channel_slot=(uint32_t)session};
     strcpy(origin.pod_uid,uid);strcpy(origin.namespace_name,"bench");strcpy(origin.service_account,"default");

@@ -11,66 +11,53 @@ runs the host library (`libdpumesh.so.6`); the DPU runs the proxy plus the DMA
 datapath. Both DMA directions are driven by DPU-owned DPA threads: the host
 runs no DPA. `#ifdef DOCA_ARCH_DPU` separates the DPU-only transport code.
 
-Three trees at the repo root:
-- `src/transport/` — the C DOCA transport: the DPA kernel and the static
-  archives every program links. This is the main work. It is the **only tree
-  that includes DOCA headers**, split by side: `common/` (buffers, rings,
-  objects, Comch framing, DPA management), `dpu/` (Comch server, dispatcher,
-  forward DPA threads, the reverse DPA thread), `host/` (Comch client, the
-  host library's channel layer), `device/` (DPA kernels). Every subdirectory is on the include path, so sources use
-  bare `#include "x.h"` and a header lives next to its `.c`.
-- `apps/` — the programs over the transport, each its own meson project
-  linking the archives: `dma_bench/` (the DMA benchmark pair `dpumesh_host`
-  — `host/dpumesh_host.c` over the host library — and `dpumesh_dpu` —
-  `dpu/dpumesh_dpu.c` over the shim), `dmesh-router-cpp/`, `hpack-h2-bench/`.
-- `src/core/`, `src/facade/`, `include/dpumesh/` — the DOCA-free host library
-  (`libdpumesh.so.6`, root `Makefile`): core, carrier, native/preload façades.
-  `src/core` sees the transport only through `src/transport/host/channel.h`.
-- `linkerd2-proxy/` — a git submodule (Rust), a fork carrying a `dmesh_doca`
-  transport crate + `doca` cargo features that plug the DMA path into
-  Linkerd's outbound stack. Built and run separately on the DPU.
+Trees at the repo root ([design/CODE.md](design/CODE.md) maps every part and holds the code
+conventions: read it before writing code here):
+- `src/transport/` — the C DOCA transport, the **only tree that includes DOCA headers**:
+  `common/` (what host and DPU share: `shared_memory.h`, `session_protocol.h`), `host/` (the host
+  library's channel layer), `dpu/` (sessions, dispatcher, workers and their copies behind
+  `worker_api.h`), `device/` (the two DPA kernels), `control/` (topology, identity, registration),
+  `peer/` (inter-node RDMA).
+  Every subdirectory is on the include path, so sources use bare `#include "x.h"`.
+- `include/dpumesh/`, `src/core/`, `src/facade/` — the DOCA-free host library (`libdpumesh.so.6`,
+  root `Makefile`). `src/core` sees the transport only through `src/transport/host/channel.h`.
+- `integrations/grpc/` — gRPC adapters over the host library, one directory per language.
+- `controller/`, `node/`, `dpu/` — the control plane: cluster controller, host daemon and DRA
+  driver, the DPU's feed clients.
+- `apps/` — programs over `worker_api.h`, each its own meson project: `dma_bench/` (the DMA
+  benchmark pair), `dmesh-router-cpp/`, `hpack-h2-bench/`.
+- `linkerd2-proxy/` — a git submodule (Rust), a fork whose `linkerd/doca` crate plugs the DMA path
+  into Linkerd's outbound stack (cargo feature `doca`). The pointer follows the fork's `main`.
+  Built and run on the DPU.
 
 ## Build & run (DOCA C program)
 
-Build system is **meson + ninja**; DPA device code is compiled by a separate
-`dpacc` pass invoked from `meson.build` via `build_dpacc.sh`.
+The DPU side builds with **meson + ninja**; DPA kernels are compiled by a separate `dpacc` pass
+(`build_dpacc.sh`, from `device/meson.build`). The host library builds with the root `Makefile`.
 
 ```bash
-cd src/transport
-meson setup build            # first time only
-ninja -C build               # transport archives; re-runs dpacc on device/dpa_kernel.c
-cd ../../apps/dma_bench
-meson setup build && ninja -C build    # DPU: build/dpumesh_dpu; host: dpumesh_host (needs `make lib` first)
-./build/dpumesh_dpu ...      # run
+cd src/transport && meson setup build && ninja -C build   # DPU archives, incl. the DPA kernels
+make lib examples                                         # host library, from the root
+cd apps/dma_bench && meson setup build && ninja -C build  # DPU: dpu/dpumesh_dpu, host: host/dpumesh_host
 ```
 
-The transport build produces only archives: `libdmesh_common.a`,
-`libdmesh_dpu.a`, `libdmesh_host.a`, `libdmesh_channel.a` (+ `device/dpa_kernel.a`
-from dpacc). `src/transport/meson.build` is the one list of transport
-sources; the root `Makefile` (host library) repeats only the DPA-free host
-subset it needs. Every program in
-`apps/` must be rebuilt after a transport change (it links the archives).
+`src/transport` produces only archives (`libdmesh_dpu.a`, `peer/libdmesh_peer.a`,
+`device/dpa_kernel.a`); every program that links them is rebuilt after a transport change.
 
-There is no test suite and no linter; correctness is validated by running the
-benchmark modes end-to-end on the testbed. Requires DOCA (installed at
-`/opt/mellanox/doca`), a BlueField-3, and matching PCI functions — it does not
-build or run meaningfully off the testbed.
+`make test` runs the host-only tests: C unit tests of the host library and of the DPU side
+against fakes of the SDK, the DPA kernels under Python, the control plane's tests
+([tests/README.md](tests/README.md)). They need the DOCA headers but no BlueField. Behaviour of
+the hardware (copies, wakes, teardown) is validated by running the benchmarks on the testbed.
 
 ## Build & run (Rust proxy) — and how the two builds are coupled
 
-`linkerd/doca/build.rs` compiles only `src/shim.c` and **links the transport
-archives** built by meson (`src/transport/build/libdmesh_{dpu,common,host}.a`
-+ `device/dpa_kernel.a`; `dpu`/`common` with `+whole-archive` because they
-reference each other). Consequences:
+`linkerd/doca/build.rs` links the three archives of `src/transport/build`, whole. Consequences:
 
-- `ninja -C src/transport/build` must have run **after any transport edit**
-  (C or `device/dpa_kernel.c`) or the proxy links stale archives; a missing
-  archive fails the build with a message saying so. `cargo` rebuilds the crate
-  when the archives change (`rerun-if-changed`).
-- The programs in `apps/dma_bench` are not linked into the proxy — it drives
-  the same infra through `shim.c`, as `dpumesh_dpu` does. A new `.c` in
-  `src/transport/meson.build` reaches the proxy automatically through the
-  archives.
+- `ninja -C src/transport/build` must have run **after any transport edit** or the proxy links
+  stale archives; a missing archive fails the build with a message saying so. `cargo` rebuilds the
+  crate when the archives change.
+- `linkerd/doca/src/worker.rs` declares `worker_api.h` for Rust: a change to one needs the other.
+- Building needs `RUSTFLAGS="--cfg tokio_unstable"`.
 
 ```bash
 cd linkerd2-proxy
@@ -82,26 +69,21 @@ Always benchmark `--release` (see gotchas). The proxy reads its DOCA PCI
 addresses from `LINKERD2_PROXY_DOCA_DEV_PCI_ADDR` (`03:00.1`) and
 `LINKERD2_PROXY_DOCA_REP_PCI_ADDR` (`94:00.1`) — see `linkerd2-proxy/src/main.rs`.
 
-### DMA benchmark pair — `dpumesh_host` (host API) + `dpumesh_dpu` (DPU shim)
+### DMA benchmark pair — `dpumesh_host` + `dpumesh_dpu`
 
-`apps/dma_bench`: `dpumesh_host` (`host/dpumesh_host.c`) streams
-fixed-size messages through `libdpumesh` (one channel polled on its own thread, one QP per thread;
-`BENCH_MODE=sink|echo`, `BENCH_THREADS`, `BENCH_SIZE`, `BENCH_DURATION`,
-`BENCH_WINDOW`); `dpumesh_dpu` (`dpu/dpumesh_dpu.c`, `DMESH_MODE=sink|echo`,
-`DMESH_BUSY_POLL`) serves the flows over the shim, counting every forward DMA
-completion and, in echo mode, pushing the bytes back. Both print a per-second
-line and a `*_BENCH_DONE` summary; the DPU's `recv … DMA/s` is the ground truth
-for "DMAs per second" (the host library coalesces small posts into 8064-byte
-units, so the host's estimate only holds for >= 8 KiB messages). Restart the
-DPU side per run. Recipe in `bench-results/2026-09-22_dma-bench-api-port.md`.
+`apps/dma_bench`: `dpumesh_host` streams fixed-size messages through `libdpumesh` (one QP per
+thread; `BENCH_MODE=sink|echo`, `BENCH_THREADS`, `BENCH_SIZE`, `BENCH_DURATION`, `BENCH_WINDOW`);
+`dpumesh_dpu` (`DMESH_MODE=sink|echo`, `DMESH_BUSY_POLL`) serves the flows with one worker, counting
+every forward copy and, in echo mode, sending the bytes back. Both print a per-second line and a
+`*_BENCH_DONE` summary; the DPU's `recv_dma_per_sec` is the ground truth for "DMAs per second" (the
+host library joins small posts into 8064-byte copies). Restart the DPU side per run.
 
 ### The two routers — no-tower baselines
 
 Two standalone data planes serve DMA connections without any of linkerd's L7
 machinery, for measuring what the proxy's stack costs on an identical
-transport. Both drive the *same* C datapath (`shim.c` + `comch_server.c` + the
-DPA/DMA sources) and take the same `DMESH_ROUTER_*` environment variables, so
-only the HTTP engine differs. Measured with `h2load -c1 -m100 -n20000`, h2 on
+transport. Both drive the *same* C datapath (`worker_api.h`) and take the same
+`DMESH_ROUTER_*` environment variables, so only the HTTP engine differs. Measured with `h2load -c1 -m100 -n20000`, h2 on
 both legs, 1 core: **`dmesh-router-cpp` ~100k req/s (jemalloc + no-copy headers; ~68k before), `dmesh-router` ~31k,
 DMA linkerd2-proxy ~16.6k**.
 
@@ -162,65 +144,35 @@ DPU DOCA devices are `03:00.0/03:00.1`; the host-side BlueField PF is
 
 ## Architecture
 
-### Workers
-Each DPU worker thread is **shared-nothing**: its own Comch server or
-dispatcher mailbox, DPA thread pool, reverse DPA thread, per-connection
-`doca_dma` engines and progress engines.
+### Threads on the DPU
+One **dispatcher** thread owns the Comch endpoints and every host session, places each new flow on
+a worker and moves flows between workers. Each **worker** thread is shared-nothing: its connection
+slots, progress engine and DPA threads are its own. They talk through mailboxes only.
 
-### Control path — comch (`comch_*.{c,h}`)
-DOCA Comch is the control/handshake channel (DPU = server, host = client). It
-carries `struct dmesh_flow_id` (4-tuple + workload identity + `mode`) and the
-host's export metadata (`struct dmesh_export_metadata_msg`, carried by OPEN)
-and the session's tail table page (TAILS). The DPU-side setup is a **state machine**,
-`dmesh_doca_ctrl_advance()` in `comch_server.c` (`enum dmesh_doca_init_state`
-for shared infra, `enum dmesh_conn_state` per connection) — this is what the
-Rust `AsyncFd` driver mirrors over FFI. The forward DPA threads' completion
-messages reach the ARM workers over DPA MsgQs (`comch_msgq.c`).
+### Control path
+DOCA Comch carries the session messages (`common/session_protocol.h`: HELLO, TAILS, OPEN/READY,
+CLOSE/CLOSED, ...; DPU = server, host = client). OPEN carries the flow's identity (4-tuple +
+workload, mode) and its memory exports.
 
 ### Data path — DMA + DPA
-- **Forward (host→proxy):** host writes request bytes into an exported staging
-  buffer; the DPU's per-connection DPA thread (`device/dpa_kernel.c`, running on
-  the DPA processor) polls a descriptor ring and DMAs the bytes into the proxy's
-  receive buffer, delivering a fused completion. `dpa.c` builds the DPA thread
-  pool (`DPA_THREAD_POOL_SIZE`, one thread handed out per connection) and the
-  msgq/completion plumbing; `dma.c` builds each connection's private
-  `doca_dma` engine + task pool.
-- **Pod-multiplexed forward DMA (`DMESH_DPA_MUX=n`, off by default):** one DPA
-  thread per host session (one pod's process; `run_dma_mux`, `dpu/dpa_mux.c`)
-  drains all of that session's forward rings on every worker, at most n threads
-  per process, so EU use grows with pods, not flows, and one pod's traffic never
-  queues behind another's. The thread polls the session's tail table (TAILS,
-  session protocol v9: one u32 per flow, 16 per cache line) and visits only rings
-  whose tail moved; its copies' messages reach a consumer per worker. The ARM
-  opens and closes a ring by writing its `cmd` into the thread's local storage,
-  and the DPA answers in the ring's `state`; Linkerd is unchanged. Known limit:
-  a copy from a host process that died blocks its thread's producer for good,
-  which stops only that process's flows. Design: `docs/2026-10-13_dpa-mux-design.md`.
-- **Mux staging release:** a mux flow's reader returns staging with a store
-  into ARM memory beside the thread's status (`struct dpa_mux_release`); the
-  DPA reads a ring's word only when its staging gate holds a copy back.
-- **Reverse (proxy→host):** one reverse DPA thread per worker (`dpu/ec_rev.c`,
-  `device/ec_rev_kernel.c`). The proxy writes a flow's bytes into its
-  `tx_staging`; the worker appends a ≤64 KiB batch to the thread's ring in ARM
-  memory; the DPA copies it into the host window's data ring, then stores its
-  16B `struct dmesh_push_desc{seq,pos,len}` into the window's slot ring and a
-  new value into the flow slot's sync event word (in the session's tail table
-  page), which wakes the host. Several batches of a flow are in flight,
-  bounded by the host's consumption cursor in the window, which the DPA reads
-  itself when the last value it read leaves too little room. The ARM takes no
-  completion, sends no message per batch and does not read the host. Each connection slot has its own async ops queue on the
-  thread (one shared completion queue): a copy into a host process that died
-  never completes and holds back its queue, so it holds only its own flow. A
-  flow that ends with such copies leaves its queue behind and the slot's next
-  flow gets a new one. `DMESH_ECHO_DELAY_US` on `dpumesh_dpu` reproduces it
-  (kill a host process while echoes to it are held back).
-- **`ring.c` / `buffer.c` / `object.c`:** the descriptor rings, exportable DMA
-  buffers, and the central `struct objects` (per-worker state) + `struct
-  dmesh_conn` (per-connection state) that everything hangs off of.
+- **Forward (host→proxy):** the host writes bytes into its send memory and a descriptor into the
+  flow's forward ring; a DPA thread (`device/forward_kernel.c`) copies them into the flow's forward
+  staging, and the copy's message wakes the worker. One DPA thread serves a host session, that is one
+  pod's process, with all its flows on every worker, up to 128 sessions (`dpu/forward_pod.c`): EU use
+  grows with pods, not flows. The thread polls the session page (one u32 tail per flow) and visits
+  only rings whose tail moved. Known limit: a copy from a host process that died blocks its thread
+  for good, which stops only that process's flows.
+- **Reverse (proxy→host):** one DPA thread per worker (`dpu/reverse.c`, `device/reverse_kernel.c`).
+  The worker appends a ≤64 KiB batch to the thread's ring in Arm memory; the DPA copies it into the
+  host window, then stores its descriptor and a new value into the flow's sync event word, which
+  wakes the host. Several batches of a flow are in flight, bounded by the host's consumption cursor,
+  which the DPA reads itself. Each connection slot has its own async ops queue: a copy into a host
+  process that died never completes and holds back only its own flow. `DMESH_ECHO_DELAY_US` on
+  `dpumesh_dpu` reproduces it (kill a host process while echoes to it are held back).
 
-### Flow modes (`comch_common.h`)
-`DMESH_FLOW_MODE_CLIENT` — an intercepted outbound flow the proxy serves.
-`DMESH_FLOW_MODE_BACKEND` — the host is a backend provider; the proxy *connects
+### Flow modes (`session_protocol.h`)
+`DMESH_FLOW_CLIENT` — an intercepted outbound flow the proxy serves.
+`DMESH_FLOW_BACKEND` — the host is a backend provider; the proxy *connects
 through* this channel instead of dialing TCP. Both take the same forward and
 reverse paths. The **fused DPA producer copy** (forward) completes only for
 ≤128 B or 128 B multiples up to 8064 B, which is why the host library chunks
@@ -237,36 +189,13 @@ sets `DPUMESH_SERVICE`/`DPUMESH_PORT`, a client `DPUMESH_TARGETS`
 - **The host runs no DPA.** A DPA process per host process would hit the
   chip-wide DPA process limit (about 28, host and DPU together) at a few dozen
   pods, so every DPA thread lives in the DPU proxy's process.
-- **Tearing down a CLIENT-mode connection segfaults the *Rust* DPU processes**
-  inside `doca_pe_progress`, on the consumer-PE drain (`shim.c:215` /
-  `dmesh_doca_data_clear_and_drain`, called from the driver's `run` loop). It
-  fires on normal close too — after a clean h2load run `dmesh-router` dies as
-  the slot tears down — so restart the DPU side per run. Not an L7 bug: it still reproduces with
-  `dmesh-router`'s HTTP layer disabled, the connection merely held open.
-  **But `dmesh-router-cpp` survives the identical teardown** (same C sources,
-  same `Released DPA pool thread` / 512 `IO_FAILED` drain sequence, still
-  running afterwards), so it is a latent fault in the shared teardown path
-  whose manifestation depends on the host process — the Rust binaries use
-  jemalloc, the C++ one glibc malloc. Suspect a use-after-free/double-free in
-  the slot teardown rather than a hard null deref. BACKEND-mode teardown is
-  clean in both — only the forward-DPA/consumer slot is affected.
-- **Destroying a context of an armed PE.** A completion on a context whose PE
-  was armed (`doca_pe_request_notification`) queues an event that refers to
-  that context, and the SDK reads the queue on the next request or clear. If
-  the context was destroyed in between, the read dereferences freed memory and
-  the process dies inside `doca_pe_request_notification`. A host that dies
-  with a DMA in flight leaves such an event (the failed task's completion); with
-  a control plane that removes a terminating pod's endpoints the proxy writes to
-  dying pods on every pod deletion. Every destroy of a context on the consumer
-  PE is therefore preceded by `dmesh_pe_read_events()` (`common/object.h`), once
-  the context is idle. Do the same for any new context on that PE. A Comch
-  consumer is different: its SDK object ends when the context reaches idle, and
-  stopping it flushes its posted receives, which raises an event of its own. Its
-  events are read around the stop instead, before the PE is progressed
-  (`dmesh_pe_take_events()`; the pod mux's worker consumers, `dpu/dpa_mux.c`).
-- Editing `device/dpa_kernel.c` requires a `ninja` rebuild (dpacc reruns); DPA
-  device code uses the `doca_dpa_dev_*` API and `dpaintrin.h`, a different world
-  from host DOCA code.
+- **A context that may be destroyed has a progress engine of its own.** A completion on a context
+  whose engine was armed (`doca_pe_request_notification`) queues an event that refers to the
+  context's completion queue, and the event can arrive after the context is gone. An engine that
+  lives on then reads freed memory and the process dies inside the SDK. So every MsgQ consumer
+  (`dmesh_copy_consumer`) and every host wake word has its own engine, destroyed right after it.
+- DPA device code (`device/`) uses the `doca_dpa_dev_*` API and `dpaintrin.h`, a different
+  world from host DOCA code; `ninja` reruns dpacc after an edit.
 - Build type matters enormously for the Rust proxy: **release vs debug is ~10×**
   on throughput; always benchmark the release proxy.
 - The linkerd2-proxy fork gates DMA support behind cargo feature `doca` and

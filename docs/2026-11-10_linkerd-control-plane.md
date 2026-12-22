@@ -22,12 +22,12 @@ flow의 출발 identity는 host 라이브러리가 flow id에 실어 보내는 w
 
 ## inbound: 목적지 pod의 정책을 요청마다 적용한다
 
-- **목적지별 정책 store.** `DMESH_INBOUND_WORKLOADS`가 가리키는 파일은 줄마다
-  `<목적지 IPv4> <policy workload>`이다. workload는 policy controller가 받는 형식
-  (`{"ns":"<namespace>","pod":"<pod>"}`)이다. flow의 목적지 IP가 표에 있으면 그 workload의
-  store에서, 없으면 proxy 자신의 workload(`LINKERD2_PROXY_POLICY_WORKLOAD`)의 store에서
-  `(목적지 port)`의 정책을 본다. store는 workload마다 하나이고 처음 쓰일 때 만든다
-  (`linkerd/app/src/lib.rs`).
+- **목적지 Pod 찾기.** client는 Service 주소(`ClusterIP:port`)로 연결한다. proxy는 그 주소를
+  `linkerd-dst`에 물어 Pod의 namespace, 이름, `targetPort`를 알아내고, policy controller에서 그
+  Pod와 port의 정책을 받는다. Service의 endpoint가 바뀌면 따라간다. 답을 받지 못하면 연결을
+  거부한다(`linkerd/app/src/dmesh/destination_policy.rs`).
+- **지정한 workload.** `DMESH_INBOUND_WORKLOADS`는 찾은 Pod 대신 쓸 workload를 줄마다
+  `<목적지 IPv4> <policy workload>`로 적은 파일이다. 없어도 된다.
 - **연결 단위 gate.** flow를 받을 때 `dmesh_connection_authorized`가 정책의 authorization 중
   하나라도 이 client를 허용하는지 본다. 거부면 연결을 닫는다. protocol을 감지하는 server
   (`Server`에 `proxyProtocol`이 없는 경우)는 TCP authorization이나 HTTP route의 authorization
@@ -57,7 +57,7 @@ flow의 출발 identity는 host 라이브러리가 flow id에 실어 보내는 w
 
 ## 한계
 
-- 목적지 표는 proxy가 시작할 때 한 번 읽는다. pod 구성이 바뀌면 표를 다시 쓰고 proxy를 다시 띄운다.
+- `DMESH_INBOUND_WORKLOADS` 파일은 proxy가 시작할 때 한 번 읽는다.
 - protocol을 감지하는 server에서 HTTP가 아닌 flow는 HTTP route의 authorization만으로 연결 gate를
   통과하고, 요청 단위 정책은 걸리지 않는다. 그런 server에는 TCP authorization을 함께 둔다.
 - `opentelemetry_span_exports` 계열 카운터는 이 proxy 버전에서 늘지 않는다. span 전송은

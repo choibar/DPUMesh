@@ -76,7 +76,7 @@ arrives.
 | Pod claims another Pod's IP (`DPUMESH_POD_IP`) | the DPU stamped its registered IP (10.244.0.24); the proxy saw that address |
 | Container as non-root (uid 1002) with `IPC_LOCK` added, containerd memlock 8 MiB | fails: the process has no effective capability (CapEff 0) and the Comch client does not start (`DOCA_ERROR_INITIALIZATION`) |
 | `--restricted` Pods (namespace enforces Pod Security restricted: uid 1002, no capability, RuntimeDefault seccomp), containerd `LimitMEMLOCK=infinity` | both registered by their SF; gRPC 17,233 RPCs in 5 s, 0 errors |
-| Host-agent path, `--channel --restricted` Pods (`dpumesh.io/channel` from `dpumeshd --native-channels --pci-addr 0b:00.1 --library-mount ...`, `MODE=agent` on the DPU) | the device plugin alone gave the PF's uverbs node, `DPUMESH_PCI_ADDR`, the registration socket and read-only runtime mounts (no volume in the Pod spec); dpumeshd sealed both Pods; gRPC 16,112 RPCs in 5 s, 0 errors |
+| Host-agent path, `--channel --restricted` Pods (`dpumesh.io/channel` from `dpumeshd --pci-addr 0b:00.1 --library-mount ...`, `MODE=agent` on the DPU) | the device plugin alone gave the PF's uverbs node, `DPUMESH_PCI_ADDR`, the registration socket and read-only runtime mounts (no volume in the Pod spec); dpumeshd sealed both Pods; gRPC 16,112 RPCs in 5 s, 0 errors |
 
 Online Boutique (2026-12-02, `mesh-bench/overhead/run_dpucp.py D2-l7` with
 `OB_SF=1`, results `mesh-bench/results/sf-identity-ob-20261202`): 26 pods,

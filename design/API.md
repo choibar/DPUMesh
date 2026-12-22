@@ -4,8 +4,7 @@
 describe reliable full-duplex byte streams as sockets: a channel per process,
 which is also its listening socket, and queue pairs (QPs), each with its own
 readiness fd, over registered buffers. They expose no remote-memory
-operations. The façade and the channel/QP core are linked into
-`libdpumesh.so.6`; the carrier maps them onto the DPUMesh transport
+operations. `libdpumesh.so.6` implements them over the DPUMesh transport
 ([host library](HOST.md)).
 
 ## Objects and ownership
@@ -106,11 +105,8 @@ libuv).
   streams. `dmesh_accept` does that work and returns the next inbound stream,
   until `EAGAIN`, which arms the fd. Every process polls it, a client too.
 - A QP's fd is readable when that QP has events. `dmesh_poll_qp` until it
-  returns 0 settles the fd and arms the QP's doorbell.
-
-With the Comch fast path a QP's own completions raise its fd
-([flow wake](HOST.md#flow-wake)); without it the channel's work hands each
-QP its receives and raises its fd.
+  returns 0 settles the fd and arms it for the next sleep. Received data
+  raises its own QP's fd alone ([flow wake](HOST.md#flow-wake)).
 
 ## Transport semantics
 

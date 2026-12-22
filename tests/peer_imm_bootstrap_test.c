@@ -174,7 +174,7 @@ static void wire_contract(void)
         memcpy(invalid, hello, sizeof(invalid)); invalid[corrupt[i]] ^= 1;
         assert(wim_carrier_hello_decode(&c, invalid) == -1 && !c.peer_ready);
     }
-    for (unsigned mode = 1; mode <= 2; mode++) { /* Reject both legacy Sync encodings. */
+    for (unsigned mode = 1; mode <= 2; mode++) { /* Only WRITE_WITH_IMM (mode 3) is accepted. */
         memcpy(invalid, hello, sizeof(invalid)); invalid[7] = mode;
         assert(wim_carrier_hello_decode(&c, invalid) == -1);
     }
