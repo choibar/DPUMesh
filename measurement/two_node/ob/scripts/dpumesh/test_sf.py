@@ -131,7 +131,7 @@ class HostSF(unittest.TestCase):
         self.assertEqual(counts, lab.SF_REQUIRED)
         # Moving callers must preserve the signed node-pool request direction.
         sys.path.insert(0, str(lab.REPO))
-        from controller.dpumesh_controller import validate_call_graph
+        from control.controller.dpumesh_controller import validate_call_graph
         services = [d for d in items if d['kind'] == 'Service']
         for pod in pods:
             pod['spec']['nodeName'] = pod['spec']['nodeSelector']['kubernetes.io/hostname']

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-r"""Installs the signed feeds the paired host's agent (node/dpumeshd.py) delivers,
+r"""Installs the signed feeds the paired host's agent (control/host/dpumeshd.py) delivers,
 and hands that agent the DPU's node public key.
 
 It authenticates nothing: every feed is signed and its consumer refuses what it

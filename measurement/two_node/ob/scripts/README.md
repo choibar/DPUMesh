@@ -225,7 +225,7 @@ Pod IP가 생기기 전에도 할당된 claim을 게시하므로 DRA prepare가 
 실행 전에는 다음을 준비해야 한다. `--run`은 이 조건을 먼저 확인하며,
 준비되지 않았을 때 기존 PF 경로로 전환하지 않는다.
 
-- 두 Host에 실행 중인 `node/dra`와 `sf.dpumesh.io` DeviceClass.
+- 두 Host에 실행 중인 `control/host/dra`와 `sf.dpumesh.io` DeviceClass.
   DRA는 `--parent-pci 0000:0b:00.0`으로 제한하고, 각 paired DPU의
   `--dpu-address 192.168.100.2:4795`에 연결한다. 인증서는 기존
   `/etc/dpumesh/local-tls` DPU 인증서와 node client 인증서에 맞춰 설정한다.
@@ -316,7 +316,7 @@ rapids4에서 제어 스크립트 실행
 rapids4에 현재 checkout을 준비한다. 실행에 필요한 소스는 다음과 같다.
 
 - `measurement/two_node/ob/config_inter.yaml`, `config_inter_scale.yaml`, `config_intra.yaml`, `scripts/`
-- `bench/peer-e2e/run-dpu.sh`, `bench/proxy-env.sh`, `controller/*.py`
+- `bench/peer-e2e/run-dpu.sh`, `bench/proxy-env.sh`, `control/controller/*.py`
 
 OB W15 런타임 환경은 `scripts/dpumesh/runtime.py`의 설정과 현재 실험 plan으로 구성한다.
 

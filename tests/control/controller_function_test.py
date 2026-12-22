@@ -1,6 +1,6 @@
 """The controller's function= records from DRA allocations of host SFs."""
 
-from controller import dpumesh_controller as c
+from control.controller import dpumesh_controller as c
 
 A, B = "aaaaaaaa-1234-1234-1234-123456789abc", "bbbbbbbb-1234-1234-1234-123456789abc"
 

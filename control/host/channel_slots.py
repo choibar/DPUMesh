@@ -14,8 +14,8 @@ from typing import Iterator
 
 import grpc
 
-from node.deviceplugin.v1beta1 import api_pb2, api_pb2_grpc
-from node.workload_identity import CHANNEL_RESOURCE
+from control.host.deviceplugin.v1beta1 import api_pb2, api_pb2_grpc
+from control.host.workload_identity import CHANNEL_RESOURCE
 
 PLUGIN_API_VERSION = "v1beta1"
 PLUGIN_ENDPOINT = "dpumesh.sock"

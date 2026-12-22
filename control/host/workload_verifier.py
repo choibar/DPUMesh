@@ -15,8 +15,8 @@ from typing import Any
 
 import grpc
 
-from node.podresources import api_pb2, api_pb2_grpc
-from node.workload_identity import (
+from control.host.podresources import api_pb2, api_pb2_grpc
+from control.host.workload_identity import (
     CHANNEL_RESOURCE,
     IdentityError,
     KubernetesObject,

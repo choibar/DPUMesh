@@ -1,4 +1,4 @@
-/* Seals an assertion the way dpumeshd does (node/dpu_control.py), written out
+/* Seals an assertion the way dpumeshd does (control/host/dpu_control.py), written out
  * here so that the tests check the format and not one implementation of it. */
 #ifndef DMESH_TEST_REGISTRATION_SEAL_H
 #define DMESH_TEST_REGISTRATION_SEAL_H

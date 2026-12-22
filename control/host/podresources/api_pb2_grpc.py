@@ -3,7 +3,7 @@
 import grpc
 import warnings
 
-from node.podresources import api_pb2 as node_dot_podresources_dot_api__pb2
+from control.host.podresources import api_pb2 as control_dot_host_dot_podresources_dot_api__pb2
 
 GRPC_GENERATED_VERSION = '1.83.1'
 GRPC_VERSION = grpc.__version__
@@ -18,7 +18,7 @@ except ImportError:
 if _version_not_supported:
     raise RuntimeError(
         f'The grpc package installed is at version {GRPC_VERSION},'
-        + ' but the generated code in node/podresources/api_pb2_grpc.py depends on'
+        + ' but the generated code in control/host/podresources/api_pb2_grpc.py depends on'
         + f' grpcio>={GRPC_GENERATED_VERSION}.'
         + f' Please upgrade your grpc module to grpcio>={GRPC_GENERATED_VERSION}'
         + f' or downgrade your generated code using grpcio-tools<={GRPC_VERSION}.'
@@ -37,8 +37,8 @@ class PodResourcesListerStub:
         """
         self.List = channel.unary_unary(
                 '/v1.PodResourcesLister/List',
-                request_serializer=node_dot_podresources_dot_api__pb2.ListPodResourcesRequest.SerializeToString,
-                response_deserializer=node_dot_podresources_dot_api__pb2.ListPodResourcesResponse.FromString,
+                request_serializer=control_dot_host_dot_podresources_dot_api__pb2.ListPodResourcesRequest.SerializeToString,
+                response_deserializer=control_dot_host_dot_podresources_dot_api__pb2.ListPodResourcesResponse.FromString,
                 _registered_method=True)
 
 
@@ -57,8 +57,8 @@ def add_PodResourcesListerServicer_to_server(servicer, server):
     rpc_method_handlers = {
             'List': grpc.unary_unary_rpc_method_handler(
                     servicer.List,
-                    request_deserializer=node_dot_podresources_dot_api__pb2.ListPodResourcesRequest.FromString,
-                    response_serializer=node_dot_podresources_dot_api__pb2.ListPodResourcesResponse.SerializeToString,
+                    request_deserializer=control_dot_host_dot_podresources_dot_api__pb2.ListPodResourcesRequest.FromString,
+                    response_serializer=control_dot_host_dot_podresources_dot_api__pb2.ListPodResourcesResponse.SerializeToString,
             ),
     }
     generic_handler = grpc.method_handlers_generic_handler(
@@ -87,8 +87,8 @@ class PodResourcesLister:
             request,
             target,
             '/v1.PodResourcesLister/List',
-            node_dot_podresources_dot_api__pb2.ListPodResourcesRequest.SerializeToString,
-            node_dot_podresources_dot_api__pb2.ListPodResourcesResponse.FromString,
+            control_dot_host_dot_podresources_dot_api__pb2.ListPodResourcesRequest.SerializeToString,
+            control_dot_host_dot_podresources_dot_api__pb2.ListPodResourcesResponse.FromString,
             options,
             channel_credentials,
             insecure,

@@ -25,10 +25,10 @@ install -m 600 "$KIT"/controller-pub/*.key "$ETC/controller-pub/"
 install -m 644 "$KIT/node-static.pub" "$ETC/"
 
 if [ "$MODE" = agent ]; then
-    python3 "$root/dpu/feed_receiver.py" --bind "$LOCAL_ADDRESS" --port 4788 --root "$ETC/feeds" \
+    python3 "$root/control/dpu/feed_receiver.py" --bind "$LOCAL_ADDRESS" --port 4788 --root "$ETC/feeds" \
         --node-public-key "$ETC/node-static.pub" >"$RUN/receiver.log" 2>&1 &
 else
-    python3 "$root/dpu/feed_fetcher.py" --controller "$CONTROLLER" --ca "$ETC/ca.crt" \
+    python3 "$root/control/dpu/feed_fetcher.py" --controller "$CONTROLLER" --ca "$ETC/ca.crt" \
         --cert "$ETC/node.crt" --key "$ETC/node.key" --node-name "$NODE" \
         --node-rdma 192.168.100.2:4790 --node-public-key "$ETC/node-static.pub" \
         --root "$ETC/feeds" --interval 1 >"$RUN/fetcher.log" 2>&1 &

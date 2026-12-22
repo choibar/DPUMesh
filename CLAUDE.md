@@ -22,8 +22,8 @@ conventions: read it before writing code here):
 - `include/dpumesh/`, `src/core/`, `src/facade/` — the DOCA-free host library (`libdpumesh.so.6`,
   root `Makefile`). `src/core` sees the transport only through `src/transport/host/channel.h`.
 - `integrations/grpc/` — gRPC adapters over the host library, one directory per language.
-- `controller/`, `node/`, `dpu/` — the control plane: cluster controller, host daemon and DRA
-  driver, the DPU's feed clients.
+- `control/` — the control plane: `controller/` (one per cluster), `host/` (host daemon and DRA
+  driver), `dpu/` (the DPU's feed clients). Run from the repository root: `python3 -m control.host.dpumeshd`.
 - `apps/` — programs over `worker_api.h`, each its own meson project: `dma_bench/` (the DMA
   benchmark pair), `dmesh-router-cpp/`.
 - `legacy/` — old measurements, plans and benches, kept as records. Nothing builds or uses them.

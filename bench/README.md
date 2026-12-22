@@ -10,7 +10,7 @@ their own scripts, are in [`measurement/`](../measurement/).
 | [`grpc/`](grpc/README.md) | 64-byte gRPC echo through the proxy, or over kernel TCP, in any language | one host and its DPU |
 | [`peer-e2e/`](peer-e2e/README.md) | gRPC between two nodes over RDMA | two hosts and DPUs, Kubernetes |
 | [`sf-identity/`](sf-identity/README.md) | nothing; it shows that each Pod is recognized by its own host SF | one host and its DPU, Kubernetes |
-| [`integrations/deathstarbench`](../integrations/deathstarbench/README.md) | DeathStarBench HotelReservation as plain processes | one host and its DPU |
+| [`deathstarbench/`](deathstarbench/README.md) | DeathStarBench HotelReservation as plain processes | one host and its DPU |
 
 The load programs are part of the gRPC integrations. `channel-bench` exists in every language with the
 same flags and wire format, so any client can call any server

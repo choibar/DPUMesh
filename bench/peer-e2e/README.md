@@ -20,13 +20,13 @@ is the mock one of the proxy repository. How the inter-node path works is in
 
 ## Before the DPUs start
 
-- **Topology.** `controller/dpumesh_controller.py` signs the nodes, Pods and Services, and each DPU has
+- **Topology.** `control/controller/dpumesh_controller.py` signs the nodes, Pods and Services, and each DPU has
   its feeds. For node-H2 it also needs `--node-pools-file`, one row per pair of nodes:
   `source,destination,workers,revision[,bidirectional]`, for example `jet2,jet1,16,1`. A change of
   direction or worker count needs a higher revision. With more than one worker it also needs
   `--call-graph-file`, with a `<namespace>/<client Service>,<namespace>/<server Service>` row per call.
 - **Pod registration.** Either host SFs ([`bench/sf-identity`](../sf-identity/README.md), the default)
-  or, with `DMESH_FUNCTIONS=''` on the DPU, the PF with `python3 -m node.dpumeshd` on each host. `pods.py`
+  or, with `DMESH_FUNCTIONS=''` on the DPU, the PF with `python3 -m control.host.dpumeshd` on each host. `pods.py`
   makes Pods for the second one.
 - **IPsec.** One `dpumesh_crypto_owner` per NIC. Never start a second one on the same NIC.
 

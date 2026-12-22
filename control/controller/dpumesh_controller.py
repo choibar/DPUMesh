@@ -24,7 +24,7 @@ over a bound is refused whole, never truncated: the last good generation stays
 published. A cluster whose facts have not changed publishes nothing.
 
 Nodes fetch over mTLS, each named by its certificate: the host agent
-(node/dpumeshd.py) or the DPU itself (dpu/feed_fetcher.py).
+(control/host/dpumeshd.py) or the DPU itself (control/dpu/feed_fetcher.py).
 
 This program is one file on purpose: deployments copy it alone.
 """

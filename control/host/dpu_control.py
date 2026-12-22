@@ -10,8 +10,8 @@ import struct
 import threading
 from pathlib import Path
 
-from controller.client import mutual_tls_context
-from node.workload_identity import IDENTITY_RECORD
+from control.controller.client import mutual_tls_context
+from control.host.workload_identity import IDENTITY_RECORD
 
 PROTOCOL_MAGIC = b"DMESHLC2"  # DMESH_LOCAL_MAGIC
 PROTOCOL_VERSION = 6  # DMESH_LOCAL_VERSION

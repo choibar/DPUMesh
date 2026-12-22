@@ -72,10 +72,10 @@ IDs must remain unique. For example, create a clean worktree of the baseline:
 
 ```sh
 git -C /path/to/DeathStarBench worktree add --detach /path/to/dsb-clean 312855ac
-python3 /path/to/DPUMesh/integrations/deathstarbench/prepare.py \
+python3 /path/to/DPUMesh/bench/deathstarbench/prepare.py \
   /path/to/dsb-clean/hotelReservation /path/to/hotel-current \
   --dpumesh /path/to/DPUMesh
-bash /path/to/DPUMesh/integrations/deathstarbench/build-host.sh \
+bash /path/to/DPUMesh/bench/deathstarbench/build-host.sh \
   /path/to/DPUMesh /path/to/hotel-current
 ```
 
@@ -129,7 +129,7 @@ for bin in mock-policy mock-destination mock-identity; do
 done
 # Generate the host topology first and copy the same file to the DPU.
 DSB_ROUTES_FILE=/path/to/copied-topology.json \
-  bash /path/to/DPUMesh/integrations/deathstarbench/proxy-start.sh 4 /path/to/dpu-run
+  bash /path/to/DPUMesh/bench/deathstarbench/proxy-start.sh 4 /path/to/dpu-run
 ```
 
 Override `DSB_DPU_PCI`, `DSB_HOST_PCI`, `DSB_PROXY_ROOT` when needed. The launcher

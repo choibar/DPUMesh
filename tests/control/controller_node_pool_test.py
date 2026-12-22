@@ -3,7 +3,7 @@ import unittest
 from copy import deepcopy
 from pathlib import Path
 
-from controller.dpumesh_controller import (
+from control.controller.dpumesh_controller import (
     ControllerError,
     build_body,
     node_pool_records,

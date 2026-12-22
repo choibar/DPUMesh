@@ -1,5 +1,5 @@
 """A node's client of the cluster controller, used by the host agent
-(node/dpumeshd.py) and by the DPU's own fetcher (dpu/feed_fetcher.py)."""
+(control/host/dpumeshd.py) and by the DPU's own fetcher (control/dpu/feed_fetcher.py)."""
 
 from __future__ import annotations
 

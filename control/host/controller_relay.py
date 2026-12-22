@@ -11,9 +11,9 @@ import sys
 import threading
 import urllib.parse
 
-from controller.client import ControllerClient
-from dpu.feed_receiver import FEED_MAGIC, FEEDS, HEX64_RE, NODE_KEY_MAGIC
-from node.channel_slots import SlotRegistry
+from control.controller.client import ControllerClient
+from control.dpu.feed_receiver import FEED_MAGIC, FEEDS, HEX64_RE, NODE_KEY_MAGIC
+from control.host.channel_slots import SlotRegistry
 
 
 def read_reply(connection: socket.socket) -> str:

@@ -30,7 +30,7 @@ current-context: c
 EOF
 )
 
-python3 "$root/controller/dpumesh_controller.py" --functions --interval 1 \
+python3 "$root/control/controller/dpumesh_controller.py" --functions --interval 1 \
     --key-dir "$KIT/controller-keys" --feed-key-dir "$KIT/feed-keys" --nodes-file "$KIT/nodes" \
     --output "$KIT/topology.v1" --listen "$LISTEN" --listen-port 18443 \
     --tls-cert "$KIT/pki/controller.crt" --tls-key "$KIT/pki/controller.key" --client-ca "$KIT/pki/ca.crt" \

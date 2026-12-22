@@ -8,10 +8,10 @@ daemon on the host vouches for it.
 
 | Component | Where | Role |
 |---|---|---|
-| `controller/dpumesh_controller.py --functions` | cluster | signs the `function=` records from the ResourceClaims of `function.dpumesh.io`, with the topology |
-| `dpu/feed_fetcher.py` | DPU | fetches the signed feeds from the controller over mTLS |
+| `control/controller/dpumesh_controller.py --functions` | cluster | signs the `function=` records from the ResourceClaims of `function.dpumesh.io`, with the topology |
+| `control/dpu/feed_fetcher.py` | DPU | fetches the signed feeds from the controller over mTLS |
 | the proxy with `DMESH_FUNCTIONS=host-sf` | DPU | one control endpoint per host SF |
-| `node/dra` (`dpumesh-dra`) | host | offers the SFs, waits for the DPU before a Pod starts, and gives the container its SF's uverbs node, `DPUMESH_DEV` and read-only mounts of the runtime |
+| `control/host/dra` (`dpumesh-dra`) | host | offers the SFs, waits for the DPU before a Pod starts, and gives the container its SF's uverbs node, `DPUMESH_DEV` and read-only mounts of the runtime |
 | `scripts/create_sf.sh -R` | DPU | creates the SFs, without RoCE |
 
 When a Pod ends, the driver offers its SF again only after the DPU has confirmed the release, and the
@@ -41,7 +41,7 @@ The defaults are those of jet2 and its DPU.
    ```sh
    make lib examples
    (cd integrations/grpc/go && go build -o ../../../build/bin/channel-bench ./cmd/channel-bench)
-   (cd node/dra && go build -o ~/sf-identity-kit/dpumesh-dra .)
+   (cd control/host/dra && go build -o ~/sf-identity-kit/dpumesh-dra .)
    bench/sf-identity/setup-pki.sh
    bench/sf-identity/build-image.sh
    kubectl apply -f bench/sf-identity/cluster.yaml
@@ -60,4 +60,4 @@ runs as a normal user; the node's containerd must then grant unlimited locked me
 (`LimitMEMLOCK=infinity` in a systemd drop-in).
 
 `pods.py --channel` with `MODE=agent` on the DPU takes the other way to an identity: the Pod uses the
-PF, and the host agent (`node/dpumeshd.py`) vouches for it.
+PF, and the host agent (`control/host/dpumeshd.py`) vouches for it.

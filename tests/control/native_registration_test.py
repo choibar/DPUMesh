@@ -5,8 +5,8 @@ import time
 import unittest
 from unittest.mock import Mock
 
-from node.native_registration import wait_identity_record
-from node.workload_identity import IdentityError, IdentityNotReady
+from control.host.native_registration import wait_identity_record
+from control.host.workload_identity import IdentityError, IdentityNotReady
 
 
 class RegistrationStartup(unittest.TestCase):

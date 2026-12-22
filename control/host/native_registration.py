@@ -21,12 +21,12 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from node.workload_identity import SERVICE_NAME_RE, IdentityNotReady, Workload
+from control.host.workload_identity import SERVICE_NAME_RE, IdentityNotReady, Workload
 
 if TYPE_CHECKING:
-    from node.channel_slots import Slot, SlotRegistry
-    from node.dpu_control import DPUControl
-    from node.workload_verifier import WorkloadVerifier
+    from control.host.channel_slots import Slot, SlotRegistry
+    from control.host.dpu_control import DPUControl
+    from control.host.workload_verifier import WorkloadVerifier
 
 # The request of src/transport/host/registration_client.c: magic, nonce, Service.
 REQUEST = struct.Struct("<8s32s64s")

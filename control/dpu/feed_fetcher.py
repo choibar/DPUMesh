@@ -16,10 +16,10 @@ import sys
 import time
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from controller.client import ControllerClient, ControllerUnavailable  # noqa: E402
-from dpu.feed_receiver import (  # noqa: E402
+from control.controller.client import ControllerClient, ControllerUnavailable  # noqa: E402
+from control.dpu.feed_receiver import (  # noqa: E402
     FEEDS,
     FeedError,
     install_feed,

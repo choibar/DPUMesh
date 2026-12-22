@@ -21,13 +21,13 @@ import sys
 import threading
 from pathlib import Path
 
-from controller.client import ControllerClient
-from node.channel_slots import MAX_SLOTS, DevicePlugin, PluginServer, SlotRegistry
-from node.controller_relay import ControllerTunnel, FeedRelay
-from node.dpu_control import DPUControl
-from node.native_registration import RegistrationServer
-from node.workload_identity import is_ipv4
-from node.workload_verifier import WorkloadVerifier
+from control.controller.client import ControllerClient
+from control.host.channel_slots import MAX_SLOTS, DevicePlugin, PluginServer, SlotRegistry
+from control.host.controller_relay import ControllerTunnel, FeedRelay
+from control.host.dpu_control import DPUControl
+from control.host.native_registration import RegistrationServer
+from control.host.workload_identity import is_ipv4
+from control.host.workload_verifier import WorkloadVerifier
 
 DNS_LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
 NODE_NAME_RE = re.compile(rf"{DNS_LABEL}(?:\.{DNS_LABEL})*")

@@ -8,7 +8,7 @@
 #include "peer_config.h"
 
 /* The controller's signed topology document: its signature and its records.
- * controller/dpumesh_controller.py writes it. Every IPv4 address in these
+ * control/controller/dpumesh_controller.py writes it. Every IPv4 address in these
  * tables is in host byte order. */
 
 struct dmesh_gen_node {

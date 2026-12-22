@@ -243,7 +243,7 @@ def render():
     validate_device_isolation([d for d in docs if d['kind'] == 'Pod'], sf=True)
     # Reject unsupported node-pool request directions before remote setup.
     sys.path.insert(0, str(REPO))
-    from controller.dpumesh_controller import validate_call_graph
+    from control.controller.dpumesh_controller import validate_call_graph
     services = [d for d in docs if d['kind'] == 'Service']
     pods = copy.deepcopy([d for d in docs if d['kind'] == 'Pod'])
     for pod in pods:
@@ -295,7 +295,7 @@ def _publish(generation=None):
     from cryptography.hazmat.primitives import serialization
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
     sys.path.insert(0, str(REPO))
-    from controller.dpumesh_controller import build_body, sign_document, validate_call_graph
+    from control.controller.dpumesh_controller import build_body, sign_document, validate_call_graph
     keypath = pathlib.Path(os.environ['DMESH_OB_ACCESS']).parent / 'signer.seed'
     if not keypath.exists():
         key = Ed25519PrivateKey.generate()

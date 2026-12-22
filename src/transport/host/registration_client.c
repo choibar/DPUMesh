@@ -7,7 +7,7 @@
 #include <sys/un.h>
 #include <unistd.h>
 
-/* The agent's request record (node/dpumeshd.py). */
+/* The agent's request record (control/host/dpumeshd.py). */
 struct registration_request {
     uint8_t magic[8];
     uint8_t nonce[DMESH_SESSION_NONCE_SIZE];
