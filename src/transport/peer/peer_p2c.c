@@ -62,27 +62,3 @@ bool peer_p2c_draw_sub(uint64_t policy, uint64_t now, unsigned *rng_state)
     if (weight == PEER_P2C_FULL_WEIGHT) return true;
     return (uint64_t)rand_r(rng_state) * PEER_P2C_FULL_WEIGHT < ((uint64_t)RAND_MAX + 1) * weight;
 }
-
-static uint64_t weighted_mean(uint64_t primary, uint64_t sub, unsigned weight)
-{
-    return (uint64_t)(((__uint128_t)primary * (PEER_P2C_FULL_WEIGHT - weight) + (__uint128_t)sub * weight)
-                      / PEER_P2C_FULL_WEIGHT);
-}
-
-/* Migration scores use the expected remote load of an RPC on this pair.
- * A random draw here would make migration depend on one hypothetical RPC. */
-struct peer_lb_remote_worker peer_p2c_expected_load(const struct peer_lb_remote_worker *primary,
-                                                    const struct peer_lb_remote_worker *sub,
-                                                    unsigned alpha_bps)
-{
-    unsigned weight = sub_weight(primary, sub, alpha_bps);
-    if (!weight) return *primary;
-    if (weight == PEER_P2C_FULL_WEIGHT) return *sub;
-    return (struct peer_lb_remote_worker){
-        .remote_flow_instr_ps = weighted_mean(primary->remote_flow_instr_ps, sub->remote_flow_instr_ps, weight),
-        .remote_pending_instr_ps = weighted_mean(primary->remote_pending_instr_ps, sub->remote_pending_instr_ps, weight),
-        .remote_worker_instr_ps = weighted_mean(primary->remote_worker_instr_ps, sub->remote_worker_instr_ps, weight),
-        .remote_busy_permille = (uint32_t)weighted_mean(primary->remote_busy_permille, sub->remote_busy_permille, weight),
-        .remote_valid = primary->remote_valid & sub->remote_valid,
-    };
-}

@@ -57,14 +57,10 @@ struct RelayStats {
 // H2Relay engine owns both channels and drives them.
 class RelayChannel {
   public:
-    RelayChannel(struct objects *objs, int slot, bool is_backend, uint64_t key);
-    void wire();
-    bool rx_ready() const { return rx_base_ != nullptr; }
-    // Pop the next received segment (consumed at pop time: the DPA may reuse it
-    // once the consumed position is published in pump_send). False when empty.
+    RelayChannel(struct dmesh_worker *worker, int slot, bool is_backend, uint64_t key);
+    // The next received segment, valid until pump_send(). False when there is none.
     bool pop(const uint8_t **seg, uint32_t *len);
-    // Publish staged bytes as DMA descriptors and the DPU RX consumed position to the DPA.
-    void pump_send();
+    void pump_send() { io_.publish(); }
 
     // l4 byte relay
     size_t l4_pump_recv();
@@ -80,23 +76,18 @@ class RelayChannel {
     bool is_backend() const { return is_backend_; }
     uint64_t key() const { return key_; }
     int slot() const { return slot_; }
-    TxRing &tx() { return tx_; }
+    FlowIo &io() { return io_; }
     RelayStats &stats() { return stats_; }
 
   private:
-    struct objects *objs_;
     int slot_;
     bool is_backend_;
     uint64_t key_;
+    FlowIo io_;
     RelayChannel *peer_ = nullptr;
     bool used_ = false;
-    const uint8_t *rx_base_ = nullptr;
-    size_t rx_len_ = 0;
-    TxRing tx_;
     std::vector<uint8_t> pending_; // l4: bytes the peer staging could not take yet
     size_t pending_off_ = 0;
-    uint32_t dpu_rx_consumed_pos_ = 0;
-    bool dpu_rx_consumed_pos_changed_ = false;
     RelayStats stats_;
 };
 

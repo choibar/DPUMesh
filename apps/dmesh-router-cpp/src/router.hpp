@@ -98,31 +98,23 @@ using StreamPtr = std::shared_ptr<Stream>;
 // session, and the session's output is staged for the reverse DMA path.
 class Channel {
   public:
-    Channel(struct objects *objs, int slot) : objs_(objs), slot_(slot) {}
+    Channel(struct dmesh_worker *worker, int slot) : slot_(slot), io_(worker, slot) {}
     virtual ~Channel();
 
-    // Bind the mapped staging regions; the reverse path appears a tick or two
-    // after the connection is ready, so this is retried until it succeeds.
-    void wire();
     // DMA'd segments -> nghttp2. Returns bytes fed, or -1 on session error.
     int pump_recv();
-    // nghttp2 output -> tx staging -> DMA descriptors. False on session error.
+    // nghttp2 output -> reverse staging -> host. False on session error.
     bool pump_send();
 
     bool alive() const { return session_ != nullptr && !failed_; }
     int slot() const { return slot_; }
-    TxRing &tx() { return tx_; }
+    FlowIo &io() { return io_; }
 
   protected:
-    struct objects *objs_;
     int slot_;
+    FlowIo io_;
     nghttp2_session *session_ = nullptr;
-    const uint8_t *rx_base_ = nullptr;
-    size_t rx_len_ = 0;
-    TxRing tx_;
     bool failed_ = false;
-    uint32_t dpu_rx_consumed_pos_ = 0;
-    bool dpu_rx_consumed_pos_changed_ = false;
 
     static ssize_t send_cb(nghttp2_session *session, const uint8_t *data, size_t length, int flags,
                            void *user_data);
@@ -131,7 +123,7 @@ class Channel {
 // Client channel: terminates HTTP/2 for the host's h2 traffic.
 class H2Server : public Channel {
   public:
-    H2Server(Router *router, struct objects *objs, int slot, Key dst);
+    H2Server(Router *router, struct dmesh_worker *worker, int slot, Key dst);
     ~H2Server() override;
 
     void respond(const StreamPtr &st);   // backend headers arrived
@@ -161,7 +153,7 @@ class H2Server : public Channel {
 // Backend channel: speaks HTTP/2 to the server the host provides over DMA.
 class H2Backend : public Channel {
   public:
-    H2Backend(Router *router, struct objects *objs, int slot, Key key);
+    H2Backend(Router *router, struct dmesh_worker *worker, int slot, Key key);
     ~H2Backend() override;
 
     // Submit a request; false if nghttp2 refused it.
@@ -187,9 +179,10 @@ class H2Backend : public Channel {
 // Owns the channels, the backend registry and the routing decision.
 class Router {
   public:
-    Router(struct objects *objs, const Config &cfg) : objs_(objs), cfg_(cfg) {}
+    Router(struct dmesh_worker *worker, const Config &cfg) : worker_(worker), cfg_(cfg) {}
 
-    // Diff per-slot connection states and create/destroy channels accordingly.
+    // Opens a channel for each slot that started to run, closes those of slots
+    // that stopped.
     void poll_slots();
     // Feed received bytes to every session and publish their output.
     void pump();
@@ -205,23 +198,25 @@ class Router {
     void close_slot(int slot);
     H2Backend *pick(const Key &key);
     void retry_pending();
+    void request_backend(const Key &key);
 
     void open_relay_slot(int slot, bool is_backend, const Key &key);
     void pair_relays();
     std::string relay_stats_line();
 
-    struct objects *objs_;
+    struct dmesh_worker *worker_;
     Config cfg_;
     std::map<int, std::unique_ptr<Channel>> channels_;
     std::map<int, std::unique_ptr<RelayChannel>> relays_;
     std::map<int, std::unique_ptr<H2Relay>> engines_; // by client slot (relay mode)
     std::unique_ptr<H2Mux> mux_;                        // transcode mode
     RelayStats relay_closed_; // totals of channels/engines already closed
-    std::map<int, int32_t> states_;
+    std::vector<bool> running_; // by slot
     // Backend channels per service key, round-robin.
     std::map<uint64_t, std::vector<H2Backend *>> backends_;
     std::map<uint64_t, size_t> rr_;
     std::vector<StreamPtr> pending_;
+    std::map<uint64_t, std::chrono::steady_clock::time_point> requested_; // by key
 };
 
 void log_info(const char *fmt, ...);

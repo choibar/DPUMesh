@@ -99,62 +99,25 @@ std::string RelayStats::line() const {
 // RelayChannel
 // ---------------------------------------------------------------------------
 
-RelayChannel::RelayChannel(struct objects *objs, int slot, bool is_backend, uint64_t key)
-    : objs_(objs), slot_(slot), is_backend_(is_backend), key_(key) {}
-
-void RelayChannel::wire() {
-    if (rx_base_ == nullptr) {
-        const uint8_t *base = nullptr;
-        size_t len = 0;
-        if (dmesh_doca_conn_staging_base(objs_, slot_, &base, &len) == DOCA_SUCCESS && base != nullptr) {
-            rx_base_ = base;
-            rx_len_ = len;
-        }
-    }
-    if (!tx_.ready() && !tx_.dead()) {
-        uintptr_t base = 0;
-        size_t len = 0;
-        if (dmesh_doca_conn_tx_staging(objs_, slot_, &base, &len) == 0 && base != 0 && len > 0) {
-            tx_.bind(reinterpret_cast<uint8_t *>(base), len);
-        }
-    }
-}
+RelayChannel::RelayChannel(struct dmesh_worker *worker, int slot, bool is_backend, uint64_t key)
+    : slot_(slot), is_backend_(is_backend), key_(key), io_(worker, slot) {}
 
 bool RelayChannel::pop(const uint8_t **seg, uint32_t *len) {
-    if (rx_base_ == nullptr) {
+    if (!io_.receive(seg, len)) {
         return false;
     }
-    for (;;) {
-        uint32_t pos = 0;
-        uint32_t l = 0;
-        if (dmesh_doca_conn_recv_pop(objs_, slot_, &pos, &l) != DOCA_SUCCESS) {
-            return false;
-        }
-        if (static_cast<size_t>(pos) + l > rx_len_) {
-            log_warn("slot %d: recv segment out of range (pos=%u len=%u)", slot_, pos, l);
-            continue;
-        }
-        dpu_rx_consumed_pos_ = pos + l;
-        dpu_rx_consumed_pos_changed_ = true;
-        *seg = rx_base_ + pos;
-        *len = l;
-        if (is_backend_) {
-            stats_.b2c_bytes += l;
-        } else {
-            stats_.c2b_bytes += l;
-        }
-        return true;
-    }
+    (is_backend_ ? stats_.b2c_bytes : stats_.c2b_bytes) += *len;
+    return true;
 }
 
 size_t RelayChannel::l4_pump_recv() {
     if (peer_ == nullptr) {
         return 0;
     }
-    TxRing &ptx = peer_->tx_;
+    FlowIo &out = peer_->io_;
     size_t moved = 0;
     if (pending_off_ < pending_.size()) {
-        const size_t n = ptx.dead() ? 0 : ptx.push(pending_.data() + pending_off_, pending_.size() - pending_off_);
+        const size_t n = out.write(pending_.data() + pending_off_, pending_.size() - pending_off_);
         pending_off_ += n;
         moved += n;
         if (pending_off_ < pending_.size()) {
@@ -166,7 +129,7 @@ size_t RelayChannel::l4_pump_recv() {
     const uint8_t *seg = nullptr;
     uint32_t len = 0;
     while (pop(&seg, &len)) {
-        const size_t n = ptx.dead() ? 0 : ptx.push(seg, len);
+        const size_t n = out.write(seg, len);
         moved += n;
         if (n < len) {
             stats_.stalls++;
@@ -176,29 +139,6 @@ size_t RelayChannel::l4_pump_recv() {
         }
     }
     return moved;
-}
-
-void RelayChannel::pump_send() {
-    wire();
-    if (dpu_rx_consumed_pos_changed_) {
-        dpu_rx_consumed_pos_changed_ = false;
-        dmesh_doca_conn_update_dpu_rx_consumed_pos(objs_, slot_, dpu_rx_consumed_pos_);
-    }
-    for (;;) {
-        uint32_t pos = 0;
-        uint32_t len = 0;
-        if (!tx_.next_run(&pos, &len)) {
-            break;
-        }
-        const int32_t rv = dmesh_doca_conn_send_staged(objs_, slot_, pos, len);
-        if (rv <= 0) {
-            break;
-        }
-        tx_.advance(static_cast<uint32_t>(rv));
-        if (static_cast<uint32_t>(rv) < len) {
-            break;
-        }
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -268,14 +208,14 @@ void H2Relay::send_403(Leg &to, uint32_t sid) {
 }
 
 void H2Relay::emit_raw(Leg &to, const uint8_t *bytes, size_t n) {
-    if (to.ch == nullptr || to.ch->tx().dead()) {
+    if (to.ch == nullptr || to.ch->io().detached()) {
         return;
     }
     if (to.outq_off < to.outq.size()) {
         to.outq.insert(to.outq.end(), bytes, bytes + n);
         return;
     }
-    const size_t k = to.ch->tx().push(bytes, n);
+    const size_t k = to.ch->io().write(bytes, n);
     if (k < n) {
         stats_.stalls++;
         to.outq.assign(bytes + k, bytes + n);
@@ -324,13 +264,13 @@ void H2Relay::emit(Leg &to, uint8_t type, uint8_t flags, uint32_t sid, const uin
 }
 
 void H2Relay::flush(Leg &to) {
-    if (to.ch == nullptr || to.ch->tx().dead()) {
+    if (to.ch == nullptr || to.ch->io().detached()) {
         to.outq.clear();
         to.outq_off = 0;
         return;
     }
     if (to.outq_off < to.outq.size()) {
-        const size_t k = to.ch->tx().push(to.outq.data() + to.outq_off, to.outq.size() - to.outq_off);
+        const size_t k = to.ch->io().write(to.outq.data() + to.outq_off, to.outq.size() - to.outq_off);
         to.outq_off += k;
         if (to.outq_off >= to.outq.size()) {
             to.outq.clear();

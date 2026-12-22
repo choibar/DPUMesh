@@ -242,43 +242,15 @@ Channel::~Channel() {
     }
 }
 
-void Channel::wire() {
-    if (rx_base_ == nullptr) {
-        const uint8_t *base = nullptr;
-        size_t len = 0;
-        if (dmesh_doca_conn_staging_base(objs_, slot_, &base, &len) == DOCA_SUCCESS &&
-            base != nullptr) {
-            rx_base_ = base;
-            rx_len_ = len;
-        }
-    }
-    if (!tx_.ready() && !tx_.dead()) {
-        uintptr_t base = 0;
-        size_t len = 0;
-        if (dmesh_doca_conn_tx_staging(objs_, slot_, &base, &len) == 0 && base != 0 && len > 0) {
-            tx_.bind(reinterpret_cast<uint8_t *>(base), len);
-        }
-    }
-}
-
 int Channel::pump_recv() {
-    if (!alive() || rx_base_ == nullptr) {
+    if (!alive()) {
         return 0;
     }
     int total = 0;
-    for (;;) {
-        uint32_t pos = 0;
-        uint32_t len = 0;
-        if (dmesh_doca_conn_recv_pop(objs_, slot_, &pos, &len) != DOCA_SUCCESS) {
-            break; // DOCA_ERROR_EMPTY
-        }
-        if (static_cast<size_t>(pos) + len > rx_len_) {
-            log_warn("slot %d: recv segment out of range (pos=%u len=%u)", slot_, pos, len);
-            continue;
-        }
-        const ssize_t rv = nghttp2_session_mem_recv(session_, rx_base_ + pos, len);
-        dpu_rx_consumed_pos_ = pos + len; // fully consumed by mem_recv: DPA may reuse staging up to here
-        dpu_rx_consumed_pos_changed_ = true;
+    const uint8_t *data = nullptr;
+    uint32_t len = 0;
+    while (io_.receive(&data, &len)) {
+        const ssize_t rv = nghttp2_session_mem_recv(session_, data, len);
         if (rv < 0) {
             log_warn("slot %d: nghttp2 recv failed: %s", slot_, nghttp2_strerror(rv));
             failed_ = true;
@@ -292,48 +264,19 @@ int Channel::pump_recv() {
 ssize_t Channel::send_cb(nghttp2_session *, const uint8_t *data, size_t length, int,
                          void *user_data) {
     auto *ch = static_cast<Channel *>(user_data);
-    if (ch->tx_.dead()) {
+    if (ch->io_.detached()) {
         return NGHTTP2_ERR_CALLBACK_FAILURE;
     }
-    const size_t n = ch->tx_.push(data, length);
-    if (n == 0) {
-        // Staging full (or the reverse path is not up yet): nghttp2 keeps the
-        // bytes queued and we retry after publishing frees room.
-        return NGHTTP2_ERR_WOULDBLOCK;
-    }
-    return static_cast<ssize_t>(n);
+    // Without room nghttp2 keeps the bytes, and the next pump_send() tries again.
+    const auto n = static_cast<ssize_t>(ch->io_.write(data, length));
+    return n > 0 ? n : static_cast<ssize_t>(NGHTTP2_ERR_WOULDBLOCK);
 }
 
 bool Channel::pump_send() {
     if (!alive()) {
         return false;
     }
-    wire();
-    if (dpu_rx_consumed_pos_changed_) {
-        dpu_rx_consumed_pos_changed_ = false;
-        dmesh_doca_conn_update_dpu_rx_consumed_pos(objs_, slot_, dpu_rx_consumed_pos_);
-    }
-
-    // Publish first: anything already staged frees room for this round.
-    for (;;) {
-        uint32_t pos = 0;
-        uint32_t len = 0;
-        if (!tx_.next_run(&pos, &len)) {
-            break;
-        }
-        const int32_t rv = dmesh_doca_conn_send_staged(objs_, slot_, pos, len);
-        if (rv < 0) {
-            break; // reverse path not ready yet, or ring full: retry next tick
-        }
-        if (rv == 0) {
-            break;
-        }
-        tx_.advance(static_cast<uint32_t>(rv));
-        if (static_cast<uint32_t>(rv) < len) {
-            break;
-        }
-    }
-
+    io_.publish(); // makes room
     if (nghttp2_session_want_write(session_)) {
         const int rv = nghttp2_session_send(session_);
         if (rv != 0) {
@@ -341,22 +284,7 @@ bool Channel::pump_send() {
             failed_ = true;
             return false;
         }
-        // Publish whatever the session just staged.
-        for (;;) {
-            uint32_t pos = 0;
-            uint32_t len = 0;
-            if (!tx_.next_run(&pos, &len)) {
-                break;
-            }
-            const int32_t rv2 = dmesh_doca_conn_send_staged(objs_, slot_, pos, len);
-            if (rv2 <= 0) {
-                break;
-            }
-            tx_.advance(static_cast<uint32_t>(rv2));
-            if (static_cast<uint32_t>(rv2) < len) {
-                break;
-            }
-        }
+        io_.publish();
     }
     return true;
 }
@@ -378,8 +306,8 @@ static void apply_settings(nghttp2_session *session, uint32_t max_streams) {
 // H2Server: the client (h2load) side
 // ---------------------------------------------------------------------------
 
-H2Server::H2Server(Router *router, struct objects *objs, int slot, Key dst)
-    : Channel(objs, slot), router_(router), dst_(dst) {
+H2Server::H2Server(Router *router, struct dmesh_worker *worker, int slot, Key dst)
+    : Channel(worker, slot), router_(router), dst_(dst) {
     nghttp2_session_callbacks *cbs = nullptr;
     nghttp2_session_callbacks_new(&cbs);
     nghttp2_session_callbacks_set_send_callback(cbs, Channel::send_cb);
@@ -548,8 +476,8 @@ void H2Server::fail(Stream *st, const char *status) {
 // H2Backend: the nginx side
 // ---------------------------------------------------------------------------
 
-H2Backend::H2Backend(Router *router, struct objects *objs, int slot, Key key)
-    : Channel(objs, slot), router_(router), key_(key) {
+H2Backend::H2Backend(Router *router, struct dmesh_worker *worker, int slot, Key key)
+    : Channel(worker, slot), router_(router), key_(key) {
     nghttp2_session_callbacks *cbs = nullptr;
     nghttp2_session_callbacks_new(&cbs);
     nghttp2_session_callbacks_set_send_callback(cbs, Channel::send_cb);
@@ -696,44 +624,35 @@ int H2Backend::on_stream_close(nghttp2_session *, int32_t sid, uint32_t, void *u
 // ---------------------------------------------------------------------------
 
 void Router::poll_slots() {
-    const int max_conns = dmesh_doca_max_conns();
-    for (int slot = 0; slot < max_conns; slot++) {
-        const int32_t state = dmesh_doca_conn_state_get(objs_, slot);
-        const int32_t prev = states_.count(slot) ? states_[slot] : kConnFree;
-        if (state == prev) {
-            continue;
+    running_.resize(dmesh_worker_slots());
+    for (uint32_t slot = 0; slot < running_.size(); slot++) {
+        const enum dmesh_conn_state state = dmesh_conn_get_state(worker_, slot);
+        const bool runs = state == DMESH_CONN_RUNNING;
+        if (runs != running_[slot]) {
+            running_[slot] = runs;
+            runs ? open_slot(static_cast<int>(slot)) : close_slot(static_cast<int>(slot));
         }
-        states_[slot] = state;
-
-        if (state == kConnRunning) {
-            open_slot(slot);
-        } else if (state == kConnFree || state == kConnError || state == kConnClosing) {
-            close_slot(slot);
+        if (state == DMESH_CONN_CLOSING) {
+            dmesh_conn_readers_detached(worker_, slot);
         }
     }
 }
 
 void Router::open_slot(int slot) {
-    uint32_t src_ip = 0;
-    uint32_t dst_ip = 0;
-    uint16_t src_port = 0;
-    uint16_t dst_port = 0;
-    char workload[64] = {0};
-    dmesh_doca_conn_flow_get(objs_, slot, &src_ip, &src_port, &dst_ip, &dst_port, workload,
-                             static_cast<int32_t>(sizeof(workload)));
+    const struct dmesh_flow_identity *flow =
+        dmesh_conn_get_identity(worker_, static_cast<uint32_t>(slot));
     Key key;
-    key.ip = dst_ip;
-    key.port = dst_port;
+    key.ip = flow->dst_ip;
+    key.port = flow->dst_port;
 
-    const bool is_backend = dmesh_doca_conn_mode_get(objs_, slot) == kFlowModeBackend;
+    const bool is_backend = flow->mode == DMESH_FLOW_BACKEND;
     if (cfg_.mode != Config::Mode::kTerminate) {
         open_relay_slot(slot, is_backend, key);
         return;
     }
     if (is_backend) {
-        auto backend = std::make_unique<H2Backend>(this, objs_, slot, key);
+        auto backend = std::make_unique<H2Backend>(this, worker_, slot, key);
         H2Backend *raw = backend.get();
-        raw->wire();
         raw->pump_send(); // client preface + SETTINGS
         backends_[key.packed()].push_back(raw);
         channels_[slot] = std::move(backend);
@@ -743,18 +662,17 @@ void Router::open_slot(int slot) {
         return;
     }
 
-    auto server = std::make_unique<H2Server>(this, objs_, slot, key);
-    server->wire();
+    auto server = std::make_unique<H2Server>(this, worker_, slot, key);
     server->pump_send(); // server SETTINGS
     channels_[slot] = std::move(server);
     log_info("client connection ready slot=%d dst=%s workload=%s", slot, key.str().c_str(),
-             workload);
+             flow->src_workload);
 }
 
 void Router::close_slot(int slot) {
     auto rit = relays_.find(slot);
     if (rit != relays_.end()) {
-        rit->second->tx().kill();
+        rit->second->io().detach();
         if (mux_) {
             mux_->remove_leg(slot);
         }
@@ -775,7 +693,7 @@ void Router::close_slot(int slot) {
     if (it == channels_.end()) {
         return;
     }
-    it->second->tx().kill();
+    it->second->io().detach();
     // Drop the channel from the backend registry before destroying it.
     for (auto &entry : backends_) {
         auto &vec = entry.second;
@@ -813,8 +731,8 @@ void Router::dispatch(const StreamPtr &st) {
         }
     }
     if (backend == nullptr) {
-        // The host's backend bridge may not have connected yet; hold the
-        // request until it does (bounded by DMESH_ROUTER_BACKEND_WAIT_MS).
+        // Hold the request until the server's connection is there (bounded by
+        // DMESH_ROUTER_BACKEND_WAIT_MS).
         st->key = key;
         pending_.push_back(st);
         return;
@@ -853,17 +771,26 @@ void Router::retry_pending() {
             }
             continue;
         }
+        request_backend(st->key);
         still_waiting.push_back(st);
     }
     pending_.swap(still_waiting);
 }
 
+// A host server opens a connection only when asked. A request may be lost, and a
+// second one changes nothing, so it is repeated while there is no connection.
+void Router::request_backend(const Key &key) {
+    const auto now = std::chrono::steady_clock::now();
+    auto &last = requested_[key.packed()];
+    if (now - last >= std::chrono::milliseconds(10)) {
+        last = now;
+        (void)dmesh_worker_request_backend(worker_, key.ip, key.port);
+    }
+}
+
 void Router::pump() {
     if (!relays_.empty()) {
         pair_relays();
-        for (auto &entry : relays_) {
-            entry.second->wire();
-        }
         if (cfg_.mode == Config::Mode::kRelay) {
             for (auto &entry : engines_) {
                 entry.second->pump();
@@ -882,7 +809,6 @@ void Router::pump() {
     retry_pending();
     for (auto &entry : channels_) {
         Channel *ch = entry.second.get();
-        ch->wire();
         ch->pump_recv();
     }
     // Send after every session has consumed its input: a request received on a
@@ -898,8 +824,7 @@ void Router::pump() {
 
 void Router::open_relay_slot(int slot, bool is_backend, const Key &key) {
 
-    auto ch = std::make_unique<RelayChannel>(objs_, slot, is_backend, key.packed());
-    ch->wire();
+    auto ch = std::make_unique<RelayChannel>(worker_, slot, is_backend, key.packed());
     RelayChannel *raw = ch.get();
     relays_[slot] = std::move(ch);
     if (cfg_.mode == Config::Mode::kTranscode) {
@@ -907,6 +832,9 @@ void Router::open_relay_slot(int slot, bool is_backend, const Key &key) {
             mux_ = std::make_unique<H2Mux>(&cfg_.policy, cfg_.have_default_backend, cfg_.default_backend.packed());
         }
         mux_->add_leg(raw);
+        if (!is_backend) {
+            request_backend(key);
+        }
     }
     log_info("%s %s channel slot=%d key=%s (mode=%s)", is_backend ? "backend" : "client",
              is_backend ? "registered" : "ready", slot, key.str().c_str(),
@@ -938,7 +866,9 @@ void Router::pair_relays() {
             }
         }
         if (pick == nullptr) {
-            continue; // backend bridge not up yet; retried every tick
+            const uint64_t key = c->key();
+            request_backend(Key{static_cast<uint32_t>(key >> 16), static_cast<uint16_t>(key)});
+            continue; // retried every tick
         }
         c->pair(pick);
         if (cfg_.mode == Config::Mode::kRelay) {

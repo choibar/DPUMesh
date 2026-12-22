@@ -1,4 +1,4 @@
-#include "../common/dpa_runtime.h"
+#include "../dpu/dpa_runtime.h"
 /* ARM setup / descriptor publication only. NIC WQEs, CQEs, IMM RQ repost
  * belong exclusively to the DPA engine. */
 #define _POSIX_C_SOURCE 200809L

@@ -5,44 +5,18 @@ project('dmesh-router-cpp', 'c', 'cpp',
   meson_version : '>=0.61.2'
 )
 
-# The DOCA transport (src/transport) is built by its own meson project into
-# static archives that this router, the `dpumesh` binary and the Rust proxy
-# all link; only the shim is compiled here.
-add_project_arguments('-D DOCA_ALLOW_EXPERIMENTAL_API', language: ['c', 'cpp'])
-add_project_arguments('-D ALLOW_EXPERIMENTAL_API', language: ['c', 'cpp'])
-add_project_arguments('-D FLEXIO_ALLOW_EXPERIMENTAL_API', language: ['c', 'cpp'])
-add_project_arguments('-Wno-unused-parameter', language: 'c')
-
-fs = import('fs')
 cc = meson.get_compiler('c')
+fs = import('fs')
 
-repo_root = meson.project_source_root() / '..' / '..'
-transport_dir = repo_root / 'src' / 'transport'
-transport_build = transport_dir / 'build'
-shim_c = repo_root / 'linkerd2-proxy' / 'linkerd' / 'doca' / 'src' / 'shim.c'
+add_project_arguments('-DDOCA_ALLOW_EXPERIMENTAL_API', language: ['c', 'cpp'])
 
-if not fs.exists(shim_c)
-  error('shim.c not found at ' + shim_c + ' — is the linkerd2-proxy submodule checked out?')
-endif
-
-inc_dirs = [
-  include_directories('/opt/mellanox/doca/include/'),
-  include_directories('../../src/transport/common'),
-  include_directories('../../src/transport/dpu'),
-  include_directories('../../src/transport/host'),
-  include_directories('../../src/transport/device'),
-  include_directories('src'),
-]
-
+transport = meson.project_source_root() / '../../src/transport'
+inc_dirs = [include_directories('/opt/mellanox/doca/include/', '../../src/transport/common',
+                                '../../src/transport/dpu')]
 deps = [
   dependency('threads'),
   dependency('doca-common'),
   dependency('doca-comch'),
-  dependency('doca-dma'),
-  dependency('doca-argp'),
-  # shim.c's capability probe touches these two.
-  dependency('doca-aes-gcm'),
-  dependency('doca-sha'),
   dependency('doca-dpa'),
   dependency('libflexio'),
   dependency('doca-rdma'),
@@ -51,25 +25,15 @@ deps = [
   dependency('librdmacm'),
   dependency('libcrypto'),
   dependency('libssl'),
-  cc.find_library('dl'),
 ]
 
-# The transport archives and the DPA kernel come from the transport's meson
-# build; run `ninja -C src/transport/build` at least once before building this.
-dpa_kernel_dir = transport_build / 'device'
-foreach a : [transport_build / 'libdmesh_dpu.a', transport_build / 'libdmesh_common.a',
-             transport_build / 'libdmesh_host.a', dpa_kernel_dir / 'dpa_kernel.a']
-  if not fs.exists(a)
-    error(a + ' not found — run `ninja -C src/transport/build` first')
-  endif
+# `ninja -C src/transport/build` makes these. Linked whole, as they refer to each
+# other and the DPA kernels register themselves.
+transport_link_args = ['-Wl,--whole-archive']
+foreach archive : ['libdmesh_dpu.a', 'peer/libdmesh_peer.a', 'device/dpa_kernel.a']
+  transport_link_args += transport / 'build' / archive
 endforeach
-# dpu and common reference each other (object.c <-> dma.c), so pull them whole
-# instead of relying on GNU ld's single pass; host (the Comch client the
-# shared framing dispatches to) resolves normally after them.
-transport_link_args = ['-Wl,--whole-archive', transport_build / 'libdmesh_dpu.a',
-                       transport_build / 'libdmesh_common.a', transport_build / 'peer/libdmesh_peer.a', '-Wl,--no-whole-archive',
-                       transport_build / 'libdmesh_host.a']
-deps += cc.find_library('dpa_kernel', dirs: dpa_kernel_dir, static: true)
+transport_link_args += '-Wl,--no-whole-archive'
 
 # libnghttp2: the testbed ships the runtime library but no -dev package, so
 # fall back to the headers vendored under hpack-h2-bench/c and link the
@@ -122,19 +86,12 @@ if get_option('use_jemalloc')
   endif
 endif
 
-datapath_srcs = files(shim_c)
-
-router_srcs = files(
+executable('dmesh-router-cpp',
   'src/main.cpp',
   'src/router.cpp',
   'src/relay.cpp',
   'src/relay3.cpp',
-)
-
-executable('dmesh-router-cpp',
-  datapath_srcs + router_srcs,
   dependencies : deps,
   include_directories : inc_dirs,
   link_args : transport_link_args + nghttp2_link_args,
-  install : false,
 )

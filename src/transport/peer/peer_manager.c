@@ -5,13 +5,11 @@
 #include "peer_manager.h"
 #include <errno.h>
 #include <pthread.h>
-#include <sched.h>
 #include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/epoll.h>
 #include <sys/eventfd.h>
-#include <sys/syscall.h>
 #include <time.h>
 #include <unistd.h>
 #include <openssl/crypto.h>
@@ -121,8 +119,6 @@ struct peer_manager {
     pthread_t thread;
     int running;
     atomic_int stop;
-    atomic_uint thread_tid, thread_cpu, thread_pairs;
-    struct peer_manager_stats stats;
 };
 
 static int pair_rekey_start(struct peer_manager *m, struct pair *p, uint64_t now);
@@ -225,7 +221,6 @@ static struct pair *pair_alloc(struct peer_manager *m, uint64_t now)
         memset(p, 0, sizeof(*p));
         p->used = 1;
         p->created = now;
-        m->stats.pairs++;
 
         return p;
     }
@@ -238,7 +233,6 @@ static void pair_free(struct peer_manager *m, struct pair *p)
         (void)peer_association_release(m->registry, p->token);
     peer_crypto_request_cleanse(&p->crypto);
     memset(p, 0, sizeof(*p));
-    m->stats.pairs--;
 }
 
 static struct session *pair_session(struct peer_manager *m, struct pair *p)
@@ -487,7 +481,6 @@ static struct session *session_open(struct peer_manager *m,
 
     s->used = 1;
     s->id = ++m->session_ids;
-    m->stats.sessions++;
 
     return s;
 }
@@ -509,11 +502,10 @@ static struct session *session_dial(struct peer_manager *m, const char *node, ui
     return s;
 }
 
-static void session_close(struct peer_manager *m, struct session *s)
+static void session_close(struct session *s)
 {
     peer_control_session_free(s->control);
     memset(s, 0, sizeof(*s));
-    m->stats.sessions--;
 }
 
 static int session_referenced(struct peer_manager *m, struct session *s)
@@ -572,7 +564,6 @@ static void pair_cancel(struct peer_manager *m, struct pair *p, uint16_t code, u
           code);
     if (code && p->state != PAIR_WAIT_SESSION)
         session_error(m, p, code, now);
-    m->stats.refused++;
     p->state = PAIR_CANCEL;
     p->round = 0;
     pair_cleanup_start(p, PEER_PAIR_BLOCK);
@@ -743,8 +734,8 @@ static int pair_open_association(struct peer_manager *m, struct pair *p, uint64_
             (unsigned long long)now,
             p->lanes[0].qpn[0],
             p->lanes[0].qpn[1],
-            peer_sec_nonzero(p->lanes[0].gid[0], 16),
-            peer_sec_nonzero(p->lanes[0].gid[1], 16));
+            !dmesh_is_zero(p->lanes[0].gid[0], 16),
+            !dmesh_is_zero(p->lanes[0].gid[1], 16));
         return -1;
     }
 
@@ -806,10 +797,8 @@ pair_open_event(struct peer_manager *m, unsigned w, const struct peer_pair_event
     }
 
     p = pair_alloc(m, now);
-    if (!p) {
-        m->stats.refused++;
+    if (!p)
         return;
-    }
 
     p->proposer = 1;
     p->state = PAIR_WAIT_SESSION;
@@ -826,10 +815,9 @@ pair_open_event(struct peer_manager *m, unsigned w, const struct peer_pair_event
     p->intent = o->intent;
 
     uint32_t spi = spi_reserve(m);
-    if (RAND_bytes(p->association, 16) != 1 || !peer_sec_nonzero(p->association, 16) || !spi ||
+    if (RAND_bytes(p->association, 16) != 1 || dmesh_is_zero(p->association, 16) || !spi ||
         w >= PEER_SEC_LANES_MAX) {
         pair_free(m, p);
-        m->stats.refused++;
         return;
     }
 
@@ -904,7 +892,6 @@ static int handle_propose(struct peer_manager *m,
         return 1;
     if (code) {
         uint8_t err[PEER_SEC_ERROR_LEN];
-        m->stats.refused++;
 
         if (peer_sec_error_encode(code, err))
             return -1;
@@ -1216,7 +1203,6 @@ static int sessions_progress(struct peer_manager *m, uint64_t now)
     for (int i = 0; i < count; i++)
         if (!session_open(m, NULL, NULL, accepted[i], 0, now)) {
             m->cfg.carrier->close(accepted[i]);
-            m->stats.refused++;
         }
 
     for (unsigned i = 0; i < PEER_MANAGER_SESSIONS_MAX; i++) {
@@ -1241,7 +1227,6 @@ static int sessions_progress(struct peer_manager *m, uint64_t now)
 
         if (faulted) {
             TRACE("%s: session to '%s' faulted (initiator=%d)", m->cfg.node, s->node, s->initiator);
-            m->stats.faults++;
 
             for (unsigned k = 0; k < m->pair_cap; k++) {
                 struct pair *p = &m->pairs[k];
@@ -1250,7 +1235,7 @@ static int sessions_progress(struct peer_manager *m, uint64_t now)
             }
 
             if (!session_referenced(m, s)) {
-                session_close(m, s);
+                session_close(s);
                 moved = 1;
             }
         }
@@ -1279,13 +1264,11 @@ static void lane_completed(struct peer_manager *m,
         if (e->status == -2) {
             l->quarantined = 1;
             l->cleanup = 0;
-            m->stats.quarantined++;
             return;
         }
         if (e->status < 0) {
             l->stuck = 1;
             l->cleanup = 0;
-            m->stats.faults++;
             return;
         }
 
@@ -1786,7 +1769,6 @@ int peer_manager_progress(struct peer_manager *m, uint64_t now)
                 if (m->pairs[i].used && m->pairs[i].state == PAIR_OPEN)
                     pair_revoke(m, &m->pairs[i], now);
 
-            m->stats.faults++;
         }
 
         m->crypto_down = down;
@@ -1798,17 +1780,6 @@ int peer_manager_progress(struct peer_manager *m, uint64_t now)
     moved |= registry_drive(m, now);
     moved |= pairs_progress(m, now);
     moved |= registry_drive(m, now);
-
-    struct peer_assoc_stats st;
-    peer_associations_stats(m->registry, &st);
-    m->stats.active = 0;
-
-    for (unsigned i = 0; i < m->pair_cap; i++)
-        if (m->pairs[i].used && m->pairs[i].state == PAIR_OPEN &&
-            peer_association_phase(m->registry, m->pairs[i].token) == PEER_ASSOC_ACTIVE)
-            m->stats.active++;
-
-    m->stats.quarantined = st.quarantined;
 
     return moved;
 }
@@ -1878,12 +1849,6 @@ int peer_manager_notify_authority(struct peer_manager *m, uint64_t generation, u
     return generation && deadline_ns ? notify(m, &note) : -1;
 }
 
-void peer_manager_stats(struct peer_manager *m, struct peer_manager_stats *out)
-{
-    if (m && out)
-        *out = m->stats;
-}
-
 int peer_manager_attach_worker(struct peer_manager *m,
                                unsigned worker,
                                struct peer_pair_transport *rt)
@@ -1919,7 +1884,7 @@ int peer_manager_new(const struct peer_manager_config *cfg,
         !peer_crypto_adapter_valid(&cfg->crypto) || !cfg->workers ||
         cfg->workers > PEER_SEC_LANES_MAX || !cfg->node[0] || !cfg->cluster[0] ||
         !memchr(cfg->node, 0, sizeof(cfg->node)) ||
-        !memchr(cfg->cluster, 0, sizeof(cfg->cluster)) || !peer_sec_nonzero(cfg->boot, 16) ||
+        !memchr(cfg->cluster, 0, sizeof(cfg->cluster)) || dmesh_is_zero(cfg->boot, 16) ||
         !cfg->lease_ns || !cfg->carrier->connect || !cfg->carrier->progress || !cfg->carrier->close ||
         !cfg->carrier->ctx_free)
         goto fail_early;
@@ -1991,9 +1956,6 @@ int peer_manager_new(const struct peer_manager_config *cfg,
     }
 
     atomic_init(&m->stop, 0);
-    atomic_init(&m->thread_tid, 0);
-    atomic_init(&m->thread_cpu, 0);
-    atomic_init(&m->thread_pairs, UINT32_MAX);
     m->last_now = m->cfg.now_ns(m->cfg.now_ctx);
     *out = m;
     return 0;
@@ -2032,7 +1994,7 @@ int peer_manager_free(struct peer_manager *m)
 
     for (unsigned i = 0; i < PEER_MANAGER_SESSIONS_MAX; i++)
         if (m->sessions[i].used)
-            session_close(m, &m->sessions[i]);
+            session_close(&m->sessions[i]);
 
     if (peer_associations_free(m->registry))
         return -1;
@@ -2052,60 +2014,27 @@ int peer_manager_free(struct peer_manager *m)
 static void *manager_main(void *arg)
 {
     struct peer_manager *m = arg;
-    atomic_store_explicit(&m->thread_cpu, (unsigned)sched_getcpu(), memory_order_relaxed);
-    atomic_store_explicit(&m->thread_tid, (unsigned)syscall(SYS_gettid), memory_order_release);
 
     while (!atomic_load_explicit(&m->stop, memory_order_acquire)) {
         struct epoll_event evs[8];
         (void)epoll_wait(m->epfd, evs, 8, 100);
         (void)peer_manager_progress(m, m->cfg.now_ns(m->cfg.now_ctx));
-        atomic_store_explicit(&m->thread_pairs, m->stats.pairs, memory_order_release);
     }
 
     return NULL;
 }
 
-static int manager_start(struct peer_manager *m, const pthread_attr_t *attr)
+int peer_manager_start(struct peer_manager *m)
 {
     if (!m || m->running)
         return -1;
 
     atomic_store_explicit(&m->stop, 0, memory_order_release);
-    atomic_store_explicit(&m->thread_tid, 0, memory_order_relaxed);
-    atomic_store_explicit(&m->thread_pairs, UINT32_MAX, memory_order_relaxed);
 
-    if (pthread_create(&m->thread, attr, manager_main, m))
+    if (pthread_create(&m->thread, NULL, manager_main, m))
         return -1;
 
     m->running = 1;
-
-    return 0;
-}
-
-int peer_manager_start(struct peer_manager *m)
-{
-    return manager_start(m, NULL);
-}
-
-int peer_manager_thread_snapshot(struct peer_manager *m, struct peer_manager_thread_snapshot *out)
-{
-    if (!m || !out || !m->running)
-        return -1;
-
-    unsigned tid = atomic_load_explicit(&m->thread_tid, memory_order_acquire);
-    if (!tid)
-        return -1;
-
-    clockid_t clock;
-    struct timespec t;
-    if (pthread_getcpuclockid(m->thread, &clock) || clock_gettime(clock, &t))
-        return -1;
-
-    *out = (struct peer_manager_thread_snapshot){
-        .cpu_ns = (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec,
-        .tid = tid,
-        .cpu = atomic_load_explicit(&m->thread_cpu, memory_order_relaxed),
-        .pairs = atomic_load_explicit(&m->thread_pairs, memory_order_acquire)};
 
     return 0;
 }

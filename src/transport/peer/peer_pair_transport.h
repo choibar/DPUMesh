@@ -141,7 +141,7 @@ struct peer_pair_driver {
 
 struct peer_pair_transport_config {
     unsigned worker, connections; /* bounded; 1..256 */
-    /* Per-worker peer-node admission. Zero preserves legacy pair admission.
+    /* Per-worker peer-node admission. Zero sets no such limit.
      * Counts reserved, retiring and quarantined slots until FORGET frees them;
      * it does not turn Pod-pair authentication into node-wide multiplexing. */
     unsigned qps_per_peer_node;
@@ -152,8 +152,6 @@ struct peer_pair_transport_config {
      * even after reset cleared the channel's application accounting. */
     int (*dma_fenced)(void *, struct dmesh_peer_channel *, uint32_t incarnation);
     void *dma_ctx;
-    /* Production arena RX arena pool. NULL preserves standalone/legacy carriers. */
-    const struct peer_carrier_rx_pool *rx_pool;
 };
 struct peer_pair_transport;
 /* Group homogeneous polling drivers owned by one ARM worker. select returns

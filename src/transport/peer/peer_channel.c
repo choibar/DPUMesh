@@ -89,33 +89,6 @@ struct dmesh_peer_slot_tracking {
     struct dmesh_peer_slot_set tx_posted, rx_live, rx_completed;
 };
 
-static const char *const PEER_REFUSAL_NAME[DMESH_PEER_REFUSE_MAX] = {
-    [DMESH_PEER_OK] = "ok",
-    [DMESH_PEER_REFUSE_INCARNATION] = "incarnation",
-    [DMESH_PEER_REFUSE_STATE] = "state",
-    [DMESH_PEER_REFUSE_MALFORMED] = "malformed",
-    [DMESH_PEER_REFUSE_NOT_ON_PEER] = "not-on-peer",
-    [DMESH_PEER_REFUSE_NO_POD] = "no-pod",
-    [DMESH_PEER_REFUSE_CONNECTIONS] = "connections",
-    [DMESH_PEER_REFUSE_STAGING] = "staging",
-    [DMESH_PEER_REFUSE_RATE] = "open-rate",
-    [DMESH_PEER_REFUSE_HANDLE] = "handle",
-    [DMESH_PEER_REFUSE_INFLIGHT] = "tx-inflight",
-    [DMESH_PEER_REFUSE_NODE_UNBOUND] = "node-unbound",
-    [DMESH_PEER_REFUSE_NODE_KEY] = "node-key",
-    [DMESH_PEER_REFUSE_TRANSPORT] = "transport",
-    [DMESH_PEER_REFUSE_PAIR] = "pod-pair",
-    [DMESH_PEER_REFUSE_REGISTRATION] = "registration",
-};
-
-const char *dmesh_peer_refusal_name(enum dmesh_peer_refusal reason)
-{
-    if (reason < 0 || reason >= DMESH_PEER_REFUSE_MAX || !PEER_REFUSAL_NAME[reason])
-        return "unknown";
-
-    return PEER_REFUSAL_NAME[reason];
-}
-
 /* Every refusal is counted twice — once against the peer that caused it and
  * once for the node — because the two questions differ: whether one peer is
  * misbehaving, and whether this DPU is refusing more than it used to. */
@@ -126,9 +99,6 @@ static enum dmesh_peer_refusal peer_refuse(struct dmesh_peer_table *table,
     if (channel)
         channel->refused[reason]++;
     table->refused[reason]++;
-
-    if (table->ops && table->ops->event)
-        table->ops->event(table->ops_ctx, dmesh_peer_refusal_name(reason));
 
     return reason;
 }
@@ -274,21 +244,19 @@ static void peer_channel_free(struct dmesh_peer_table *table, struct dmesh_peer_
     free(channel->rx);
     free(channel->slots);
     free(channel->rx_frame);
-    free(channel->tx_frame);
+    free(channel->rx_payload);
+    free(channel->blocked_body);
     peer_pair_protocol_free(channel->pair_protocol);
-    free(channel->pair_tx_frame);
-    free(channel->pair_rx_payload);
     channel->pair_protocol = NULL;
-    channel->pair_tx_frame = channel->pair_rx_payload = NULL;
     channel->handles = NULL;
     channel->tx = NULL;
     channel->rx = NULL;
     channel->slots = NULL;
     channel->rx_frame = NULL;
-    channel->tx_frame = NULL;
+    channel->rx_payload = NULL;
+    channel->blocked_body = NULL;
     channel->rx_len = 0;
-    channel->tx_len = 0;
-    channel->tx_parts_type = 0;
+    channel->blocked_type = DMESH_PEER_MSG_INVALID;
     channel->in_use = 0;
     channel->state = DMESH_PEER_CLOSED;
 }
@@ -376,24 +344,14 @@ int dmesh_peer_table_fini(struct dmesh_peer_table *table)
     return 0;
 }
 
-struct dmesh_peer_channel *dmesh_peer_find(struct dmesh_peer_table *table, const char *node_name)
-{
-    for (uint32_t i = 0; i < DMESH_CHANNEL_MAX; i++) {
-        struct dmesh_peer_channel *channel = &table->channels[i];
-        if (channel->in_use && !channel->pair_scoped && strcmp(channel->node_name, node_name) == 0)
-            return channel;
-    }
-    return NULL;
-}
-
-struct dmesh_peer_channel *dmesh_peer_find_pair(struct dmesh_peer_table *table,
-                                                const char *node_name,
-                                                const char *local_uid,
-                                                const char *remote_uid)
+static struct dmesh_peer_channel *peer_find_pair(struct dmesh_peer_table *table,
+                                                 const char *node_name,
+                                                 const char *local_uid,
+                                                 const char *remote_uid)
 {
     for (uint32_t i = 0; i < DMESH_CHANNEL_MAX; i++) {
         struct dmesh_peer_channel *c = &table->channels[i];
-        if (c->in_use && c->pair_scoped && !strcmp(c->node_name, node_name) &&
+        if (c->in_use && !strcmp(c->node_name, node_name) &&
             !strcmp(c->pair.local_uid, local_uid) && !strcmp(c->pair.remote_uid, remote_uid))
             return c;
     }
@@ -426,9 +384,6 @@ peer_pair_local(struct dmesh_peer_table *t, const char *node, const struct dmesh
 static enum dmesh_peer_refusal peer_pair_live(struct dmesh_peer_table *t,
                                               struct dmesh_peer_channel *c)
 {
-    if (!c->pair_scoped)
-        return DMESH_PEER_OK;
-
     enum dmesh_peer_refusal r = peer_pair_local(t, c->node_name, &c->pair);
     if (r != DMESH_PEER_OK)
         return r;
@@ -474,24 +429,6 @@ static enum dmesh_peer_refusal peer_pair_live(struct dmesh_peer_table *t,
     return DMESH_PEER_OK;
 }
 
-int dmesh_peer_prologue(const char *local_node,
-                        const char *peer_node,
-                        uint32_t incarnation,
-                        uint8_t *out,
-                        size_t out_len)
-{
-    int written = snprintf((char *)out,
-                           out_len,
-                           "dpumesh-peer-v1\n%s\n%s\n%u\n",
-                           local_node ? local_node : "",
-                           peer_node ? peer_node : "",
-                           incarnation);
-    if (written < 0 || (size_t)written >= out_len)
-        return -1;
-
-    return written;
-}
-
 /* ---- lifetime --------------------------------------------------------- */
 
 /* Losing a channel ends the connections on it. Connections are not migrated across a
@@ -511,7 +448,6 @@ void dmesh_peer_reset(struct dmesh_peer_table *table,
 
             if (table->ops && table->ops->poison)
                 table->ops->poison(table->ops_ctx, handle, why);
-            channel->poisoned++;
             handle->in_use = 0;
         }
     }
@@ -543,7 +479,6 @@ void dmesh_peer_reset(struct dmesh_peer_table *table,
     }
 
     channel->inflight_bytes = 0;
-    channel->stalled = 0;
     channel->ack_staged = 0;
 
     if (channel->rx) {
@@ -559,8 +494,7 @@ void dmesh_peer_reset(struct dmesh_peer_table *table,
     if (channel->slots)
         memset(channel->slots, 0, sizeof(*channel->slots));
     channel->rx_len = 0;
-    channel->tx_len = 0;
-    channel->tx_parts_type = 0;
+    channel->blocked_type = DMESH_PEER_MSG_INVALID;
 
     if (channel->conn && table->transport && table->transport->close)
         table->transport->close(channel->conn);
@@ -621,85 +555,34 @@ static int peer_channel_alloc_tables(struct dmesh_peer_channel *channel)
         }
     }
 
-    size_t frame_cap = sizeof(struct dmesh_peer_msg_header) + DMESH_PEER_FRAME_MAX;
-    if (!channel->rx_frame) {
-        channel->rx_frame = malloc(frame_cap);
-        if (!channel->rx_frame)
-            return -1;
-    }
+    if (!channel->rx_frame)
+        channel->rx_frame = malloc(DMESH_PEER_FRAME_MAX);
+    if (!channel->rx_payload)
+        channel->rx_payload = malloc(DMESH_PEER_FRAME_MAX);
+    if (!channel->blocked_body)
+        channel->blocked_body = malloc(DMESH_PEER_FRAME_MAX);
 
-    if (!channel->tx_frame) {
-        channel->tx_frame = malloc(frame_cap);
-        if (!channel->tx_frame)
-            return -1;
-    }
-
-    return 0;
+    return channel->rx_frame && channel->rx_payload && channel->blocked_body ? 0 : -1;
 }
 
-/* Legacy channels may be evicted locally. A live pair-scoped lane belongs to
- * the node manager: this worker cannot observe sibling workers' activity, and
- * closing one lane revokes their shared association. Keep it until manager
- * teardown, even under capacity pressure (refuse new allocations instead).
- * No unsynchronized cross-worker activity counters are consulted here. */
+/* A live channel belongs to the node manager: this worker cannot observe sibling
+ * workers' activity, and closing one lane revokes their shared association. Only
+ * a closed channel is reused; at capacity new allocations are refused instead. */
 static struct dmesh_peer_channel *peer_channel_slot(struct dmesh_peer_table *table)
 {
-    struct dmesh_peer_channel *oldest = NULL;
+    for (uint32_t i = 0; i < DMESH_CHANNEL_MAX; i++)
+        if (!table->channels[i].in_use)
+            return &table->channels[i];
+
     for (uint32_t i = 0; i < DMESH_CHANNEL_MAX; i++) {
         struct dmesh_peer_channel *channel = &table->channels[i];
-        if (!channel->in_use)
-            return channel;
-        if (channel->pair_scoped && channel->state != DMESH_PEER_CLOSED)
-            continue;
-        if (channel->handle_count || channel->inflight_bytes ||
-            __atomic_load_n(&channel->local_refs, __ATOMIC_ACQUIRE) ||
-            (channel->state == DMESH_PEER_CLOSED && channel->retirement_refs))
-            continue;
-
-        if (!oldest || channel->last_active_ns < oldest->last_active_ns)
-            oldest = channel;
-    }
-
-    if (oldest) {
-        dmesh_peer_reset(table, oldest, "peer channel evicted");
-
-        if (peer_channel_referenced(oldest))
-            return NULL;
-
-        peer_channel_free(table, oldest);
-        table->evictions++;
-    }
-
-    return oldest;
-}
-
-void dmesh_peer_evict_idle(struct dmesh_peer_table *table)
-{
-    uint64_t now = peer_now(table);
-    for (uint32_t i = 0; i < DMESH_CHANNEL_MAX; i++) {
-        struct dmesh_peer_channel *channel = &table->channels[i];
-        if (!channel->in_use || channel->state == DMESH_PEER_CLOSED)
-            continue;
-
-        /* Pair lifetime is association-wide, not this worker's idle time. */
-        if (channel->pair_scoped)
-            continue;
-        if (now - channel->last_active_ns < DMESH_CHANNEL_IDLE_NS)
-            continue;
-
-        /* An idle channel with connections on it is not idle. */
-        if (channel->handle_count || channel->inflight_bytes ||
-            __atomic_load_n(&channel->local_refs, __ATOMIC_ACQUIRE))
-            continue;
-
-        dmesh_peer_reset(table, channel, "peer channel idle");
-
-        if (peer_channel_referenced(channel))
+        if (channel->state != DMESH_PEER_CLOSED || peer_channel_referenced(channel))
             continue;
 
         peer_channel_free(table, channel);
-        table->evictions++;
+        return channel;
     }
+    return NULL;
 }
 
 void dmesh_peer_table_rebind(struct dmesh_peer_table *table)
@@ -727,12 +610,10 @@ void dmesh_peer_table_rebind(struct dmesh_peer_table *table)
             continue;
         }
 
-        if (channel->pair_scoped) {
-            enum dmesh_peer_refusal r = peer_pair_local(table, channel->node_name, &channel->pair);
-            if (r != DMESH_PEER_OK) {
-                peer_refuse(table, channel, r);
-                dmesh_peer_reset(table, channel, "Pod pair authority changed");
-            }
+        enum dmesh_peer_refusal r = peer_pair_local(table, channel->node_name, &channel->pair);
+        if (r != DMESH_PEER_OK) {
+            peer_refuse(table, channel, r);
+            dmesh_peer_reset(table, channel, "Pod pair authority changed");
         }
     }
 }
@@ -749,15 +630,12 @@ static struct dmesh_peer_channel *peer_open(struct dmesh_peer_table *table,
     *reason = DMESH_PEER_OK;
 
     struct dmesh_peer_channel *channel =
-        pair ? dmesh_peer_find_pair(table, node_name, pair->local_uid, pair->remote_uid)
-             : dmesh_peer_find(table, node_name);
-    if (channel && pair && !dmesh_peer_registration_equal(&pair->local, &channel->pair.local)) {
+        peer_find_pair(table, node_name, pair->local_uid, pair->remote_uid);
+    if (channel && !dmesh_peer_registration_equal(&pair->local, &channel->pair.local)) {
         dmesh_peer_reset(table, channel, "local Pod re-registered");
     }
-    if (channel && channel->state == DMESH_PEER_OPEN) {
-        channel->last_active_ns = peer_now(table);
+    if (channel && channel->state == DMESH_PEER_OPEN)
         return channel;
-    }
     if (channel && channel->state == DMESH_PEER_AUTHENTICATING)
         return channel; /* callers poll; never replace a live handshake */
     if (channel && peer_channel_referenced(channel)) {
@@ -787,12 +665,6 @@ static struct dmesh_peer_channel *peer_open(struct dmesh_peer_table *table,
         memset(channel, 0, sizeof(*channel));
         snprintf(channel->node_name, sizeof(channel->node_name), "%s", node_name);
         channel->in_use = 1;
-
-        if (pair) {
-            channel->pair = *pair;
-            channel->pair_scoped = 1;
-        }
-
         /* A full bucket at creation, refilled at PEER_OPEN_RATE per second. */
         channel->open_tokens_milli = (uint64_t)DMESH_PEER_OPEN_RATE * 1000ull;
         channel->open_refill_ns = peer_now(table);
@@ -803,9 +675,7 @@ static struct dmesh_peer_channel *peer_open(struct dmesh_peer_table *table,
     }
 
     memcpy(channel->bound_key, key, 32);
-
-    if (pair)
-        channel->pair = *pair;
+    channel->pair = *pair;
     channel->ip_be = ip_be;
     channel->port = port;
 
@@ -817,7 +687,6 @@ static struct dmesh_peer_channel *peer_open(struct dmesh_peer_table *table,
     channel->incarnation++; /* on entry to AUTHENTICATING */
     channel->initiated_local = 1;
     channel->state = DMESH_PEER_AUTHENTICATING;
-    channel->last_active_ns = peer_now(table);
 
     /* A reopen while a handshake is still pending supersedes its transport
      * connection, which must be closed rather than overwritten. */
@@ -826,35 +695,18 @@ static struct dmesh_peer_channel *peer_open(struct dmesh_peer_table *table,
         channel->conn = NULL;
     }
 
-    uint8_t prologue[DMESH_PEER_PROLOGUE_MAX];
-    int prologue_len = dmesh_peer_prologue(
-        table->node_name, node_name, channel->incarnation, prologue, sizeof(prologue));
-    if (prologue_len < 0) {
-        *reason = peer_refuse(table, channel, DMESH_PEER_REFUSE_MALFORMED);
-        channel->state = DMESH_PEER_CLOSED;
-        return NULL;
-    }
-
     void *conn = NULL;
-    int connected = -1;
-    if (table->transport) {
-        if (pair && table->transport->connect_pair && table->transport->pair_ready &&
-            table->transport->pair_admit)
-            connected = table->transport->connect_pair(table->transport_ctx,
-                                                       node_name,
-                                                       key,
-                                                       ip_be,
-                                                       port,
-                                                       channel->incarnation,
-                                                       pair,
-                                                       intent,
-                                                       &conn);
-        else if (!pair && table->transport->connect && !table->transport->pair_ready)
-            connected = table->transport->connect(
-                table->transport_ctx, ip_be, port, prologue, (size_t)prologue_len, &conn);
-    }
+    int connected = table->transport->connect_pair(table->transport_ctx,
+                                                   node_name,
+                                                   key,
+                                                   ip_be,
+                                                   port,
+                                                   channel->incarnation,
+                                                   pair,
+                                                   intent,
+                                                   &conn);
     if (connected != 0 || !conn) {
-        if (conn && table->transport && table->transport->close)
+        if (conn)
             table->transport->close(conn);
         *reason = peer_refuse(table, channel, DMESH_PEER_REFUSE_TRANSPORT);
         channel->state = DMESH_PEER_CLOSED;
@@ -862,23 +714,8 @@ static struct dmesh_peer_channel *peer_open(struct dmesh_peer_table *table,
     }
 
     channel->conn = conn;
-    channel->handshakes++;
 
     return channel;
-}
-
-struct dmesh_peer_channel *
-dmesh_peer_open(struct dmesh_peer_table *t, const char *node, enum dmesh_peer_refusal *reason)
-{
-    if (!t || !node || !*node ||
-        (t->transport &&
-         (t->transport->connect_pair || t->transport->pair_ready || t->transport->pair_admit))) {
-        if (reason)
-            *reason = DMESH_PEER_REFUSE_PAIR;
-        return NULL;
-    }
-
-    return peer_open(t, node, NULL, NULL, reason);
 }
 
 struct dmesh_peer_channel *dmesh_peer_open_connection(struct dmesh_peer_table *t,
@@ -886,10 +723,6 @@ struct dmesh_peer_channel *dmesh_peer_open_connection(struct dmesh_peer_table *t
                                                   const struct dmesh_peer_connection_open *intent,
                                                   enum dmesh_peer_refusal *reason)
 {
-    if (!t || !t->transport ||
-        (!t->transport->connect_pair && !t->transport->pair_ready && !t->transport->pair_admit))
-        return dmesh_peer_open(t, node, reason);
-
     struct dmesh_peer_pair pair = {0};
     enum dmesh_peer_refusal r = DMESH_PEER_REFUSE_PAIR;
     if (!node || !*node || !intent || !intent->dst_port || intent->reserved ||
@@ -900,9 +733,6 @@ struct dmesh_peer_channel *dmesh_peer_open_connection(struct dmesh_peer_table *t
 
     strcpy(pair.local_uid, intent->src_pod_uid);
     strcpy(pair.remote_uid, intent->dst_pod_uid);
-
-    if (!t->transport->connect_pair || !t->transport->pair_ready || !t->transport->pair_admit)
-        goto fail;
 
     r = DMESH_PEER_REFUSE_REGISTRATION;
 
@@ -922,6 +752,40 @@ fail:
         *reason = peer_refuse(t, NULL, r);
 
     return NULL;
+}
+
+static enum dmesh_peer_refusal peer_authenticated(struct dmesh_peer_table *table,
+                                                  struct dmesh_peer_channel *channel,
+                                                  const uint8_t peer_key[32])
+{
+    if (channel->state != DMESH_PEER_AUTHENTICATING)
+        return peer_refuse(table, channel, DMESH_PEER_REFUSE_STATE);
+
+    /* The one rule added on top of the stock protocol. A name the generation
+     * does not bind never reached here; a key that differs stops here. */
+    if (memcmp(channel->bound_key, peer_key, 32) != 0) {
+        peer_refuse(table, channel, DMESH_PEER_REFUSE_NODE_KEY);
+        dmesh_peer_reset(table, channel, "peer static key is not the bound one");
+        return DMESH_PEER_REFUSE_NODE_KEY;
+    }
+
+    enum dmesh_peer_refusal pair = peer_pair_live(table, channel);
+    if (pair != DMESH_PEER_OK) {
+        peer_refuse(table, channel, pair);
+        dmesh_peer_reset(table, channel, "Pod pair activation refused");
+        return pair;
+    }
+
+    channel->pair_protocol = peer_pair_protocol_new(&channel->pair,
+        strcmp(table->node_name, channel->node_name) > 0 ? DMESH_PEER_HANDLE_OWNER_BIT : 0);
+    if (!channel->pair_protocol) {
+        dmesh_peer_reset(table, channel, "Pod pair codec allocation failed");
+        return peer_refuse(table, channel, DMESH_PEER_REFUSE_STATE);
+    }
+
+    channel->state = DMESH_PEER_OPEN;
+
+    return DMESH_PEER_OK;
 }
 
 static struct dmesh_peer_channel *peer_accept(struct dmesh_peer_table *table,
@@ -971,8 +835,7 @@ static struct dmesh_peer_channel *peer_accept(struct dmesh_peer_table *table,
     }
 
     struct dmesh_peer_channel *channel =
-        pair ? dmesh_peer_find_pair(table, node_name, pair->local_uid, pair->remote_uid)
-             : dmesh_peer_find(table, node_name);
+        peer_find_pair(table, node_name, pair->local_uid, pair->remote_uid);
     if (channel && channel->state != DMESH_PEER_CLOSED) {
         /* Simultaneous opens converge on the connection initiated by the
          * lexicographically smaller node. Both ends retain the same transport
@@ -1022,21 +885,14 @@ static struct dmesh_peer_channel *peer_accept(struct dmesh_peer_table *table,
     }
 
     memcpy(channel->bound_key, bound, 32);
-
-    if (pair) {
-        channel->pair = *pair;
-        channel->pair_scoped = 1;
-    }
-
+    channel->pair = *pair;
     channel->ip_be = ip_be;
     channel->port = port;
     channel->incarnation = incarnation;
     channel->initiated_local = 0;
     channel->conn = conn;
     channel->state = DMESH_PEER_AUTHENTICATING;
-    channel->last_active_ns = peer_now(table);
-    channel->handshakes++;
-    *reason = dmesh_peer_authenticated(table, channel, peer_key);
+    *reason = peer_authenticated(table, channel, peer_key);
 
     return *reason == DMESH_PEER_OK ? channel : NULL;
 }
@@ -1050,8 +906,7 @@ struct dmesh_peer_channel *dmesh_peer_accept_pair(struct dmesh_peer_table *t,
 {
     struct dmesh_peer_pair pair = {0};
     enum dmesh_peer_refusal r = DMESH_PEER_REFUSE_PAIR;
-    if (!t || !node || !conn || !t->transport || !t->transport->connect_pair ||
-        !t->transport->pair_ready || !t->transport->pair_admit ||
+    if (!t || !node || !conn || !t->transport ||
         t->transport->pair_ready(conn, &pair) != 1 || !dmesh_peer_registration_valid(&pair.remote))
         goto fail;
 
@@ -1069,50 +924,6 @@ fail:
         *reason = t ? peer_refuse(t, NULL, r) : r;
 
     return NULL;
-}
-
-enum dmesh_peer_refusal dmesh_peer_authenticated(struct dmesh_peer_table *table,
-                                                 struct dmesh_peer_channel *channel,
-                                                 const uint8_t peer_key[32])
-{
-    if (channel->state != DMESH_PEER_AUTHENTICATING)
-        return peer_refuse(table, channel, DMESH_PEER_REFUSE_STATE);
-
-    /* The one rule added on top of the stock protocol. A name the generation
-     * does not bind never reached here; a key that differs stops here. */
-    if (memcmp(channel->bound_key, peer_key, 32) != 0) {
-        peer_refuse(table, channel, DMESH_PEER_REFUSE_NODE_KEY);
-        dmesh_peer_reset(table, channel, "peer static key is not the bound one");
-        return DMESH_PEER_REFUSE_NODE_KEY;
-    }
-
-    enum dmesh_peer_refusal pair = peer_pair_live(table, channel);
-    if (pair != DMESH_PEER_OK) {
-        peer_refuse(table, channel, pair);
-        dmesh_peer_reset(table, channel, "Pod pair activation refused");
-        return pair;
-    }
-
-    if (channel->pair_scoped) {
-        channel->pair_protocol = peer_pair_protocol_new(&channel->pair,
-            strcmp(table->node_name, channel->node_name) > 0 ? DMESH_PEER_HANDLE_OWNER_BIT : 0);
-
-        if (!channel->pair_tx_frame)
-            channel->pair_tx_frame =
-                malloc(sizeof(struct dmesh_peer_msg_header) + DMESH_PEER_FRAME_MAX);
-        if (!channel->pair_rx_payload)
-            channel->pair_rx_payload = malloc(DMESH_PEER_FRAME_MAX);
-        if (!channel->pair_protocol || !channel->pair_tx_frame || !channel->pair_rx_payload) {
-            dmesh_peer_reset(table, channel, "Pod pair frame allocation failed");
-            return peer_refuse(table, channel, DMESH_PEER_REFUSE_STATE);
-        }
-    }
-
-    channel->state = DMESH_PEER_OPEN;
-    channel->last_active_ns = peer_now(table);
-    channel->opened++;
-
-    return DMESH_PEER_OK;
 }
 
 /* ---- destination ------------------------------------------------------ */
@@ -1161,11 +972,11 @@ static int peer_open_allowed(struct dmesh_peer_table *table, struct dmesh_peer_c
     return 1;
 }
 
-enum dmesh_peer_refusal dmesh_peer_connection_open(struct dmesh_peer_table *table,
-                                               struct dmesh_peer_channel *channel,
-                                               uint32_t incarnation,
-                                               const struct dmesh_peer_connection_open *open,
-                                               uint32_t *handle)
+static enum dmesh_peer_refusal peer_accept_open(struct dmesh_peer_table *table,
+                                                struct dmesh_peer_channel *channel,
+                                                uint32_t incarnation,
+                                                const struct dmesh_peer_connection_open *open,
+                                                uint32_t *handle)
 {
     *handle = 0;
 
@@ -1179,9 +990,9 @@ enum dmesh_peer_refusal dmesh_peer_connection_open(struct dmesh_peer_table *tabl
         return peer_refuse(table, channel, DMESH_PEER_REFUSE_MALFORMED);
     if (!peer_open_allowed(table, channel))
         return peer_refuse(table, channel, DMESH_PEER_REFUSE_RATE);
-    if (channel->pair_scoped && (strcmp(open->src_pod_uid, channel->pair.remote_uid) ||
-                                 strcmp(open->dst_pod_uid, channel->pair.local_uid) ||
-                                 open->src_generation != channel->pair.remote.generation))
+    if (strcmp(open->src_pod_uid, channel->pair.remote_uid) ||
+        strcmp(open->dst_pod_uid, channel->pair.local_uid) ||
+        open->src_generation != channel->pair.remote.generation)
         return peer_refuse(table, channel, DMESH_PEER_REFUSE_PAIR);
     if (channel->handle_count >= DMESH_PEER_CONNECTIONS_MAX)
         return peer_refuse(table, channel, DMESH_PEER_REFUSE_CONNECTIONS);
@@ -1212,13 +1023,8 @@ enum dmesh_peer_refusal dmesh_peer_connection_open(struct dmesh_peer_table *tabl
         if (strcmp(table->node_name, channel->node_name) > 0)
             wire_handle |= DMESH_PEER_HANDLE_OWNER_BIT;
         slot->wire_handle = wire_handle;
-        slot->up_port =
-            table->ops->destination_opened
-                ? table->ops->destination_opened(
-                      table->ops_ctx, channel, wire_handle, open, dst_pod_idx)
-                : (table->ops->upstream_for
-                       ? table->ops->upstream_for(table->ops_ctx, dst_pod_idx, open->dst_port)
-                       : 0);
+        slot->up_port = table->ops->destination_opened(
+            table->ops_ctx, channel, wire_handle, open, dst_pod_idx);
         if (slot->up_port == 0) {
             memset(slot, 0, sizeof(*slot));
             return peer_refuse(table, channel, DMESH_PEER_REFUSE_NO_POD);
@@ -1228,7 +1034,6 @@ enum dmesh_peer_refusal dmesh_peer_connection_open(struct dmesh_peer_table *tabl
         slot->src_pod_uid[sizeof(slot->src_pod_uid) - 1] = '\0';
         slot->in_use = 1;
         channel->handle_count++;
-        channel->last_active_ns = peer_now(table);
 
         /* Handle 0 names no connection on the wire, so the space starts at one. */
         *handle = wire_handle;
@@ -1277,8 +1082,7 @@ static void peer_handle_release(struct dmesh_peer_channel *channel,
         return;
     /* FIN and custody completion alone never permit a dmesh4 slot to be
      * reused. Its allocator must first receive the bilateral RELEASE_ACK. */
-    if (channel->pair_scoped &&
-        !peer_pair_protocol_released(channel->pair_protocol, handle->wire_handle))
+    if (!peer_pair_protocol_released(channel->pair_protocol, handle->wire_handle))
         return;
 
     /* A terminal handle may still own asynchronous destination landings. Drop
@@ -1301,7 +1105,7 @@ static void peer_handle_maybe_release(struct dmesh_peer_channel *channel,
 
     /* Custody/ACK completion is necessary before the bilateral release fence.
      * It is never sufficient on its own to recycle a dmesh4 handle. */
-    if (channel->pair_scoped && (handle->tx_inflight_bytes || handle->rx_ack_pending))
+    if (handle->tx_inflight_bytes || handle->rx_ack_pending)
         return;
 
     peer_handle_release(channel, handle);
@@ -1419,6 +1223,8 @@ static void peer_rx_complete(struct dmesh_peer_channel *channel, struct dmesh_pe
     peer_slot_set_add(&channel->slots->rx_completed, (uint32_t)(slot - channel->rx));
 }
 
+static int peer_ack_flush(struct dmesh_peer_table *table, struct dmesh_peer_channel *channel);
+
 static void peer_ack_drain(struct dmesh_peer_table *table, struct dmesh_peer_channel *channel)
 {
     if (!channel->rx)
@@ -1430,7 +1236,7 @@ static void peer_ack_drain(struct dmesh_peer_table *table, struct dmesh_peer_cha
         if (!slot->in_use || !slot->completed)
             continue;
         if (channel->ack_staged == DMESH_CONNECTION_ACK_BATCH &&
-            dmesh_peer_ack_flush(table, channel) != 0)
+            peer_ack_flush(table, channel) != 0)
             return;
 
         peer_ack_append(channel, slot->handle, slot->seq);
@@ -1438,7 +1244,7 @@ static void peer_ack_drain(struct dmesh_peer_table *table, struct dmesh_peer_cha
     }
 
     if (channel->ack_staged == DMESH_CONNECTION_ACK_BATCH)
-        (void)dmesh_peer_ack_flush(table, channel);
+        (void)peer_ack_flush(table, channel);
 }
 
 static enum dmesh_peer_refusal peer_data(struct dmesh_peer_table *table,
@@ -1447,8 +1253,7 @@ static enum dmesh_peer_refusal peer_data(struct dmesh_peer_table *table,
                                          uint32_t handle,
                                          uint32_t seq,
                                          const uint8_t *bytes,
-                                         uint32_t len,
-                                         const struct peer_carrier_payload *borrow)
+                                         uint32_t len)
 {
     enum dmesh_peer_refusal live = peer_live(table, channel, incarnation);
     if (live != DMESH_PEER_OK)
@@ -1474,16 +1279,12 @@ static enum dmesh_peer_refusal peer_data(struct dmesh_peer_table *table,
         channel->staging_bytes += len;
 
         int delivered =
-            borrow && table->ops->source_deliver_payload
-                ? table->ops->source_deliver_payload(table->ops_ctx, channel, handle, borrow, seq)
-                : table->ops->source_deliver(table->ops_ctx, channel, handle, bytes, len, seq);
+            table->ops->source_deliver(table->ops_ctx, channel, handle, bytes, len, seq);
         if (delivered < 0) {
             channel->staging_bytes -= len;
             peer_rx_free_slot(channel, rx);
             return peer_refuse(table, channel, DMESH_PEER_REFUSE_HANDLE);
         }
-
-        channel->last_active_ns = peer_now(table);
 
         if (delivered > 0)
             return DMESH_PEER_OK;
@@ -1517,9 +1318,7 @@ static enum dmesh_peer_refusal peer_data(struct dmesh_peer_table *table,
     channel->staging_bytes += len;
     slot->staging_bytes += len;
 
-    int delivered = borrow && table->ops->deliver_payload
-                        ? table->ops->deliver_payload(table->ops_ctx, slot, borrow, seq)
-                        : table->ops->deliver(table->ops_ctx, slot, bytes, len, seq);
+    int delivered = table->ops->deliver(table->ops_ctx, slot, bytes, len, seq);
     if (delivered < 0) {
         channel->staging_bytes -= len;
         slot->staging_bytes -= len;
@@ -1528,14 +1327,12 @@ static enum dmesh_peer_refusal peer_data(struct dmesh_peer_table *table,
 
         if (table->ops->poison)
             table->ops->poison(table->ops_ctx, slot, "peer connection cannot be delivered");
-        channel->poisoned++;
         peer_handle_release(channel, slot);
         return DMESH_PEER_REFUSE_NO_POD;
     }
 
     slot->rx_seq = seq;
     slot->rx_seq_valid = 1;
-    channel->last_active_ns = peer_now(table);
 
     /* Held: the landing is asynchronous, so the charge stays until the node
      * reports it through dmesh_peer_delivered — which is what makes
@@ -1549,17 +1346,6 @@ static enum dmesh_peer_refusal peer_data(struct dmesh_peer_table *table,
     peer_ack_drain(table, channel);
 
     return DMESH_PEER_OK;
-}
-
-enum dmesh_peer_refusal dmesh_peer_data(struct dmesh_peer_table *table,
-                                        struct dmesh_peer_channel *channel,
-                                        uint32_t incarnation,
-                                        uint32_t handle,
-                                        uint32_t seq,
-                                        const uint8_t *bytes,
-                                        uint32_t len)
-{
-    return peer_data(table, channel, incarnation, handle, seq, bytes, len, NULL);
 }
 
 void dmesh_peer_delivered(struct dmesh_peer_table *table,
@@ -1582,7 +1368,6 @@ void dmesh_peer_delivered(struct dmesh_peer_table *table,
     peer_rx_complete(channel, rx);
     peer_ack_drain(table, channel);
     peer_handle_maybe_release(channel, slot);
-    channel->last_active_ns = peer_now(table);
 }
 
 void dmesh_peer_source_delivered(struct dmesh_peer_table *table,
@@ -1602,124 +1387,72 @@ void dmesh_peer_source_delivered(struct dmesh_peer_table *table,
     channel->staging_bytes -= len;
     peer_rx_complete(channel, rx);
     peer_ack_drain(table, channel);
-    channel->last_active_ns = peer_now(table);
 }
 
-/* One channel has one ordered writer. A transport-level would-block retains
- * the complete frame here; the next progress pass flushes it before receiving
- * more input or admitting another source frame. */
-static long peer_encode_frame(struct dmesh_peer_channel *channel, long length)
+/* Send one control message: 0 posted, 1 no free slot, -1 fault. The slot is
+ * reserved before the codec advances: OPEN/FIN cannot be encoded twice. */
+static int peer_control_post(struct dmesh_peer_table *table,
+                             struct dmesh_peer_channel *channel,
+                             uint8_t type,
+                             uint32_t handle,
+                             const void *body,
+                             uint32_t length)
 {
-    if (length < 0 || !channel->pair_scoped)
-        return length;
+    const struct dmesh_peer_transport *transport = table->transport;
+    struct peer_carrier_frame_lease lease;
+    int reserved = transport->frame_reserve(channel->conn, &lease);
+    if (reserved != 1)
+        return reserved == 0 ? 1 : -1;
 
-    long encoded =
-        peer_pair_protocol_encode(channel->pair_protocol,
-                              channel->tx_frame,
-                              (size_t)length,
-                              channel->pair_tx_frame,
-                              sizeof(struct dmesh_peer_msg_header) + DMESH_PEER_FRAME_MAX);
-    if (encoded > 0)
-        memcpy(channel->tx_frame, channel->pair_tx_frame, (size_t)encoded);
-
-    return encoded;
-}
-
-/* 0 posted, 1 no slot, -1 fault, -2 legacy carrier. Reserve before touching
- * codec state: OPEN/FIN cannot be encoded twice across backpressure. */
-static int peer_send_parts(struct dmesh_peer_table *table,
-                           struct dmesh_peer_channel *c,
-                           uint8_t type,
-                           uint32_t handle,
-                           const void *payload,
-                           uint32_t len)
-{
-    const struct dmesh_peer_transport *t = table->transport;
-    if (!c->pair_scoped || !t || !t->frame_reserve || !t->frame_commit || !t->frame_cancel)
-        return -2;
-
-    struct peer_carrier_frame_lease l;
-    int rc = t->frame_reserve(c->conn, &l);
-    if (rc != 1)
-        return rc == 0 ? 1 : rc;
-
-    long n = peer_pair_protocol_encode_parts(
-        c->pair_protocol, type, handle, payload, len, l.header, l.body, l.body_cap);
-    if (n < 0) {
-        (void)t->frame_cancel(c->conn, &l);
+    long encoded = peer_pair_protocol_encode_parts(channel->pair_protocol, type, handle, body, length,
+                                                   lease.header, lease.body, lease.body_cap);
+    if (encoded < 0) {
+        (void)transport->frame_cancel(channel->conn, &lease);
         return -1;
     }
 
-    return t->frame_commit(c->conn, &l, (size_t)n - PEER_CARRIER_HEADER_BYTES, NULL) == 1 ? 0 : -1;
+    size_t body_bytes = (size_t)encoded - PEER_CARRIER_HEADER_BYTES;
+    return transport->frame_commit(channel->conn, &lease, body_bytes, NULL) == 1 ? 0 : -1;
 }
 
-static int peer_carrier_send(struct dmesh_peer_table *table,
-                          struct dmesh_peer_channel *channel,
-                          uint8_t type,
-                          uint32_t handle,
-                          const void *payload,
-                          uint32_t payload_len)
+/* One channel has one ordered writer. A control message that finds no free slot
+ * is kept here: the reply to an incoming OPEN cannot be lost, and nothing else
+ * is sent or received before it. Returns 1 while an earlier one still waits. */
+static int peer_control_send(struct dmesh_peer_table *table,
+                             struct dmesh_peer_channel *channel,
+                             uint8_t type,
+                             uint32_t handle,
+                             const void *body,
+                             uint32_t length)
 {
-    if (channel->tx_len != 0)
+    if (channel->blocked_type != DMESH_PEER_MSG_INVALID)
         return 1;
 
-    int direct = peer_send_parts(table, channel, type, handle, payload, payload_len);
-    if (direct != -2) {
-        if (direct == 1) {
-            /* OPEN_ACK is generated while dispatching an incoming OPEN and
-             * cannot be lost when all SEND slots are busy. Keep its typed
-             * body, block later frames, and encode once a slot is available. */
-            if (payload_len > DMESH_PEER_FRAME_MAX)
-                return -1;
-
-            if (payload_len)
-                memcpy(channel->tx_frame, payload, payload_len);
-            channel->tx_parts_type = type;
-            channel->tx_parts_handle = handle;
-            channel->tx_parts_len = payload_len;
-            channel->tx_len = payload_len + 1; /* includes zero-body FIN */
-            return 0;
-        }
-
-        if (direct < 0)
-            dmesh_peer_transport_failed(table, channel, "direct pair frame failed");
-        return direct;
-    }
-
-    long built = dmesh_peer_frame_build(channel->tx_frame,
-                                        sizeof(struct dmesh_peer_msg_header) + DMESH_PEER_FRAME_MAX,
-                                        type,
-                                        channel->incarnation,
-                                        handle,
-                                        payload,
-                                        payload_len);
-    built = peer_encode_frame(channel, built);
-    if (built < 0 && channel->pair_scoped) {
-        dmesh_peer_transport_failed(table, channel, "pair frame encoding failed");
+    int posted = length <= DMESH_PEER_FRAME_MAX
+                     ? peer_control_post(table, channel, type, handle, body, length)
+                     : -1;
+    if (posted < 0) {
+        dmesh_peer_transport_failed(table, channel, "control message failed");
         return -1;
     }
-    if (built < 0 || !table->transport || !table->transport->send || !channel->conn)
-        return -1;
-
-    long sent = table->transport->send(channel->conn, channel->tx_frame, (size_t)built);
-    if (sent == built)
-        return 0;
-    if (sent == 0) {
-        channel->tx_len = (uint32_t)built;
-        return 0;
+    if (posted == 1) {
+        if (length)
+            memcpy(channel->blocked_body, body, length);
+        channel->blocked_type = type;
+        channel->blocked_handle = handle;
+        channel->blocked_length = length;
     }
-
-    return -1; /* partial ordered frames cannot be recovered */
+    return 0;
 }
 
-int dmesh_peer_ack_flush(struct dmesh_peer_table *table, struct dmesh_peer_channel *channel)
+static int peer_ack_flush(struct dmesh_peer_table *table, struct dmesh_peer_channel *channel)
 {
     if (!channel->ack_staged)
         return 0;
 
     uint32_t bytes = channel->ack_staged * (uint32_t)sizeof(struct dmesh_peer_ack_entry);
     int sent =
-        peer_carrier_send(table, channel, DMESH_PEER_MSG_STREAM_ACK, 0, channel->ack_stage, bytes);
+        peer_control_send(table, channel, DMESH_PEER_MSG_STREAM_ACK, 0, channel->ack_stage, bytes);
     if (sent == 0) {
         for (unsigned i = 0; i < channel->ack_staged; i++) {
             struct dmesh_peer_ack_entry *entry = &channel->ack_stage[i];
@@ -1736,10 +1469,10 @@ int dmesh_peer_ack_flush(struct dmesh_peer_table *table, struct dmesh_peer_chann
     return sent;
 }
 
-enum dmesh_peer_refusal dmesh_peer_connection_fin(struct dmesh_peer_table *table,
-                                              struct dmesh_peer_channel *channel,
-                                              uint32_t incarnation,
-                                              uint32_t handle)
+static enum dmesh_peer_refusal peer_connection_fin(struct dmesh_peer_table *table,
+                                                   struct dmesh_peer_channel *channel,
+                                                   uint32_t incarnation,
+                                                   uint32_t handle)
 {
     enum dmesh_peer_refusal live = peer_live(table, channel, incarnation);
     if (live != DMESH_PEER_OK)
@@ -1758,61 +1491,18 @@ enum dmesh_peer_refusal dmesh_peer_connection_fin(struct dmesh_peer_table *table
         return peer_refuse(table, channel, DMESH_PEER_REFUSE_NO_POD);
 
     peer_handle_maybe_release(channel, slot);
-    channel->last_active_ns = peer_now(table);
-
-    return DMESH_PEER_OK;
-}
-
-/* Within a node a sweep suffices because the DPU sees the Pod leave; across
- * nodes a destination cannot see it, so the source has to say. */
-enum dmesh_peer_refusal dmesh_peer_pod_gone(struct dmesh_peer_table *table,
-                                            struct dmesh_peer_channel *channel,
-                                            uint32_t incarnation,
-                                            const char *pod_uid)
-{
-    enum dmesh_peer_refusal live = peer_live(table, channel, incarnation);
-    if (live != DMESH_PEER_OK)
-        return live;
-    if (!pod_uid || !*pod_uid)
-        return peer_refuse(table, channel, DMESH_PEER_REFUSE_MALFORMED);
-    if (channel->pair_scoped) {
-        if (strcmp(pod_uid, channel->pair.remote_uid))
-            return peer_refuse(table, channel, DMESH_PEER_REFUSE_PAIR);
-
-        dmesh_peer_reset(table, channel, "peer pair registration ended");
-        return DMESH_PEER_OK;
-    }
-
-    for (uint32_t i = 0; i < DMESH_PEER_CONNECTIONS_MAX; i++) {
-        struct dmesh_peer_handle *slot = &channel->handles[i];
-        if (!slot->in_use || strcmp(slot->src_pod_uid, pod_uid) != 0)
-            continue;
-
-        if (table->ops->poison)
-            table->ops->poison(table->ops_ctx, slot, "peer source Pod is gone");
-        channel->poisoned++;
-
-        /* The source drops this Pod's local custody itself, in the same sweep
-         * that sends POD_GONE, so neither incomplete nor already-landed
-         * extents need an ACK. Reclaim every RX slot before invalidating the
-         * handle. */
-        peer_rx_abandon_handle(channel, slot->wire_handle, 1);
-        peer_handle_release(channel, slot);
-    }
-
-    channel->last_active_ns = peer_now(table);
 
     return DMESH_PEER_OK;
 }
 
 /* ---- source ----------------------------------------------------------- */
 
-enum dmesh_peer_refusal dmesh_peer_tx_charge(struct dmesh_peer_channel *channel,
-                                             uint32_t handle,
-                                             uint32_t seq,
-                                             uint32_t bytes,
-                                             uint8_t kind,
-                                             void *cookie)
+static enum dmesh_peer_refusal peer_tx_charge(struct dmesh_peer_channel *channel,
+                                              uint32_t handle,
+                                              uint32_t seq,
+                                              uint32_t bytes,
+                                              uint8_t kind,
+                                              void *cookie)
 {
     if (channel->state != DMESH_PEER_OPEN)
         return DMESH_PEER_REFUSE_STATE;
@@ -1822,7 +1512,6 @@ enum dmesh_peer_refusal dmesh_peer_tx_charge(struct dmesh_peer_channel *channel,
      * every other L7 connection allocates from. */
     if (channel->inflight_bytes + bytes > DMESH_PEER_TX_INFLIGHT_MAX ||
         channel->tx_free == DMESH_PEER_TX_NIL) {
-        channel->stalled = 1;
         channel->refused[DMESH_PEER_REFUSE_INFLIGHT]++;
         return DMESH_PEER_REFUSE_INFLIGHT;
     }
@@ -1862,15 +1551,12 @@ static void peer_tx_free_slot(struct dmesh_peer_channel *channel, struct dmesh_p
     slot->cookie = NULL;
     slot->next = channel->tx_free;
     channel->tx_free = (uint32_t)(slot - channel->tx);
-
-    if (channel->inflight_bytes < DMESH_PEER_TX_INFLIGHT_MAX)
-        channel->stalled = 0;
 }
 
-enum dmesh_peer_refusal dmesh_peer_tx_ack(struct dmesh_peer_table *table,
-                                          struct dmesh_peer_channel *channel,
-                                          uint32_t incarnation,
-                                          const struct dmesh_peer_ack_entry *entry)
+static enum dmesh_peer_refusal peer_tx_ack(struct dmesh_peer_table *table,
+                                           struct dmesh_peer_channel *channel,
+                                           uint32_t incarnation,
+                                           const struct dmesh_peer_ack_entry *entry)
 {
     /* The channel incarnation is matched on every path, including this one: an
      * acknowledgement from a previous connection names extents this one has
@@ -1900,8 +1586,6 @@ enum dmesh_peer_refusal dmesh_peer_tx_ack(struct dmesh_peer_table *table,
 
     if (!retired)
         return peer_refuse(table, channel, DMESH_PEER_REFUSE_HANDLE);
-
-    channel->last_active_ns = peer_now(table);
 
     return DMESH_PEER_OK;
 }
@@ -1936,19 +1620,19 @@ enum dmesh_peer_refusal dmesh_peer_connection_request(struct dmesh_peer_table *t
     enum dmesh_peer_refusal live = peer_live(table, channel, channel->incarnation);
     if (live != DMESH_PEER_OK)
         return live;
-    if (channel->pair_scoped && table->transport->pair_admit(channel->conn) != 1)
+    if (table->transport->pair_admit(channel->conn) != 1)
         return peer_refuse(table, channel, DMESH_PEER_REFUSE_INFLIGHT);
     if (!peer_text_ok(open->src_pod_uid, sizeof(open->src_pod_uid)) ||
         !peer_text_ok(open->dst_pod_uid, sizeof(open->dst_pod_uid)) ||
         !peer_text_ok(open->src_service_key, sizeof(open->src_service_key)) ||
         open->reserved != 0 || open->source_token == 0 || open->dst_port == 0)
         return peer_refuse(table, channel, DMESH_PEER_REFUSE_MALFORMED);
-    if (channel->pair_scoped && (strcmp(open->src_pod_uid, channel->pair.local_uid) ||
-                                 strcmp(open->dst_pod_uid, channel->pair.remote_uid) ||
-                                 open->src_generation != channel->pair.local.generation))
+    if (strcmp(open->src_pod_uid, channel->pair.local_uid) ||
+        strcmp(open->dst_pod_uid, channel->pair.remote_uid) ||
+        open->src_generation != channel->pair.local.generation)
         return peer_refuse(table, channel, DMESH_PEER_REFUSE_PAIR);
 
-    int sent = peer_carrier_send(table, channel, DMESH_PEER_MSG_STREAM_OPEN, 0, open, sizeof(*open));
+    int sent = peer_control_send(table, channel, DMESH_PEER_MSG_STREAM_OPEN, 0, open, sizeof(*open));
     if (sent == 0)
         return DMESH_PEER_OK;
 
@@ -1973,105 +1657,55 @@ enum dmesh_peer_refusal dmesh_peer_connection_data_send(struct dmesh_peer_table 
     enum dmesh_peer_refusal live = peer_live(table, channel, channel->incarnation);
     if (live != DMESH_PEER_OK)
         return live;
-    if (channel->pair_scoped && table->transport->pair_admit(channel->conn) != 1)
+    if (table->transport->pair_admit(channel->conn) != 1)
         return peer_refuse(table, channel, DMESH_PEER_REFUSE_INFLIGHT);
-    if (!peer_handle_wire_ok(handle) || !bytes || len == 0 || len > DMESH_PEER_EXTENT_MAX ||
-        (channel->pair_scoped && len > PEER_CARRIER_TX_BODY_BYTES) ||
+    if (!peer_handle_wire_ok(handle) || !bytes || len == 0 || len > PEER_CARRIER_TX_BODY_BYTES ||
         custody_kind > DMESH_PEER_CUSTODY_L7 || !cookie)
         return peer_refuse(table, channel, DMESH_PEER_REFUSE_MALFORMED);
     if ((handle & DMESH_PEER_HANDLE_OWNER_BIT) == peer_local_owner_bit(table, channel) &&
         !peer_handle_of(channel, handle))
         return peer_refuse(table, channel, DMESH_PEER_REFUSE_HANDLE);
-    if (channel->tx_len != 0)
+    if (channel->blocked_type != DMESH_PEER_MSG_INVALID)
         return peer_refuse(table, channel, DMESH_PEER_REFUSE_INFLIGHT);
 
     enum dmesh_peer_refusal charged =
-        dmesh_peer_tx_charge(channel, handle, seq, len, custody_kind, cookie);
+        peer_tx_charge(channel, handle, seq, len, custody_kind, cookie);
     if (charged != DMESH_PEER_OK) {
         peer_refuse(table, channel, charged);
         return charged;
     }
 
-    const struct dmesh_peer_transport *t = table->transport;
-    if (channel->pair_scoped && t && t->frame_reserve && t->frame_commit && t->frame_cancel) {
-        struct peer_carrier_frame_lease l;
-        int rc = t->frame_reserve(channel->conn, &l);
-        if (rc != -2) {
-            if (rc == 1) {
-                struct peer_carrier_payload payload = {0};
-                int borrow = table->ops && table->ops->tx_payload
-                                 ? table->ops->tx_payload(
-                                       table->ops_ctx, custody_kind, cookie, bytes, len, &payload)
-                                 : 0;
-                if (borrow < 0 || len > l.body_cap ||
-                    (borrow && !peer_carrier_frame_payload_valid(&payload, len)) ||
-                    peer_pair_protocol_data_header(channel->pair_protocol,
-                                               handle,
-                                               seq,
-                                               len,
-                                               borrow ? payload.tx_header : l.header)) {
-                    (void)t->frame_cancel(channel->conn, &l);
-                    rc = -1;
-                } else {
-                    /* L7 header and body share one arena chunk. Encode before
-                     * the carrier publishes its immutable SEND reference.
-                     * L4 uses the contiguous SEND-slot scratch. */
-                    if (!borrow)
-                        memcpy(l.body, bytes, len);
-                    rc = t->frame_commit(channel->conn, &l, len, borrow ? &payload : NULL);
-                }
-                if (rc == 1)
-                    return DMESH_PEER_OK;
-            }
-
-            peer_tx_uncharge(channel, handle, seq, cookie);
-
-            if (rc == 0)
-                return peer_refuse(table, channel, DMESH_PEER_REFUSE_INFLIGHT);
-
-            dmesh_peer_transport_failed(table, channel, "direct pair DATA failed");
-            return DMESH_PEER_REFUSE_TRANSPORT;
+    const struct dmesh_peer_transport *transport = table->transport;
+    struct peer_carrier_frame_lease lease;
+    int posted = transport->frame_reserve(channel->conn, &lease);
+    if (posted == 1) {
+        struct peer_carrier_payload payload = {0};
+        int borrowed = table->ops->tx_payload(
+            table->ops_ctx, custody_kind, cookie, bytes, len, &payload);
+        if (borrowed < 0 || len > lease.body_cap ||
+            (borrowed && !peer_carrier_frame_payload_valid(&payload, len)) ||
+            peer_pair_protocol_data_header(channel->pair_protocol, handle, seq, len,
+                                           borrowed ? payload.tx_header : lease.header)) {
+            (void)transport->frame_cancel(channel->conn, &lease);
+            posted = -1;
+        } else {
+            /* L7 header and body share one arena chunk. Encode before the
+             * carrier publishes its immutable SEND reference. L4 uses the
+             * contiguous SEND-slot scratch. */
+            if (!borrowed)
+                memcpy(lease.body, bytes, len);
+            posted = transport->frame_commit(channel->conn, &lease, len, borrowed ? &payload : NULL);
         }
-    }
-
-    struct dmesh_peer_data_prefix prefix = {.seq = seq, .reserved = 0};
-    memcpy(channel->tx_frame + sizeof(struct dmesh_peer_msg_header), &prefix, sizeof(prefix));
-    memcpy(channel->tx_frame + sizeof(struct dmesh_peer_msg_header) + sizeof(prefix), bytes, len);
-
-    struct dmesh_peer_msg_header header = {
-        .type = DMESH_PEER_MSG_DATA,
-        .version = DMESH_PEER_WIRE_VERSION,
-        .reserved = 0,
-        .length = (uint32_t)sizeof(prefix) + len,
-        .incarnation = channel->incarnation,
-        .handle = handle,
-    };
-    memcpy(channel->tx_frame, &header, sizeof(header));
-
-    uint32_t frame_len = (uint32_t)sizeof(header) + header.length;
-    long encoded = peer_encode_frame(channel, frame_len);
-    if (encoded < 0) {
-        peer_tx_uncharge(channel, handle, seq, cookie);
-        dmesh_peer_transport_failed(table, channel, "pair data encoding failed");
-        return DMESH_PEER_REFUSE_TRANSPORT;
-    }
-
-    frame_len = (uint32_t)encoded;
-
-    long sent = table->transport && table->transport->send && channel->conn
-                    ? table->transport->send(channel->conn, channel->tx_frame, frame_len)
-                    : -1;
-    if (sent == (long)frame_len)
-        return DMESH_PEER_OK;
-    if (sent == 0) {
-        channel->tx_len = frame_len;
-        return DMESH_PEER_OK;
+        if (posted == 1)
+            return DMESH_PEER_OK;
     }
 
     peer_tx_uncharge(channel, handle, seq, cookie);
-    peer_refuse(table, channel, DMESH_PEER_REFUSE_TRANSPORT);
-    dmesh_peer_reset(table, channel, "partial or failed peer DATA send");
 
+    if (posted == 0)
+        return peer_refuse(table, channel, DMESH_PEER_REFUSE_INFLIGHT);
+
+    dmesh_peer_transport_failed(table, channel, "peer DATA send failed");
     return DMESH_PEER_REFUSE_TRANSPORT;
 }
 
@@ -2089,7 +1723,7 @@ enum dmesh_peer_refusal dmesh_peer_connection_fin_send(struct dmesh_peer_table *
         !peer_handle_of(channel, handle))
         return peer_refuse(table, channel, DMESH_PEER_REFUSE_HANDLE);
 
-    int sent = peer_carrier_send(table, channel, DMESH_PEER_MSG_STREAM_FIN, handle, NULL, 0);
+    int sent = peer_control_send(table, channel, DMESH_PEER_MSG_STREAM_FIN, handle, NULL, 0);
     if (sent == 0) {
         struct dmesh_peer_handle *local = peer_handle_of(channel, handle);
         if (local) {
@@ -2104,57 +1738,6 @@ enum dmesh_peer_refusal dmesh_peer_connection_fin_send(struct dmesh_peer_table *
 }
 
 /* ---- frames ----------------------------------------------------------- */
-
-long dmesh_peer_frame_parse(const uint8_t *buf,
-                            size_t len,
-                            struct dmesh_peer_msg_header *header,
-                            const uint8_t **payload)
-{
-    if (len < sizeof(*header))
-        return 0;
-
-    memcpy(header, buf, sizeof(*header));
-
-    if (header->version != DMESH_PEER_WIRE_VERSION || header->type == DMESH_PEER_MSG_INVALID ||
-        header->type > DMESH_PEER_MSG_STREAM_RELEASE_ACK || header->reserved != 0 ||
-        header->length > DMESH_PEER_FRAME_MAX)
-        return -1;
-    if (len < sizeof(*header) + header->length)
-        return 0;
-
-    *payload = buf + sizeof(*header);
-
-    return (long)(sizeof(*header) + header->length);
-}
-
-long dmesh_peer_frame_build(uint8_t *out,
-                            size_t out_len,
-                            uint8_t type,
-                            uint32_t incarnation,
-                            uint32_t handle,
-                            const void *payload,
-                            uint32_t payload_len)
-{
-    if (!out || type == DMESH_PEER_MSG_INVALID || type > DMESH_PEER_MSG_STREAM_RELEASE_ACK || incarnation == 0 ||
-        (payload_len != 0 && !payload) || payload_len > DMESH_PEER_FRAME_MAX ||
-        out_len < sizeof(struct dmesh_peer_msg_header) + payload_len)
-        return -1;
-
-    struct dmesh_peer_msg_header header = {
-        .type = type,
-        .version = DMESH_PEER_WIRE_VERSION,
-        .reserved = 0,
-        .length = payload_len,
-        .incarnation = incarnation,
-        .handle = handle,
-    };
-    memcpy(out, &header, sizeof(header));
-
-    if (payload_len)
-        memcpy(out + sizeof(header), payload, payload_len);
-
-    return (long)(sizeof(header) + payload_len);
-}
 
 static int peer_dispatch_frame(struct dmesh_peer_table *table,
                                struct dmesh_peer_channel *channel,
@@ -2178,14 +1761,14 @@ static int peer_dispatch_frame(struct dmesh_peer_table *table,
 
         uint32_t handle = 0;
         enum dmesh_peer_refusal status =
-            dmesh_peer_connection_open(table, channel, header->incarnation, &open, &handle);
+            peer_accept_open(table, channel, header->incarnation, &open, &handle);
         struct dmesh_peer_connection_open_ack ack = {
             .source_token = open.source_token,
             .handle = handle,
             .status = status,
             .reserved = 0,
         };
-        if (peer_carrier_send(table, channel, DMESH_PEER_MSG_STREAM_OPEN_ACK, 0, &ack, sizeof(ack)) !=
+        if (peer_control_send(table, channel, DMESH_PEER_MSG_STREAM_OPEN_ACK, 0, &ack, sizeof(ack)) !=
             0) {
             peer_refuse(table, channel, DMESH_PEER_REFUSE_TRANSPORT);
             return -1;
@@ -2234,13 +1817,13 @@ static int peer_dispatch_frame(struct dmesh_peer_table *table,
             return -1;
         }
 
-        enum dmesh_peer_refusal status = dmesh_peer_data(table,
-                                                         channel,
-                                                         header->incarnation,
-                                                         header->handle,
-                                                         prefix.seq,
-                                                         payload + sizeof(prefix),
-                                                         header->length - (uint32_t)sizeof(prefix));
+        enum dmesh_peer_refusal status = peer_data(table,
+                                                   channel,
+                                                   header->incarnation,
+                                                   header->handle,
+                                                   prefix.seq,
+                                                   payload + sizeof(prefix),
+                                                   header->length - (uint32_t)sizeof(prefix));
         return status == DMESH_PEER_OK ? 0 : -1;
     }
 
@@ -2254,7 +1837,7 @@ static int peer_dispatch_frame(struct dmesh_peer_table *table,
             return -1;
         }
         if ((header->handle & DMESH_PEER_HANDLE_OWNER_BIT) == peer_local_owner_bit(table, channel))
-            return dmesh_peer_connection_fin(table, channel, header->incarnation, header->handle) ==
+            return peer_connection_fin(table, channel, header->incarnation, header->handle) ==
                            DMESH_PEER_OK
                        ? 0
                        : -1;
@@ -2281,7 +1864,7 @@ static int peer_dispatch_frame(struct dmesh_peer_table *table,
             memcpy(&entry, payload + i * sizeof(entry), sizeof(entry));
 
             if (entry.reserved != 0 ||
-                dmesh_peer_tx_ack(table, channel, header->incarnation, &entry) != DMESH_PEER_OK)
+                peer_tx_ack(table, channel, header->incarnation, &entry) != DMESH_PEER_OK)
                 return -1;
         }
 
@@ -2291,29 +1874,9 @@ static int peer_dispatch_frame(struct dmesh_peer_table *table,
     case DMESH_PEER_MSG_STREAM_READY:
     case DMESH_PEER_MSG_STREAM_RELEASE:
     case DMESH_PEER_MSG_STREAM_RELEASE_ACK:
-        if (!channel->pair_scoped || header->length || !peer_handle_wire_ok(header->handle))
+        if (header->length || !peer_handle_wire_ok(header->handle))
             return -1;
         return 0;
-
-    case DMESH_PEER_MSG_POD_GONE: {
-        if (header->handle != 0 || header->length != sizeof(struct dmesh_peer_pod_gone)) {
-            peer_refuse(table, channel, DMESH_PEER_REFUSE_MALFORMED);
-            return -1;
-        }
-
-        struct dmesh_peer_pod_gone gone;
-        memcpy(&gone, payload, sizeof(gone));
-
-        if (!peer_text_ok(gone.pod_uid, sizeof(gone.pod_uid))) {
-            peer_refuse(table, channel, DMESH_PEER_REFUSE_MALFORMED);
-            return -1;
-        }
-
-        return dmesh_peer_pod_gone(table, channel, header->incarnation, gone.pod_uid) ==
-                       DMESH_PEER_OK
-                   ? 0
-                   : -1;
-    }
 
     default:
         peer_refuse(table, channel, DMESH_PEER_REFUSE_MALFORMED);
@@ -2330,22 +1893,20 @@ int dmesh_peer_channel_progress(struct dmesh_peer_table *table,
 
     if (channel->state == DMESH_PEER_AUTHENTICATING) {
         uint8_t key[32];
-        if (!table->transport || !table->transport->peer_key || !channel->conn)
+        if (!channel->conn)
             return -1;
         if (table->transport->peer_key(channel->conn, key) < 0)
             return 0;
 
-        if (channel->pair_scoped) {
-            struct dmesh_peer_pair pair = {0};
-            int ready = table->transport->pair_ready(channel->conn, &pair);
-            if (!ready)
-                return 0;
-            if (ready < 0) {
-                dmesh_peer_transport_failed(table, channel, "Pod pair setup failed");
-                return -1;
-            }
+        struct dmesh_peer_pair pair = {0};
+        int ready = table->transport->pair_ready(channel->conn, &pair);
+        if (!ready)
+            return 0;
+        if (ready < 0) {
+            dmesh_peer_transport_failed(table, channel, "Pod pair setup failed");
+            return -1;
         }
-        if (dmesh_peer_authenticated(table, channel, key) != DMESH_PEER_OK)
+        if (peer_authenticated(table, channel, key) != DMESH_PEER_OK)
             return -1;
     }
     if (channel->state != DMESH_PEER_OPEN)
@@ -2353,148 +1914,36 @@ int dmesh_peer_channel_progress(struct dmesh_peer_table *table,
     if (peer_live(table, channel, channel->incarnation) != DMESH_PEER_OK)
         return -1;
 
-    if (channel->tx_len != 0) {
-        if (channel->tx_parts_type) {
-            int rc = peer_send_parts(table,
-                                     channel,
-                                     channel->tx_parts_type,
-                                     channel->tx_parts_handle,
-                                     channel->tx_frame,
-                                     channel->tx_parts_len);
-            if (rc == 1)
-                return 0;
-            if (rc != 0) {
-                dmesh_peer_transport_failed(table, channel, "pending pair control failed");
-                return -1;
-            }
-
-            channel->tx_parts_type = 0;
-            channel->tx_len = 0;
-        } else {
-            long sent =
-                table->transport && table->transport->send
-                    ? table->transport->send(channel->conn, channel->tx_frame, channel->tx_len)
-                    : -1;
-            if (sent == 0)
-                return 0;
-            if (sent != (long)channel->tx_len) {
-                peer_refuse(table, channel, DMESH_PEER_REFUSE_TRANSPORT);
-                dmesh_peer_reset(table, channel, "peer transport failed while flushing");
-                return -1;
-            }
-
-            channel->tx_len = 0;
+    if (channel->blocked_type != DMESH_PEER_MSG_INVALID) {
+        int posted = peer_control_post(table, channel, channel->blocked_type, channel->blocked_handle,
+                                       channel->blocked_body, channel->blocked_length);
+        if (posted == 1)
+            return 0;
+        if (posted < 0) {
+            dmesh_peer_transport_failed(table, channel, "waiting control message failed");
+            return -1;
         }
+        channel->blocked_type = DMESH_PEER_MSG_INVALID;
     }
 
     int progressed = 0;
-    size_t frame_cap = sizeof(struct dmesh_peer_msg_header) + DMESH_PEER_FRAME_MAX;
-
     while (progressed < frame_budget) {
-        /* An arena RX view stays synchronous. Proxy consumers retain only the
-         * arena chunk, including its header, never the connection-owned view. A callback
-         * may reset channel->conn; pair close only marks it for the manager's
-         * later QP teardown, so release through the saved connection even if
-         * its lease/admission has just expired. No manager progress here. */
-        if (channel->pair_scoped && table->transport->frame_acquire &&
-            table->transport->frame_release) {
-            struct peer_carrier_rx_frame frame;
-            void *rx_conn = channel->conn;
-            int rc = table->transport->frame_acquire(rx_conn, &frame);
-            if (rc != -2) {
-                if (!rc)
-                    break;
-                if (rc < 0) {
-                    dmesh_peer_transport_failed(table, channel, "arena receive failed");
-                    return -1;
-                }
-
-                struct dmesh_peer_msg_header h = {0};
-                uint32_t seq = 0;
-                long n = peer_pair_protocol_decode_parts(channel->pair_protocol,
-                                                     frame.header,
-                                                     frame.payload.data,
-                                                     frame.body_len,
-                                                     channel->incarnation,
-                                                     &h,
-                                                     channel->pair_rx_payload,
-                                                     DMESH_PEER_FRAME_MAX,
-                                                     &seq);
-                int bad = n < 0;
-                if (!bad) {
-                    if (h.type == DMESH_PEER_MSG_DATA) {
-                        struct peer_carrier_payload payload = frame.payload;
-                        payload.len = frame.body_len;
-
-                        if (!peer_carrier_payload_valid(&payload, frame.body_len)) {
-                            bad = 1;
-                        } else {
-                            bad = peer_data(table,
-                                            channel,
-                                            h.incarnation,
-                                            h.handle,
-                                            seq,
-                                            payload.data,
-                                            (uint32_t)payload.len,
-                                            &payload) != DMESH_PEER_OK;
-                        }
-                    } else {
-                        bad =
-                            peer_dispatch_frame(table, channel, &h, channel->pair_rx_payload) != 0;
-                    }
-                }
-
-                int released = table->transport->frame_release(rx_conn, &frame);
-                if (bad || released) {
-                    dmesh_peer_transport_failed(table, channel, "invalid arena frame or release");
-                    return -1;
-                }
-
-                progressed++;
-                channel->last_active_ns = peer_now(table);
-
-                if (channel->state == DMESH_PEER_CLOSED || channel->tx_len)
-                    break;
-
-                continue;
-            }
-        }
-
         struct dmesh_peer_msg_header header;
-        const uint8_t *payload = NULL;
-        long parsed;
-        if (channel->pair_scoped) {
-            parsed = peer_pair_protocol_decode(channel->pair_protocol,
-                                           channel->rx_frame,
-                                           channel->rx_len,
-                                           channel->incarnation,
-                                           &header,
-                                           channel->pair_rx_payload,
-                                           DMESH_PEER_FRAME_MAX);
-            payload = channel->pair_rx_payload;
-        } else {
-            parsed = dmesh_peer_frame_parse(channel->rx_frame, channel->rx_len, &header, &payload);
-        }
-        if (parsed < 0) {
+        long parsed = peer_pair_protocol_decode(channel->pair_protocol, channel->rx_frame,
+                                                channel->rx_len, channel->incarnation, &header,
+                                                channel->rx_payload, DMESH_PEER_FRAME_MAX);
+        if (parsed < 0 || (parsed == 0 && channel->rx_len == DMESH_PEER_FRAME_MAX)) {
             peer_refuse(table, channel, DMESH_PEER_REFUSE_MALFORMED);
             dmesh_peer_reset(table, channel, "malformed peer frame");
             return -1;
         }
         if (parsed == 0) {
-            if (channel->rx_len == frame_cap) {
-                peer_refuse(table, channel, DMESH_PEER_REFUSE_MALFORMED);
-                dmesh_peer_reset(table, channel, "peer frame exceeded its bound");
-                return -1;
-            }
-
-            long received = table->transport && table->transport->recv
-                                ? table->transport->recv(channel->conn,
-                                                         channel->rx_frame + channel->rx_len,
-                                                         frame_cap - channel->rx_len)
-                                : -1;
+            size_t room = DMESH_PEER_FRAME_MAX - channel->rx_len;
+            long received =
+                table->transport->recv(channel->conn, channel->rx_frame + channel->rx_len, room);
             if (received == 0)
                 break;
-            if (received < 0 || (size_t)received > frame_cap - channel->rx_len) {
+            if (received < 0 || (size_t)received > room) {
                 peer_refuse(table, channel, DMESH_PEER_REFUSE_TRANSPORT);
                 dmesh_peer_reset(table, channel, "peer receive transport failed");
                 return -1;
@@ -2503,7 +1952,7 @@ int dmesh_peer_channel_progress(struct dmesh_peer_table *table,
             channel->rx_len += (uint32_t)received;
             continue;
         }
-        if (peer_dispatch_frame(table, channel, &header, payload) != 0) {
+        if (peer_dispatch_frame(table, channel, &header, channel->rx_payload) != 0) {
             dmesh_peer_reset(table, channel, "peer frame was refused");
             return -1;
         }
@@ -2514,16 +1963,15 @@ int dmesh_peer_channel_progress(struct dmesh_peer_table *table,
 
         if (channel->rx_len)
             memmove(channel->rx_frame, channel->rx_frame + parsed, channel->rx_len);
-        channel->last_active_ns = peer_now(table);
         progressed++;
 
-        if (channel->tx_len != 0)
+        if (channel->blocked_type != DMESH_PEER_MSG_INVALID)
             break; /* response ordering before more input */
     }
 
-    if (channel->state == DMESH_PEER_OPEN && channel->tx_len == 0 &&
+    if (channel->state == DMESH_PEER_OPEN && channel->blocked_type == DMESH_PEER_MSG_INVALID &&
         (peer_ack_drain(table, channel), channel->ack_staged) &&
-        dmesh_peer_ack_flush(table, channel) < 0) {
+        peer_ack_flush(table, channel) < 0) {
         peer_refuse(table, channel, DMESH_PEER_REFUSE_TRANSPORT);
         dmesh_peer_reset(table, channel, "peer acknowledgement transport failed");
         return -1;
@@ -2532,12 +1980,11 @@ int dmesh_peer_channel_progress(struct dmesh_peer_table *table,
     /* All old application references must already have been dropped by reap.
      * ACKs are encoded first; a real CQ fence must follow the final payload/FIN.
      * A pending typed control retains its slot and is encoded exactly once. */
-    if (channel->state == DMESH_PEER_OPEN && channel->pair_scoped && !channel->tx_len &&
+    if (channel->state == DMESH_PEER_OPEN && channel->blocked_type == DMESH_PEER_MSG_INVALID &&
         peer_pair_protocol_retiring(channel->pair_protocol)) {
         uint32_t handle;
         uint8_t type;
-        int drained = !channel->ack_staged && table->transport->send_drained &&
-                      table->transport->send_drained(channel->conn) == 1;
+        int drained = !channel->ack_staged && table->transport->send_drained(channel->conn) == 1;
         int next = peer_pair_protocol_next_retire(channel->pair_protocol, drained, &handle, &type);
         if (next == 2) {
             struct dmesh_peer_handle *slot = peer_handle_of(channel, handle);
@@ -2547,7 +1994,7 @@ int dmesh_peer_channel_progress(struct dmesh_peer_table *table,
             }
             peer_handle_release(channel, slot);
         }
-        if (next < 0 || (next == 1 && peer_carrier_send(table, channel, type, handle, NULL, 0) < 0)) {
+        if (next < 0 || (next == 1 && peer_control_send(table, channel, type, handle, NULL, 0) < 0)) {
             dmesh_peer_transport_failed(table, channel, "connection retirement failed");
             return -1;
         }

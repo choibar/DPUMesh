@@ -24,67 +24,29 @@
 # OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #
 
+# Compiles DPA kernels into an archive that also holds the stub registering them.
+#
+#   build_dpacc.sh <output archive> <DOCA library directory> <device source>...
 set -e
 
-# This script uses the dpacc tool (located in /opt/mellanox/doca/tools/dpacc) to compile DPA kernels device code.
-# This script takes 6 required arguments, followed by optional device sources:
-# arg1: The project's build path (for the DPA Device build)
-# arg2: The transport source directory
-# arg3: The primary DPA device source file
-# arg4: The output DPACC program name
-# arg5: The DPA target CPU
-# arg6: The DOCA library directory
-# arg7...: Additional DPA device source files linked into the same app
+OUTPUT=$1
+DOCA_LIB_DIR=$2
+shift 2
 
-####################
-## Configurations ##
-####################
+TRANSPORT_DIR=$(dirname "$(readlink -f "$0")")
+DOCA_DIR=/opt/mellanox/doca
 
-PROJECT_BUILD_DIR=$1
-PROJECT_SRC_DIR=$2
-DPA_KERNELS_DEVICE_SRC=("$3")
-PROGRAM_NAME=$4
-DPACC_MCPU_FLAG=$5
-DOCA_LIB_DIR=$6
-shift 6
-DPA_KERNELS_DEVICE_SRC+=("$@")
-
-# DOCA Configurations
-DOCA_DIR="/opt/mellanox/doca"
-DOCA_INCLUDE="${DOCA_DIR}/include"
-DOCA_TOOLS="${DOCA_DIR}/tools"
-DOCA_DPACC="${DOCA_TOOLS}/dpacc"
-
-HOST_CC_FLAGS="-Wno-deprecated-declarations -Werror -Wall -Wextra -DFLEXIO_ALLOW_EXPERIMENTAL_API -fPIC"
-DEVICE_CC_FLAGS="-Wno-deprecated-declarations -Wno-error -Wall -Wextra -DFLEXIO_DEV_ALLOW_EXPERIMENTAL_API -O2"
-
-# DOCA DPA APP Configuration
-# This variable name passed to DPACC with --app-name parameter and it's token must be identical to the
-# struct doca_dpa_app parameter passed to doca_dpa_set_app(), i.e.
-# doca_error_t doca_dpa_set_app(..., struct doca_dpa_app *${DPA_APP_NAME});
-DPA_APP_NAME="DPU_mesh_dpa_app"
-
-##################
-## Script Start ##
-##################
-
-# Build directory for the DPA device (kernel) code
-DEVICE_BUILD_DIR="${PROJECT_BUILD_DIR}/device"
-
-rm -rf "${DEVICE_BUILD_DIR}"
-mkdir -p "${DEVICE_BUILD_DIR}"
-
-# Compile the DPA (kernel) device source code using the DPACC
-"$DOCA_DPACC" "${DPA_KERNELS_DEVICE_SRC[@]}" \
-	-o "${DEVICE_BUILD_DIR}/${PROGRAM_NAME}.a" \
-	-mcpu=${DPACC_MCPU_FLAG} \
-	-hostcc=gcc \
-	-hostcc-options="${HOST_CC_FLAGS}" \
-	--devicecc-options="${DEVICE_CC_FLAGS}" \
-	--app-name="${DPA_APP_NAME}" \
-	-device-libs="-L${DOCA_LIB_DIR} -ldoca_dpa_dev -ldoca_dpa_dev_comm -ldoca_dpa_dev_verbs" \
+# --app-name is the name of the struct doca_dpa_app that doca_dpa_set_app() gets.
+"${DOCA_DIR}/tools/dpacc" "$@" \
+	-o "${OUTPUT}" \
+	--app-name=DPU_mesh_dpa_app \
+	-mcpu=nv-dpa-bf3 \
 	-flto \
-	-I${DOCA_INCLUDE} \
-	-I"${PROJECT_SRC_DIR}/" \
-	-I"${PROJECT_SRC_DIR}/common" \
-	-I"${PROJECT_SRC_DIR}/peer" \
+	-hostcc=gcc \
+	-hostcc-options="-Wno-deprecated-declarations -Werror -Wall -Wextra -DFLEXIO_ALLOW_EXPERIMENTAL_API -fPIC" \
+	--devicecc-options="-Wno-deprecated-declarations -Wall -Wextra -DFLEXIO_DEV_ALLOW_EXPERIMENTAL_API -O2" \
+	-device-libs="-L${DOCA_LIB_DIR} -ldoca_dpa_dev -ldoca_dpa_dev_comm -ldoca_dpa_dev_verbs" \
+	-I"${DOCA_DIR}/include" \
+	-I"${TRANSPORT_DIR}/common" \
+	-I"${TRANSPORT_DIR}/dpu" \
+	-I"${TRANSPORT_DIR}/peer"

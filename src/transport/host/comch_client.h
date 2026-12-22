@@ -1,37 +1,36 @@
-#ifndef COMCH_CLIENT_H
-#define COMCH_CLIENT_H
+#ifndef DMESH_COMCH_CLIENT_H
+#define DMESH_COMCH_CLIENT_H
 
-#include <doca_error.h>
-#include <doca_mmap.h>
+/* The host's end of a session's Comch connection: connect, send, and hand
+ * received messages to the owner. Not thread-safe; callbacks run inside
+ * doca_pe_progress(). */
 #include <stdbool.h>
-#include <stdint.h>
 #include <stddef.h>
-#include "common.h"
+#include <stdint.h>
 
-/* A channel's Comch endpoint. The owner outlives all SDK callbacks. */
+#include <doca_comch.h>
+#include <doca_dev.h>
+#include <doca_error.h>
+#include <doca_pe.h>
+
+/* Stays at one address from connect to close: the SDK's callbacks hold it. */
 struct dmesh_comch_client {
-    struct doca_dev *dev;             /* borrowed */
-    struct doca_pe *pe;
-    struct doca_comch_client *cc_client;
+    struct doca_pe *engine;
+    struct doca_comch_client *context;
     struct doca_comch_connection *connection;
-    int peer_gone;
-    void *owner;
-    void (*message)(void *owner, const uint8_t *data, size_t len);
-    void (*disconnected)(void *owner);
-    void (*consumer_arrived)(void *owner, uint32_t id);
+    bool is_disconnected; /* a send failed or the DPU dropped the connection */
+    void (*on_message)(void *owner, const uint8_t *message, size_t bytes);
+    void *owner; /* on_message's */
 };
 
-doca_error_t dmesh_comch_client_open(const char *server_name, struct dmesh_comch_client *client);
-doca_error_t dmesh_comch_client_send(struct dmesh_comch_client *client, const char *msg, size_t len);
+/* Connects to the server `server_name`; on_message and owner are already set.
+ * A failure leaves nothing open unless the context did not stop. */
+doca_error_t dmesh_comch_client_connect(struct dmesh_comch_client *client,
+                                        struct doca_dev *device, const char *server_name);
+/* The message is copied: the caller's buffer is free on return. */
+doca_error_t dmesh_comch_client_send(struct dmesh_comch_client *client, const void *message,
+                                     size_t bytes);
+/* Idempotent. Keeps what it could not stop. */
+doca_error_t dmesh_comch_client_close(struct dmesh_comch_client *client);
 
-/* Compatibility entry points for the standalone legacy programs. */
-struct objects;
-
-#define CC_SEND_TASK_NUM 1024 /* Number of CC send tasks  */
-#define CC_RECV_QUEUE_SIZE 1024 /* Size of CC receive queue */
-
-#define STR_START_DATA_PATH_TEST "start_data_path_test" /* The negotiation message between client and server */
-#define STR_STOP_DATA_PATH_TEST "stop_data_path_test"	/* The negotiation message between client and server */
-
-
-#endif // COMCH_CLIENT_H
+#endif

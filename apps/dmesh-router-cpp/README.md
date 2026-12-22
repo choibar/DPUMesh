@@ -6,7 +6,7 @@ a functional twin of the Rust/hyper `linkerd2-proxy/dmesh-router`.
 Both binaries occupy the same position: they run on the DPU, accept connections
 arriving over PCIe DMA from the host, terminate HTTP/2, and forward each request
 to a backend the host provides over a second DMA channel. They drive the *same*
-C datapath (`shim.c` + `comch_server.c` + the DPA/DMA sources), so the only
+C datapath (the DPU library, `src/transport/dpu`), so the only
 variable between them is the HTTP engine and its runtime — which is the point:
 it isolates what the h2 stack costs on an identical transport.
 
@@ -23,23 +23,22 @@ The host side is the same for both routers.
 
 ## How it maps onto the datapath
 
-| datapath | nghttp2 |
+| `src/transport/dpu/worker_api.h` | nghttp2 |
 | --- | --- |
-| `dmesh_doca_conn_recv_pop` → segment in the recv staging region | `nghttp2_session_mem_recv` straight out of that region (no copy) |
-| tx staging + `dmesh_doca_conn_send_staged` | `nghttp2_session_send` with a send callback that copies into staging and returns `NGHTTP2_ERR_WOULDBLOCK` when it is full |
-| `dmesh_doca_conn_state_get` per slot | create/destroy a session (client flow → server session, backend flow → client session) |
+| `dmesh_conn_receive` → bytes in the forward staging | `nghttp2_session_mem_recv` straight out of it (no copy) |
+| reverse staging + `dmesh_conn_send` | `nghttp2_session_send` with a send callback that copies into the staging and returns `NGHTTP2_ERR_WOULDBLOCK` when it is full |
+| `dmesh_conn_get_state` per slot | create/destroy a session (client flow → server session, backend flow → client session) |
 
-`TxRing` in `src/dmesh.hpp` is the C++ counterpart of the write side of
-`linkerd/doca/src/io.rs` — cumulative write/publish cursors over the mapped
-region, wrap-aware, unpublished bytes never overwritten.
+`FlowIo` in `src/dmesh.hpp` is the C++ counterpart of `linkerd/doca/src/io.rs`:
+it reads the forward staging in place and writes the reverse staging as a ring,
+whose bytes are free again once their copies reached the host.
 
 Each request is a `Stream` bridging one server-session stream to one
 client-session stream; response bodies stream back through an
 `NGHTTP2_ERR_DEFERRED` data provider that is resumed as backend DATA arrives.
-The event loop (`src/main.cpp`) mirrors `run_dpu_worker_event_driven()` in
-`apps/dma_bench/dpu/dpu_worker.c`: arm both progress engines, drain control, drain data
-with a budget, advance the state machine, pump the sessions, sleep on the two
-notification fds with a 1 ms cap.
+The event loop (`src/main.cpp`) arms the worker's one wait descriptor, drains
+finished copies with a budget, advances the worker, pumps the sessions, and
+sleeps on the descriptor with a 1 ms cap.
 
 ## Configuration
 
@@ -55,7 +54,8 @@ time — both want the same PCI function):
 | `DMESH_ROUTER_DEFAULT_BACKEND` | *(unset)* | Fallback when the destination has no channel |
 | `DMESH_ROUTER_BACKEND_WAIT_MS` | `5000` | How long a request waits for its backend channel |
 | `DMESH_ROUTER_MAX_STREAMS` | `1000` | `SETTINGS_MAX_CONCURRENT_STREAMS` |
-| `DMESH_BUSY_POLL` | *(unset)* | Poll the progress engines instead of sleeping on their fds |
+| `DMESH_BUSY_POLL` | *(unset)* | Poll instead of sleeping on the worker's descriptor |
+| `DMESH_ROUTER_IDLE_SPIN_US` | `0` | Poll this long before sleeping |
 
 `DMESH_ROUTER_BACKEND_PROTO` accepts only `h2` here (nghttp2 is an HTTP/2
 library; there is no HTTP/1.1 backend leg). Use the Rust router for `http1`.
@@ -90,11 +90,9 @@ DPU:
 On the host, the backend and the load generator run over the host library:
 the backend (nginx) under the preload façade with `DPUMESH_SERVICE` and
 `DPUMESH_PORT`, h2load under it with `DPUMESH_TARGETS` naming that service
-(`examples/README.md`, preload). This binary survives teardown and can serve
-run after run — unlike the Rust
-router, which the shared datapath's teardown fault kills (see CLAUDE.md
-gotchas). Kill it before starting the Rust router: both want `03:00.1`, and a
-leftover process makes the other fail with `DOCA_ERROR_CONNECTION_ABORTED`.
+(`examples/README.md`, preload). Kill it before starting the Rust router: both
+want `03:00.1`, and a leftover process makes the other fail with
+`DOCA_ERROR_CONNECTION_ABORTED`.
 
 ## Measured (2026-08-12, testbed, 1 core, nginx `listen 8086 http2`)
 

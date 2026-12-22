@@ -1,108 +1,266 @@
 #ifndef DMESH_DISPATCHER_H
 #define DMESH_DISPATCHER_H
 
-#include <doca_error.h>
+/*
+ * The dispatcher: one thread that serves every host process's session and
+ * decides which worker each flow goes to.
+ *
+ *   session.c       the sessions' set-up and end, and sending to a host
+ *   dispatcher.c    what a host asks: flows opened and closed, servers listening
+ *   flow_balance.c  flows measured, moved and scaled out while they run
+ *   placement.c     the policies that choose a worker for a new flow
+ *
+ * Its state belongs to its thread. Workers are reached through their mailboxes
+ * only.
+ */
+#include <poll.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
-#include <pthread.h>
-#include "session_protocol.h"
+#include <stdio.h>
 
-struct objects;
-struct dmesh_conn;
-struct dmesh_session;
-struct dmesh_dispatcher;
-struct dmesh_worker_mailbox;
+#include "mailbox.h"
+#include "placement.h"
+#include "session.h"
+#include "worker.h"
+
 struct local_control_session;
-struct peer_flow_origin;
-struct dmesh_worker_load;
-struct dmesh_flow_spec;
-/* Optional inter-node runtime. Installed before group initialization. Tests
- * and single-node apps do not need to link the RDMA SDK. */
-struct dmesh_dispatch_peer_ops {
-    int (*start)(struct local_control_session *, struct objects **, size_t, void **);
-    void (*progress)(void *);
-    int (*free)(void **);
-    void (*load_publish)(void *, const struct dmesh_worker_load *, size_t, uint64_t period_ns);
-    /* Apply lane health and return whether the destination has any remote endpoint. */
-    bool (*filter_workers)(void *, const struct dmesh_flow_spec *, struct dmesh_worker_load *, size_t);
-};
-int dmesh_dispatcher_set_peer_ops(const struct dmesh_dispatch_peer_ops *);
+struct peer_node;
+struct dmesh_placed_flow;
 
-/* Stable identity and execution location are deliberately separate. Ownership
- * epoch is currently 1: changing owners/migrating live flows is NOT supported. */
-struct dmesh_flow_key {
-    uint64_t session_id, session_epoch;
-    uint32_t flow_id, generation;
+/* A flow that may have ended since: dmesh_flow_resolve tells. */
+struct dmesh_flow_reference {
+    struct dmesh_placed_flow *flow;
+    struct dmesh_flow_key key;
 };
-struct dmesh_flow_location {
-    uint64_t ownership_epoch;
+
+/* What a client flow did over the last period that measured it. */
+struct dmesh_flow_rates {
+    unsigned requests_per_second;
+    unsigned cpu_permille; /* of a core */
+    /* Per request. The instructions are kept through idle periods, and 0 unless
+     * the proxy counts them. */
+    unsigned cpu_ns, residence_us, backend_us, instructions;
+};
+
+/* A flow and the worker's slot it has, from OPEN until the worker retired it. */
+struct dmesh_placed_flow {
+    struct dmesh_session *session; /* NULL: the slot is free */
+    struct dmesh_flow_key key;
     uint32_t worker, slot;
+    uint32_t mode, service_ip;
+    uint16_t service_port;
+    uint32_t backend_token; /* of the request that a BACKEND flow answers, else 0 */
+    uint64_t pair;          /* CLIENT: the source workload and service, hashed */
+    bool is_ready;          /* the host was told READY */
+    uint64_t ready_ms;
+
+    /* Commands the worker's queue has not taken yet. */
+    bool migrate_unsent, end_unsent, close_unsent, lost_unsent;
+    uint64_t host_descriptors; /* the end of the host's stream */
+
+    /* Statistics: the counters at the last sample, and the rates between the
+     * last two. */
+    uint64_t sampled_ns;
+    struct dmesh_flow_counters sampled;
+    bool is_measured;
+    struct dmesh_flow_rates rates;
+
+    /* Migration, of the flow that leaves its worker: */
+    bool is_moving;
+    bool awaits_spare;    /* until SPARE_READY or the deadline */
+    bool spare_is_needed; /* its peers are on other nodes: without one it stays */
+    uint32_t spare_worker;
+    uint64_t spare_deadline_ms;
+    /* ... and of the flow that replaces it: */
+    struct dmesh_flow_reference replaces;
+    uint64_t moved_ms; /* when a migration placed this flow here, else 0 */
 };
 
-/* Takes ownership of controls only on success. Workers retain their own
- * device handles and all data resources. No worker pointer is used by the
- * dispatcher thread after attachment. */
-doca_error_t dmesh_dispatcher_start(struct objects **controls, struct objects **workers,
-                                  size_t count, struct dmesh_dispatcher **out);
-/* As dmesh_dispatcher_start, plus function_count control endpoints, each on
- * the representor of one dedicated host function (objects->dedicated_function).
- * Their sessions register from the signed topology's function= binding, which
- * needs DMESH_PEER_REGISTRATION=1; without it the start is refused. */
-doca_error_t dmesh_dispatcher_start_functions(struct objects **controls, struct objects **workers,
-                                            size_t count, struct objects **functions,
-                                            size_t function_count, struct dmesh_dispatcher **out);
-void dmesh_dispatcher_request(struct objects *, struct dmesh_session *,
-                              const struct dmesh_session_header *, const void *);
-void dmesh_dispatcher_session_lost(struct objects *, struct dmesh_session *);
-bool dmesh_dispatcher_session_busy(struct objects *, struct dmesh_session *);
-bool dmesh_dispatcher_accepting(struct objects *);
-int dmesh_dispatcher_registration_required(struct objects *);
-int dmesh_dispatcher_register(struct objects *, struct dmesh_session *, const void *, size_t);
-/* A session on a dedicated function's control endpoint takes that function's
- * Pod. Returns an errno; EAGAIN until the topology binds and places it. */
-int dmesh_dispatcher_register_function(struct objects *, struct dmesh_session *);
-struct peer_authority;
-struct peer_authority *dmesh_dispatch_worker_authority(struct objects *);
-/* 1 verified/current; 0 legacy mode; negative errno when retired/invalid. */
-int dmesh_dispatch_flow_origin(struct objects *, unsigned slot, struct peer_flow_origin *);
-/* Workers of the worker's dispatcher; 1 without a dispatcher. */
-unsigned dmesh_dispatch_worker_count(struct objects *);
-/* Worker control request; no SDK access, copied into the dispatcher's mailbox. */
-int dmesh_dispatch_backend_request(struct objects *, uint32_t ip, uint16_t port);
-/* Thread-safe membership only; no SDK or live session pointers escape. */
-int dmesh_dispatch_listener_known(uint32_t ip, uint16_t port);
-int dmesh_dispatch_listener_live(uint32_t ip, uint16_t port);
+/* A migration's other half: the session's next OPEN to the service goes to
+ * `worker`. */
+struct dmesh_steer {
+    struct dmesh_session *session; /* NULL: unused */
+    uint64_t session_epoch, expires_ms;
+    uint32_t service_ip, worker;
+    uint16_t service_port;
+    struct dmesh_flow_reference replaces; /* a flow that awaits this one, if any */
+    uint64_t load;                        /* what the migrating flow costs its worker */
+};
 
-int dmesh_dispatch_worker_fd(struct objects *);
-void dmesh_dispatch_worker_arm(struct objects *);
-void dmesh_dispatch_worker_drain(struct objects *);
-void dmesh_dispatch_worker_flush(struct objects *);
-/* Slots the dispatcher asked to drain for migration (GOAWAY); each is
- * returned once. Returns the count written to slots (at most max). */
-int dmesh_dispatch_worker_take_migrations(struct objects *, int32_t *slots, int max);
-/* DMESH_AUTOSCALE report period (0 = disabled) and the combined instructions
- * per second of this worker's client flows over that period. */
-uint64_t dmesh_dispatch_worker_load_period_ms(struct objects *);
-void dmesh_dispatch_worker_load(struct objects *, uint64_t instr_ps);
-/* The proxy's statistics of the client connection on slot, DMESH_FLOW_STATS
- * cumulative counters: requests, CPU ns, residence ns, backend ns,
- * instructions. Sampled by the dispatcher every DMESH_FLOWSTAT_MS for flow
- * placement. */
-void dmesh_dispatch_worker_flow_stats(struct objects *, int slot, const uint64_t *counters);
-void dmesh_dispatch_worker_ready(struct objects *);
-void dmesh_dispatch_worker_depart(struct objects *);
-bool dmesh_dispatch_worker_stop_admission(struct objects *);
-doca_error_t dmesh_dispatch_reply(struct dmesh_conn *, uint16_t, const void *, size_t, int32_t);
-/* Held by the dispatcher while it progresses the control PEs and sends; a
- * worker takes it around the Comch calls that go through a session's
- * connection (fast-path producer create/start/stop/destroy). NULL without a
- * dispatcher. */
-pthread_mutex_t *dmesh_dispatch_sdk_lock(struct objects *);
+/* How many connections a session's clients of a service were asked to keep. It
+ * stays after the host's answer, so that a count is asked for once. */
+struct dmesh_scale {
+    struct dmesh_session *session; /* NULL: unused */
+    uint64_t session_epoch;
+    uint32_t service_ip;
+    uint16_t service_port;
+    unsigned connections;
+    uint32_t token;
+    bool is_unsent, is_answered;
+    uint32_t clients; /* the answer: how many clients took it */
+    uint64_t sent_ms;
+};
 
-/* Dispatcher-only helpers implemented alongside the Comch callbacks. */
-doca_error_t dmesh_session_send(struct objects *, struct dmesh_session *, uint16_t,
-                              uint32_t, uint32_t, const void *, size_t, int32_t);
-void dmesh_sessions_advance(struct objects *);
+/* What the dispatcher knows of a worker besides its load. */
+struct dmesh_worker_watch {
+    /* CPU time of its thread, and with DMESH_WORKER_INSTR its instructions. */
+    bool is_sampled;
+    uint64_t cpu_ns, instructions;
+    int instruction_counter; /* perf event; -1: not opened, or not available */
+    /* DMESH_AUTOSCALE: the instructions per second of its client flows as it
+     * last reported them, and how often in a row that was too much. */
+    uint64_t reported_load, reported_ms;
+    unsigned overloaded_periods;
+    uint64_t act_after_ms;
+};
+
+#define DMESH_MAX_STEERS 64u
+#define DMESH_MAX_SCALES 64u
+
+struct dmesh_balance_settings {
+    /* DMESH_FLOWSTAT_MS (1000; 0 = off): how often flows and workers are
+     * measured. DMESH_FLOWSTAT_LOG=1 logs each measurement. */
+    uint64_t sample_period_ms;
+    bool log_samples;
+    /* DMESH_WORKER_INSTR=1: count the instructions of whole worker threads. */
+    bool count_worker_instructions;
+
+    /* DMESH_AUTOSCALE=1. A worker is overloaded once its client flows retired
+     * more than DMESH_OVERLOAD_PCT (80) percent of DMESH_SATURATION_INSTR_PS
+     * (2.2e9) instructions per second for DMESH_OVERLOAD_PERIODS (2) periods of
+     * DMESH_LOAD_MS (1000) in a row. Flows then move to other workers until it is
+     * under that, and when that is not enough the service of its largest flow is
+     * scaled out. DMESH_AUTOSCALE_MIGRATE=0 and DMESH_AUTOSCALE_SCALE=0 leave
+     * either half out. */
+    bool is_automatic, may_migrate, may_scale;
+    uint64_t overload_threshold, load_period_ms;
+    unsigned overload_periods;
+    /* DMESH_AUTOSCALE_COOLDOWN_MS (3000): between two actions for a worker.
+     * DMESH_FLOW_COOLDOWN_MS (30000): between two migrations of a flow. */
+    uint64_t worker_cooldown_ms, flow_cooldown_ms;
+
+    /* DMESH_MIGRATE_STEER_MS (5000): how long a migration waits for the client
+     * to reconnect. DMESH_MIGRATE_SPARE=1 (the default with DMESH_AUTOSCALE): the
+     * client connects to the new worker before it leaves the old one. */
+    uint64_t steer_timeout_ms;
+    bool prepare_spare;
+
+    /* DMESH_SCALE_AFTER_MS (0 = never): ask for DMESH_SCALE_COUNT (2) connections
+     * once a client flow has run this long, and DMESH_SCALE_IN_AFTER_MS (0 =
+     * never) later for one again. It tests the mechanism; DMESH_AUTOSCALE is the
+     * policy. */
+    uint64_t scale_out_after_ms, scale_in_after_ms;
+    unsigned scale_connections;
+};
+
+struct dmesh_dispatcher {
+    int wake_fd;
+    struct pollfd *poll_fds; /* wake_fd, then every endpoint's engine */
+    /* One endpoint per worker, then one per dedicated host function. */
+    unsigned endpoint_count;
+    struct dmesh_endpoint *endpoints;
+
+    unsigned worker_count;
+    struct dmesh_worker **workers;
+    struct dmesh_mailbox *mailboxes;
+    struct dmesh_worker_load *loads;
+    struct dmesh_worker_watch *watches;
+    struct dmesh_placed_flow *flows; /* DMESH_MAX_CONNECTIONS per worker */
+
+    /* With DMESH_PEER_REGISTRATION=1, the verified identities; else NULL. */
+    struct local_control_session *local_control;
+    struct peer_node *peer; /* the RDMA runtime, NULL without one */
+
+    dmesh_placement_policy *place;
+    unsigned next_worker; /* where the policy starts to look */
+    uint32_t last_backend_token;
+
+    struct dmesh_balance_settings settings;
+    uint64_t next_sample_ms, sampled_ns;
+    uint64_t mean_flow_load; /* of the client flows measured last */
+    uint32_t last_scale_token;
+    struct dmesh_steer steers[DMESH_MAX_STEERS];
+    struct dmesh_scale scales[DMESH_MAX_SCALES];
+};
+
+/* One line per decision, for the scripts that follow them. */
+#define DMESH_DISPATCHER_EVENT(format, ...)                                                    \
+    fprintf(stderr, "[dispatcher] " format " unix_ns=%llu\n", __VA_ARGS__, dmesh_unix_ns())
+unsigned long long dmesh_unix_ns(void);
+
+static inline unsigned dmesh_dispatcher_slots(const struct dmesh_dispatcher *dispatcher)
+{
+    return dispatcher->worker_count * DMESH_MAX_CONNECTIONS;
+}
+
+static inline struct dmesh_placed_flow *dmesh_flow_resolve(
+    const struct dmesh_flow_reference *reference)
+{
+    struct dmesh_placed_flow *flow = reference->flow;
+
+    return flow != NULL && flow->session != NULL &&
+                   dmesh_flow_same_key(&flow->key, &reference->key)
+               ? flow
+               : NULL;
+}
+
+/* ------------------------------------------------------------------------
+ * dispatcher.c
+ * ------------------------------------------------------------------------ */
+
+/* A message on a usable session, other than its set-up. */
+void dmesh_dispatcher_request(struct dmesh_session *session,
+                              const struct dmesh_session_header *header,
+                              const uint8_t *payload);
+void dmesh_dispatcher_session_lost(struct dmesh_session *session);
+/* Whether flows of the session still hold slots. */
+bool dmesh_dispatcher_session_busy(const struct dmesh_session *session);
+/* Whether a worker takes flows. */
+bool dmesh_dispatcher_accepting(const struct dmesh_dispatcher *dispatcher);
+
+struct dmesh_placed_flow *dmesh_dispatcher_find_flow(struct dmesh_dispatcher *dispatcher,
+                                                     const struct dmesh_session *session,
+                                                     uint32_t flow_id);
+/* Marks the workers that take a flow now, leaving out those whose connections to
+ * the service's remote nodes failed. True when the service has endpoints on
+ * other nodes. */
+bool dmesh_dispatcher_mark_eligible(struct dmesh_dispatcher *dispatcher,
+                                    const struct dmesh_flow_spec *flow);
+
+/* ------------------------------------------------------------------------
+ * flow_balance.c
+ * ------------------------------------------------------------------------ */
+
+/* Reads the settings above from the environment. */
+doca_error_t dmesh_balance_init(struct dmesh_dispatcher *dispatcher);
+/* Every turn of the dispatcher: the measurements and time-outs that are due. */
+void dmesh_balance_advance(struct dmesh_dispatcher *dispatcher);
+/* Fills every worker's pending_instr_ps: what flows not measured yet, and
+ * migrations under way, are expected to cost it. */
+void dmesh_balance_estimate_pending(struct dmesh_dispatcher *dispatcher);
+
+/* A worker's report of its client flows' instructions per second. */
+void dmesh_balance_take_load(struct dmesh_dispatcher *dispatcher, unsigned worker,
+                             uint64_t load);
+
+/* The worker that a scaled-out service's next connection of the session goes to;
+ * -1 when the service is not scaled out, or no worker is eligible. */
+int dmesh_balance_scaled_worker(struct dmesh_dispatcher *dispatcher,
+                                const struct dmesh_session *session,
+                                const struct dmesh_flow_spec *flow);
+/* The worker a migration keeps for the session's next connection to the service,
+ * -1 without one. *replaces is the flow that waits for it, if any. */
+int dmesh_balance_steered_worker(struct dmesh_dispatcher *dispatcher,
+                                 const struct dmesh_session *session,
+                                 const struct dmesh_flow_spec *flow,
+                                 struct dmesh_flow_reference *replaces);
+
+/* SPARE_READY and SCALE_ACK. */
+void dmesh_balance_spare_ready(struct dmesh_dispatcher *dispatcher,
+                               struct dmesh_placed_flow *spare);
+void dmesh_balance_scale_answered(struct dmesh_dispatcher *dispatcher,
+                                  const struct dmesh_session *session, uint32_t token,
+                                  uint32_t clients);
 
 #endif

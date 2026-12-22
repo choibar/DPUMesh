@@ -5,7 +5,7 @@
 #include <stddef.h>
 #include "peer_config.h"
 
-/* Private ARM/peer-DPA thread and notification ABI. Host DMA uses common/ring.h. */
+/* Private ARM/peer-DPA thread and notification ABI. Host DMA uses dpu/dpa_abi.h. */
 #define DPA_MSG_RDMA_READY 7u
 #define DPA_MSG_RDMA_COUNTER 8u
 

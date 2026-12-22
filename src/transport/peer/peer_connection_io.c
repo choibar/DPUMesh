@@ -329,7 +329,7 @@ static uint16_t destination_opened(void *ctx, struct dmesh_peer_channel *c, uint
     s->handle = handle;
     s->intent = *open;
     s->info.incoming = 1;
-    s->info.src_ip = htonl(src->ip_be);
+    s->info.src_ip = htonl(src->ip);
     s->info.dst_ip = htonl(w->leases[pod].registration.pod_ip);
     s->info.dst_port = open->dst_port;
     s->info.origin.generation = open->src_generation;
@@ -478,7 +478,7 @@ int peer_connection_open(struct peer_connection_worker *w, const struct peer_flo
     const struct dmesh_topology_tables *t = peer_authority_tables(w->view);
     const struct dmesh_gen_pod *dst = NULL;
     for (size_t i = 0; t && i < t->pod_count; ++i)
-        if (htonl(t->pods[i].ip_be) == ip) { dst = &t->pods[i]; break; }
+        if (htonl(t->pods[i].ip) == ip) { dst = &t->pods[i]; break; }
     if (!dst || !strcmp(dst->node_name, w->table.node_name))
         return -EXDEV;
     int slot = lease(w, r.identity.pod_uid);
@@ -586,7 +586,6 @@ int peer_connection_worker_progress(struct peer_connection_worker *w)
     }
     if (now >= w->maintenance_ns) {
         w->maintenance_ns = now + 1000000ull;
-        dmesh_peer_evict_idle(&w->table);
         dmesh_peer_reap_closed(&w->table);
         retire_leases(w);
     }
@@ -609,12 +608,11 @@ int peer_connection_info(struct peer_connection_worker *w, uint32_t token, struc
     *out = s->info;
     return 0;
 }
-int peer_connection_buffers(struct peer_connection_worker *w, uint32_t token,
-                         void **tx, size_t *tx_bytes, void **rx, size_t *rx_bytes)
+int peer_connection_rx_staging(struct peer_connection_worker *w, uint32_t token,
+                               void **rx, size_t *rx_bytes)
 {
     struct peer_connection *s = lookup(w, token);
-    if (!s || s->info.state == 3 || !tx || !tx_bytes || !rx || !rx_bytes) return -ESTALE;
-    *tx = NULL; *tx_bytes = 0; /* peer TX is acquired from the worker arena */
+    if (!s || s->info.state == 3 || !rx || !rx_bytes) return -ESTALE;
     *rx = s->rx; *rx_bytes = PEER_CONNECTION_RX_BYTES;
     return 0;
 }

@@ -1,16 +1,15 @@
 # Peer 디렉토리 안내
 
-이 디렉토리는 DPU 사이에서 Pod의 connection을 전달하는 코드다. **누가 통신할 수 있는지 확인하는 제어 경로**와 **허가된 데이터를 옮기는 RDMA/DPA 경로**를 함께 구현한다. Native Host↔DPU DMA 자체는 인접한 `common/`, `host/`, `dpu/`의 책임이다.
+이 디렉토리는 DPU 사이에서 Pod의 connection을 전달하는 코드다. **누가 통신할 수 있는지**는 [`control/`](../control)이 판단하고, 이 디렉토리는 그 판단에 따라 **노드 사이의 제어 세션과 RDMA/DPA 데이터 경로**를 구현한다. Host↔DPU DMA는 `host/`, `dpu/`의 책임이다.
 
 현재 `peer_node_new()`가 구성하는 데이터 경로는 **WRITE_WITH_IMM + DPA**다. 노드 간 제어 메시지는 **TCP 위의 TLS 1.3**, 데이터 패킷 보호는 **NIC inline IPsec**을 사용한다. `peer_carrier_tcp.c`가 존재한다고 해서 현재 운영 데이터 경로가 TCP로 전환되는 것은 아니다.
 
 기본값은 아래의 Pod-pair 경로다. `DPUMESH_PEER_POOL=node-h2`는 D단계의 **1..16-worker**
 node pool을 선택한다. [peer_node_pool.c](peer_node_pool.c)는 signed required peer/방향,
 단일 pinned control session, node IPsec association과 raw QP grant를 관리하고 Rust worker가
-요청 없이 H2를 prewarm한다. `DPUMESH_NODE_POOL_FIXTURE=1`은 별도의 시험용 RPC policy와
-Host backend 연결을 활성화한다. C단계의 `node_pool_http.rs`와 app `node_pool.rs`는 검증된
-source Host origin·VIP discovery를 공유 H2에 연결하고 RPC마다 실제 Linkerd policy를 적용한다.
-이 경로에서는 B fixture를 끈다. [E2E 검증 절차](../../../bench/peer-e2e/README.md)를 참고한다.
+요청 없이 H2를 prewarm한다. `node_pool_http.rs`와 app `node_pool.rs`는 검증된
+source Host origin·VIP discovery를 공유 H2에 연결하고 RPC마다 Linkerd policy를 적용한다.
+[E2E 검증 절차](../../../bench/peer-e2e/README.md)를 참고한다.
 
 ## Node-H2 worker 매핑 설정
 
@@ -113,7 +112,7 @@ association 폐기 및 control CPU pin을 검증한다. 실제 DPU/노드에는 
 | 기능 단위 | 답하는 질문 | 먼저 볼 파일 |
 |---|---|---|
 | 노드 runtime 조립 | 무엇을 생성하고 어떤 순서로 진행·종료하는가? | [peer_node.c](peer_node.c) |
-| 신원·등록·topology | 이 Pod와 노드를 현재 신뢰할 근거가 있는가? | [peer_authority.h](peer_authority.h), [local_control_session.c](local_control_session.c) |
+| 신원·등록·topology | 이 Pod와 노드를 현재 신뢰할 근거가 있는가? | [peer_authority.h](../control/peer_authority.h), [local_control_session.c](../control/local_control_session.c) |
 | 노드 간 제어 | 상대 노드와 연결 허가·키 교체·철회를 어떻게 합의하는가? | [peer_manager.h](peer_manager.h), [peer_association.h](peer_association.h) |
 | NIC 암호화 설정 | 누가 NIC에 키와 송수신 규칙을 설치하는가? | [peer_crypto_client.h](peer_crypto_client.h), [peer_crypto_owner.c](peer_crypto_owner.c) |
 | connection·채널 | OPEN, DATA, ACK, FIN과 버퍼·handle 수명을 어떻게 관리하는가? | [peer_connection_io.h](peer_connection_io.h), [peer_channel.h](peer_channel.h) |
@@ -129,8 +128,7 @@ peer/
 ├── local_*.c / local_*.h 로컬 Host↔DPU 제어 세션과 등록 메시지 규격
 ├── peer_crypto_owner.c  별도 프로세스의 진입점
 ├── meson.build          ARM 라이브러리와 crypto owner 빌드
-├── device/              DPA 실행 코드와 내부 상태
-└── legacy/              현재 빌드에서 제외된 이전 구현
+└── device/              DPA 실행 코드와 내부 상태
 ```
 
 ## 실행 주체와 전체 흐름
@@ -200,11 +198,11 @@ H2 stream은 HTTP/2 연결 안의 개별 요청·응답이며 peer connection과
 
 | 파일 | 역할 |
 |---|---|
-| [peer_identity.c](peer_identity.c) / [peer_identity.h](peer_identity.h) | 등록 incarnation, Pod pair, C/Rust bridge용 `peer_flow_origin`과 검증된 claims 자료형 및 비교 함수. Metadata 해석, 등록 seal 생성·검증, 키 로딩, feed MAC·topology 서명 검증 API와 구현도 모은다. |
-| [local_registration_protocol.h](local_registration_protocol.h) | trusted node agent와 공유하는 challenge·등록 assertion 및 paired-host PING·UNREGISTER·STATUS 요청/응답 형식. Native DMA descriptor와 별도 ABI다. |
-| [peer_topology.c](peer_topology.c) / [peer_topology.h](peer_topology.h) | 검증된 topology 문서 본문의 Node·Pod·Service·Endpoint 파싱과 테이블 표현. 서명 검증·게시 수명 관리는 상위 계층과 분담한다. |
-| [peer_authority.c](peer_authority.c) / [peer_authority.h](peer_authority.h) | topology snapshot 게시·참조 수명, 현재 Host session 등록과 Pod 신원 조회, 등록 철회 및 자원 재사용 차단. |
-| [local_control_session.c](local_control_session.c) / [local_control_session.h](local_control_session.h) | dispatcher 측 등록 제어와 paired-host TLS 서버. 설정 로딩, 인증된 세션의 PING·UNREGISTER·STATUS 처리, topology 갱신, assertion 등록과 철회를 authority에 연결한다. TLS 소켓·callback은 구현 내부에 두며, assertion 자체는 Comch로 들어온다. |
+| [peer_identity.c](../control/peer_identity.c) / [peer_identity.h](../control/peer_identity.h) | 등록 incarnation, C/Rust bridge용 `peer_flow_origin`, 검증된 claims 자료형과 그 비교 함수. UID·DNS 이름·IPv4 같은 텍스트의 허용 형식과, 봉인된 등록 assertion을 검증하고 여는 `dmesh_registration_open`이 있다. |
+| [local_registration_protocol.h](../control/local_registration_protocol.h) | DPU가 paired host의 `dpumeshd`·DRA driver와 주고받는 레코드: 봉인된 등록 assertion과 제어 연결의 PING·UNREGISTER·STATUS·FUNCTION 요청/응답. Native DMA descriptor, Comch 세션 메시지와 별도 ABI다. |
+| [peer_topology.c](../control/peer_topology.c) / [peer_topology.h](../control/peer_topology.h) | controller가 서명한 topology 문서. 서명 키를 읽어 문서 서명을 검증하고, Node·Pod·Service·Endpoint·Function 레코드를 테이블로 파싱하고 조회한다. 어느 세대를 받아들일지는 `peer_authority`가 정한다. |
+| [peer_authority.c](../control/peer_authority.c) / [peer_authority.h](../control/peer_authority.h) | topology snapshot 게시·참조 수명, 현재 Host session 등록과 Pod 신원 조회, 등록 철회 및 자원 재사용 차단. |
+| [local_control_session.c](../control/local_control_session.c) / [local_control_session.h](../control/local_control_session.h) | dispatcher 측 등록 제어와 paired-host TLS 서버. 설정 로딩, 인증된 연결의 PING·UNREGISTER·STATUS·FUNCTION 처리, topology 파일 갱신, assertion 등록과 철회를 authority에 연결한다. assertion 자체는 Comch로 들어온다. |
 
 ### 3. 노드 간 제어와 암호화
 
@@ -253,14 +251,13 @@ H2 stream은 HTTP/2 연결 안의 개별 요청·응답이며 peer connection과
 peer 인증과 양방향 IPsec 설치를 확인한 뒤 activate해야 하며, 생성이나 RDMA bootstrap 성공이
 H2/node READY를 뜻하지 않는다. 이 API의 fake-DPA 검증과 운영 pair 경로의 E2E 결과를 구분한다.
 
-### 6. DPA 내부 실행과 아카이브
+### 6. DPA 내부 실행
 
 | 파일/경로 | 역할 |
 |---|---|
 | [device/peer_runtime.c](device/peer_runtime.c) | 부착된 peer context들을 예산에 맞춰 순회하는 DPA thread 실행 루프. progress·STOP·idle yield를 처리한다. |
 | [device/peer_write_imm_dpa.c](device/peer_write_imm_dpa.c) | 실제 WRITE/IMM/SEND 게시, DATA 병합, CQ 처리, credit·RQ repost, 완료 상태 writeback과 ARM 알림. CQ dispatch용 QPN→lane hash index의 검색·삽입·제거도 내부 함수로 처리한다. |
 | [device/peer_write_imm_dpa_internal.h](device/peer_write_imm_dpa_internal.h) | `wim_device`, `wim_lane`, batch fence와 WRITE 범위 등 DPA 엔진 내부 상태와 bounded pending-work pool·lane별 ready queue 도우미. ARM 초기화 코드도 할당·초기화를 위해 참조하지만, 공유 요청·상태 ABI와는 분리한다. |
-| [legacy/](legacy/README.md) | 이전 SEND, WRITE+Sync, ARM-only IMM 및 관련 helper·테스트 보존. 현재 ARM Meson 라이브러리, DPA app, `make test`에서 제외되며 실행 selector도 없다. |
 
 DPA 소스와 헤더의 실제 빌드 의존성은 [../device/meson.build](../device/meson.build)에 있다. 이 디렉토리의 `meson.build`는 ARM 코드의 빌드 정의이고, `device/` 안의 코드를 ARM 라이브러리에 넣지 않는다.
 

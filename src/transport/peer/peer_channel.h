@@ -34,12 +34,6 @@
  * the boundary, so the largest frame is the arrival coalescing bound. */
 #define DMESH_PEER_EXTENT_MAX (64u * 1024u)
 #define DMESH_PEER_FRAME_MAX (DMESH_PEER_EXTENT_MAX + 64u)
-/* Serialized prologue plus its terminating NUL. A Kubernetes node name may
- * occupy every byte before DMESH_K8S_NAME_MAX's terminator, so both names must
- * be sized from that contract rather than from a shorter typical name. */
-#define DMESH_PEER_PROLOGUE_MAX                                                                    \
-    ((sizeof("dpumesh-peer-v1\n") - 1u) + 2u * DMESH_K8S_NAME_MAX + 11u + 1u)
-
 /* ---- wire ------------------------------------------------------------- */
 
 enum dmesh_peer_msg_type {
@@ -48,28 +42,21 @@ enum dmesh_peer_msg_type {
     DMESH_PEER_MSG_STREAM_OPEN_ACK = 2, /* destination → source */
     DMESH_PEER_MSG_STREAM_FIN = 3,      /* either */
     DMESH_PEER_MSG_STREAM_ACK = 4,      /* destination → source */
-    DMESH_PEER_MSG_POD_GONE = 5,        /* source → destination */
     DMESH_PEER_MSG_DATA = 6,            /* a handle and bytes; nothing else */
     DMESH_PEER_MSG_STREAM_READY,
     DMESH_PEER_MSG_STREAM_RELEASE,
     DMESH_PEER_MSG_STREAM_RELEASE_ACK,
 };
 
-#define DMESH_PEER_WIRE_VERSION 1u
-
-/* Every frame carries the channel incarnation, and it is matched on every
+/* What the codec makes of one received frame. The incarnation is matched on every
  * path: an asynchronous completion outlives the state that named it, which is
  * what `dma_generation` already guards for a Pod slot. */
 struct dmesh_peer_msg_header {
     uint8_t type;
-    uint8_t version;
-    uint16_t reserved;
     uint32_t length; /* payload bytes following this header */
     uint32_t incarnation;
     uint32_t handle; /* 0 on frames that name no connection */
 };
-
-_Static_assert(sizeof(struct dmesh_peer_msg_header) == 16, "dmesh_peer_msg_header wire ABI drift");
 
 struct dmesh_peer_connection_open {
     char src_pod_uid[DMESH_POD_UID_MAX];
@@ -83,8 +70,7 @@ struct dmesh_peer_connection_open {
     /* Source-local correlation token. The destination never interprets it;
      * STREAM_OPEN_ACK returns it so several opens may be in flight together. */
     uint32_t source_token;
-    /* Pair channels require the authenticated source registration generation.
-     * Legacy node channels do not use this field as identity evidence. */
+    /* The authenticated source registration generation. */
     uint64_t src_generation;
 };
 
@@ -120,12 +106,6 @@ struct dmesh_peer_ack_entry {
 
 _Static_assert(sizeof(struct dmesh_peer_ack_entry) == 16, "dmesh_peer_ack_entry wire ABI drift");
 
-struct dmesh_peer_pod_gone {
-    char pod_uid[DMESH_POD_UID_MAX];
-};
-
-_Static_assert(sizeof(struct dmesh_peer_pod_gone) == 64, "dmesh_peer_pod_gone wire ABI drift");
-
 /* Every refusal is counted by reason; nothing is refused silently. */
 enum dmesh_peer_refusal {
     DMESH_PEER_OK = 0,
@@ -146,8 +126,6 @@ enum dmesh_peer_refusal {
     DMESH_PEER_REFUSE_REGISTRATION, /* registration retired or replaced */
     DMESH_PEER_REFUSE_MAX
 };
-
-const char *dmesh_peer_refusal_name(enum dmesh_peer_refusal reason);
 
 /* ---- handles ---------------------------------------------------------- */
 
@@ -217,25 +195,13 @@ struct dmesh_peer_txslot {
  * mutually authenticated key agreement whose peer static key this module can
  * read back. Reordering across handles is permitted and wanted. */
 struct dmesh_peer_transport {
-    /* Begin a connection to `ip_be:port`; `prologue` is sent as the first
-     * bytes inside the authenticated session. Returns 0 and sets *conn, or a
-     * negative errno. */
-    int (*connect)(void *ctx,
-                   uint32_t ip_be,
-                   uint16_t port,
-                   const uint8_t *prologue,
-                   size_t prologue_len,
-                   void **conn);
     /* The peer's authenticated static public key once the handshake completed;
      * negative until then. */
     int (*peer_key)(void *conn, uint8_t key[32]);
-    long (*send)(void *conn, const void *buf, size_t len); /* <0 fault, 0 would-block */
     long (*recv)(void *conn, void *buf, size_t len);       /* <0 fault, 0 empty */
     void (*close)(void *conn);
-    /* Optional pair transport. All three callbacks must be present together.
-     * connect_pair starts from a verified LOCAL registration and a topology
+    /* connect_pair starts from a verified LOCAL registration and a topology
      * selected remote UID; remote registration is learned over pinned TLS.
-     * No legacy connect fallback is allowed when this group is present.
      * pair_ready: 1 after hardware RX/TX, QP and peer barriers; 0 pending;
      * -1 terminal. It copies the authenticated pair and remains 1 during an
      * authorized rekey drain; expired authority/policy/control is terminal.
@@ -258,17 +224,13 @@ struct dmesh_peer_transport {
     /* Driven only by the owning worker, for either transport implementation. */
     int (*progress)(void *ctx);
     int (*pending)(void *ctx);
-    /* Optional registered pair-frame TX. Reserve returns -2 only when the
-     * underlying test/legacy carrier has no split-frame support. Otherwise
-     * it follows peer_carrier_ops frame lease semantics. */
+    /* Registered pair-frame TX, with peer_carrier_ops frame lease semantics. */
     int (*frame_reserve)(void *conn, struct peer_carrier_frame_lease *);
     int (*frame_commit)(void *conn,
                         struct peer_carrier_frame_lease *,
                         size_t,
                         const struct peer_carrier_payload *);
     int (*frame_cancel)(void *conn, struct peer_carrier_frame_lease *);
-    int (*frame_acquire)(void *conn, struct peer_carrier_rx_frame *);
-    int (*frame_release)(void *conn, struct peer_carrier_rx_frame *);
 };
 
 struct dmesh_peer_channel;
@@ -295,11 +257,9 @@ struct dmesh_peer_ops {
     int (*pair_authorize)(void *ctx,
                           const struct dmesh_peer_pair *,
                           const struct dmesh_peer_connection_open *);
-    /* The intra-node upstream a connection to (slot, port) feeds. */
-    uint16_t (*upstream_for)(void *ctx, int32_t dst_pod_idx, uint16_t dst_port);
     /* Finish destination-side connection setup after the peer handle is known.
      * The proxy uses this to allocate the node-local upstream/return mapping.
-     * Zero refuses the OPEN; absent falls back to `upstream_for`. */
+     * Zero refuses the OPEN. */
     uint16_t (*destination_opened)(void *ctx,
                                    struct dmesh_peer_channel *channel,
                                    uint32_t handle,
@@ -345,17 +305,6 @@ struct dmesh_peer_ops {
                       const uint8_t *bytes,
                       uint32_t len,
                       struct peer_carrier_payload *);
-    /* Optional borrowed arena RX delivery. Callback retains on asynchronous use;
-     * channel accounting/STREAM_ACK is identical to ordinary delivery. */
-    int (*deliver_payload)(void *,
-                           const struct dmesh_peer_handle *,
-                           const struct peer_carrier_payload *,
-                           uint32_t seq);
-    int (*source_deliver_payload)(void *,
-                                  struct dmesh_peer_channel *,
-                                  uint32_t handle,
-                                  const struct peer_carrier_payload *,
-                                  uint32_t seq);
     /* End the connections a handle carried, as `px_poison` does within a node. */
     void (*poison)(void *ctx, const struct dmesh_peer_handle *handle, const char *why);
     /* Source-side completions. source_token is the token supplied in OPEN;
@@ -368,8 +317,6 @@ struct dmesh_peer_ops {
                           int32_t status);
     int (*source_fin)(void *ctx, struct dmesh_peer_channel *channel, uint32_t handle);
     void (*source_reset)(void *ctx, struct dmesh_peer_channel *channel, const char *why);
-    /* Counted, surfaced as dmesh_control_events_total{kind="peer",reason=...}. */
-    void (*event)(void *ctx, const char *reason);
     uint64_t (*now_ns)(void *ctx);
 };
 
@@ -386,9 +333,7 @@ enum dmesh_peer_state {
 struct dmesh_peer_channel {
     char node_name[DMESH_K8S_NAME_MAX];
     struct dmesh_peer_pair pair;
-    uint8_t pair_scoped;
     struct peer_pair_protocol *pair_protocol;
-    uint8_t *pair_tx_frame, *pair_rx_payload;
     uint8_t bound_key[32]; /* what the generation binds to that name */
     uint32_t ip_be;
     uint16_t port;
@@ -402,7 +347,6 @@ struct dmesh_peer_channel {
     uint32_t incarnation;
     uint32_t local_refs;      /* atomic proxy DMA/arrival custody */
     uint32_t retirement_refs; /* worker-owned transport retirement pins */
-    uint64_t last_active_ns;
     void *conn; /* the transport's own object */
 
     /* destination bounds — what this peer may consume here */
@@ -416,7 +360,6 @@ struct dmesh_peer_channel {
     struct dmesh_peer_txslot *tx;
     uint32_t tx_free;
     uint64_t inflight_bytes;
-    uint8_t stalled;
 
     struct dmesh_peer_rxslot *rx;
     uint32_t rx_free;
@@ -430,18 +373,15 @@ struct dmesh_peer_channel {
     /* Ordered transport framing. Allocated only for a live channel, avoiding
      * 32 MiB of inline buffers in the fixed 256-channel table. */
     uint8_t *rx_frame;
-    uint8_t *tx_frame;
     uint32_t rx_len;
-    uint32_t tx_len;
-    /* A blocked control reply retains only its small host body, not an encoded
-     * DATA frame. Encoding waits for a registered SEND/header reservation. */
-    uint8_t tx_parts_type;
-    uint32_t tx_parts_handle, tx_parts_len;
+    uint8_t *rx_payload; /* the decoded body of the frame being dispatched */
+    /* A control message waiting for a free SEND slot, encoded once it has one;
+     * DMESH_PEER_MSG_INVALID when none waits. */
+    uint8_t blocked_type;
+    uint32_t blocked_handle, blocked_length;
+    uint8_t *blocked_body;
 
     uint64_t refused[DMESH_PEER_REFUSE_MAX];
-    uint64_t poisoned;
-    uint64_t opened;
-    uint64_t handshakes;
 };
 
 struct dmesh_peer_table {
@@ -452,7 +392,6 @@ struct dmesh_peer_table {
     void *transport_ctx;
     const struct dmesh_peer_ops *ops;
     void *ops_ctx;
-    uint64_t evictions;
     uint64_t refused[DMESH_PEER_REFUSE_MAX];
 };
 
@@ -482,29 +421,12 @@ int dmesh_peer_channel_release(struct dmesh_peer_channel *, uint32_t incarnation
 /* Suitable for the pair transport's dma_fenced callback; ctx is unused. */
 int dmesh_peer_channel_dma_fenced(void *ctx, struct dmesh_peer_channel *, uint32_t incarnation);
 
-/* Format the prologue that names both nodes and the incarnation; the transport
- * sends it as the first bytes inside the authenticated session. Returns the
- * length written, or -1 when the names do not fit. */
-int dmesh_peer_prologue(const char *local_node,
-                        const char *peer_node,
-                        uint32_t incarnation,
-                        uint8_t *out,
-                        size_t out_len);
-
-/* A channel opens on the first connection that needs the node at its far end. */
-struct dmesh_peer_channel *dmesh_peer_open(struct dmesh_peer_table *table,
-                                           const char *node_name,
-                                           enum dmesh_peer_refusal *reason);
-/* Runtime source entry point: chooses pair lookup for a pair transport and
- * the existing node channel for TLS. Identity always comes from ops. */
+/* Open the channel of one Pod pair, or return the one it has. The identity of
+ * both Pods comes from ops, never from the caller. */
 struct dmesh_peer_channel *dmesh_peer_open_connection(struct dmesh_peer_table *table,
                                                   const char *node_name,
                                                   const struct dmesh_peer_connection_open *intent,
                                                   enum dmesh_peer_refusal *reason);
-struct dmesh_peer_channel *dmesh_peer_find_pair(struct dmesh_peer_table *table,
-                                                const char *node_name,
-                                                const char *local_uid,
-                                                const char *remote_uid);
 /* Adopt a connection the transport runtime accepted and authenticated. The
  * prologue supplies the peer node and incarnation; the session supplies the
  * static key. */
@@ -514,11 +436,6 @@ struct dmesh_peer_channel *dmesh_peer_accept_pair(struct dmesh_peer_table *table
                                                   void *conn,
                                                   const uint8_t peer_key[32],
                                                   enum dmesh_peer_refusal *reason);
-/* The one rule added on top of the stock protocol: the peer's static key must
- * equal the one the held generation binds to the node name it claims. */
-enum dmesh_peer_refusal dmesh_peer_authenticated(struct dmesh_peer_table *table,
-                                                 struct dmesh_peer_channel *channel,
-                                                 const uint8_t peer_key[32]);
 /* Every handle from the previous incarnation is invalidated, every connection it
  * carried ends, and every extent it pinned at this source is released. */
 void dmesh_peer_reset(struct dmesh_peer_table *table,
@@ -529,7 +446,6 @@ void dmesh_peer_reset(struct dmesh_peer_table *table,
 void dmesh_peer_transport_failed(struct dmesh_peer_table *table,
                                  struct dmesh_peer_channel *channel,
                                  const char *why);
-void dmesh_peer_evict_idle(struct dmesh_peer_table *table);
 /* Reclaim closed channels only after both readers and transport DMA retire. */
 unsigned dmesh_peer_reap_closed(struct dmesh_peer_table *table);
 /* The held generation changed: a channel to a node it no longer binds, or
@@ -540,20 +456,6 @@ void dmesh_peer_table_rebind(struct dmesh_peer_table *table);
 
 /* ---- destination ------------------------------------------------------ */
 
-/* Admit one STREAM_OPEN. On DMESH_PEER_OK, *handle names the allocated entry. */
-enum dmesh_peer_refusal dmesh_peer_connection_open(struct dmesh_peer_table *table,
-                                               struct dmesh_peer_channel *channel,
-                                               uint32_t incarnation,
-                                               const struct dmesh_peer_connection_open *open,
-                                               uint32_t *handle);
-/* Land one DATA frame. Staging is charged on arrival and released on delivery. */
-enum dmesh_peer_refusal dmesh_peer_data(struct dmesh_peer_table *table,
-                                        struct dmesh_peer_channel *channel,
-                                        uint32_t incarnation,
-                                        uint32_t handle,
-                                        uint32_t seq,
-                                        const uint8_t *bytes,
-                                        uint32_t len);
 /* The asynchronous half of a held delivery: the node reports that the extent
  * landed in the destination Pod's mapping, releasing the staging charge and
  * staging the acknowledgement. */
@@ -569,37 +471,7 @@ void dmesh_peer_source_delivered(struct dmesh_peer_table *table,
                                  uint32_t handle,
                                  uint32_t seq,
                                  uint32_t len);
-enum dmesh_peer_refusal dmesh_peer_connection_fin(struct dmesh_peer_table *table,
-                                              struct dmesh_peer_channel *channel,
-                                              uint32_t incarnation,
-                                              uint32_t handle);
-/* The source says a Pod is gone: release every handle whose source is it. */
-enum dmesh_peer_refusal dmesh_peer_pod_gone(struct dmesh_peer_table *table,
-                                            struct dmesh_peer_channel *channel,
-                                            uint32_t incarnation,
-                                            const char *pod_uid);
-/* Flush the staged acknowledgements. Completed async landings that did not fit
- * the current wire batch remain in the bounded RX slot pool and are drained on
- * later progress passes. */
-int dmesh_peer_ack_flush(struct dmesh_peer_table *table, struct dmesh_peer_channel *channel);
-
 /* ---- source ----------------------------------------------------------- */
-
-/* Charge one extent to this peer and remember what releases it. Returns
- * DMESH_PEER_REFUSE_INFLIGHT when the peer is at its source bound, which is
- * what stalls the connections to it and nothing else. */
-enum dmesh_peer_refusal dmesh_peer_tx_charge(struct dmesh_peer_channel *channel,
-                                             uint32_t handle,
-                                             uint32_t seq,
-                                             uint32_t bytes,
-                                             uint8_t kind,
-                                             void *cookie);
-/* Retire the run [seq_first, seq_first + seq_count) on one handle. */
-enum dmesh_peer_refusal dmesh_peer_tx_ack(struct dmesh_peer_table *table,
-                                          struct dmesh_peer_channel *channel,
-                                          uint32_t incarnation,
-                                          const struct dmesh_peer_ack_entry *entry);
-/* Release everything this source holds for one handle, without delivery. */
 
 /* Source-side wire operations. DATA takes custody as soon as the frame is
  * built: a would-block send retains the whole frame in the channel and the
@@ -626,24 +498,5 @@ enum dmesh_peer_refusal dmesh_peer_connection_fin_send(struct dmesh_peer_table *
 int dmesh_peer_channel_progress(struct dmesh_peer_table *table,
                                 struct dmesh_peer_channel *channel,
                                 int frame_budget);
-
-/* ---- frames ----------------------------------------------------------- */
-
-/* Parse one frame out of `buf`. Returns the bytes consumed, 0 when the buffer
- * does not yet hold a whole frame, or -1 when it never will. */
-long dmesh_peer_frame_parse(const uint8_t *buf,
-                            size_t len,
-                            struct dmesh_peer_msg_header *header,
-                            const uint8_t **payload);
-/* Build one frame into `out`. Returns the bytes written or -1. */
-long dmesh_peer_frame_build(uint8_t *out,
-                            size_t out_len,
-                            uint8_t type,
-                            uint32_t incarnation,
-                            uint32_t handle,
-                            const void *payload,
-                            uint32_t payload_len);
-
-struct dmesh_peer_channel *dmesh_peer_find(struct dmesh_peer_table *table, const char *node_name);
 
 #endif /* DMESH_PEER_CHANNEL_H */

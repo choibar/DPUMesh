@@ -7,26 +7,26 @@
 #include "peer_identity.h"
 #include "peer_write_protocol.h"
 
-/* DPU-to-DPU control-message formats, codecs and structural validation.
- * Binding/lane encoders also provide canonical key-derivation and grant inputs.
- * Session progress belongs to peer_control_session; association lifecycle and
- * key derivation belong to peer_association. */
-
-/* Version 3 requires dmesh4/1 and bilateral connection retirement. Reject legacy
- * control peers before creating/activating a QP; never sniff DATA formats. */
-/* Version 4 adds authenticated worker-load snapshots. Both control peers must
- * be upgraded; reject an older peer at HELLO, before admitting data lanes. */
-/* Version 5 adds association-scoped lane quarantine. Both ends must isolate
- * the same failed H2 lane without revoking the other lanes' association. */
-#define PEER_SEC_VERSION 5u
-#define PEER_SEC_HEADER_LEN 64u
-#define PEER_SEC_BODY_MAX 32768u /* 32 complete native QP exports */
-#define PEER_SEC_FRAME_MAX (PEER_SEC_HEADER_LEN + PEER_SEC_BODY_MAX)
-#define PEER_SEC_NAME_MAX 254u
-#define PEER_SEC_UID_MAX 128u
+/* DPU-to-DPU control messages: their formats, codecs and structural checks.
+ * The binding and lane encodings are also the canonical inputs of key
+ * derivation and of the lane grant. Session progress is in
+ * peer_control_session; association life cycle and key derivation are in
+ * peer_association.
+ *
+ * The version covers these formats and what the ends rely on each other to do:
+ * the dmesh4/1 connection frames with their two-sided retirement, the worker
+ * load snapshots, and isolating a failed node-H2 lane without revoking its
+ * association. A peer of another version is refused at HELLO, before any QP
+ * exists. */
+#define PEER_SEC_VERSION     5u
+#define PEER_SEC_HEADER_LEN  64u
+#define PEER_SEC_BODY_MAX    32768u /* 32 complete native QP exports */
+#define PEER_SEC_FRAME_MAX   (PEER_SEC_HEADER_LEN + PEER_SEC_BODY_MAX)
+#define PEER_SEC_NAME_MAX    254u
+#define PEER_SEC_UID_MAX     128u
 #define PEER_SEC_CLUSTER_MAX 128u
-#define PEER_SEC_AES128_GCM 1u
-#define PEER_SEC_LANES_MAX 16u
+#define PEER_SEC_AES128_GCM  1u
+#define PEER_SEC_LANES_MAX   16u
 #define PEER_SEC_SERVICE_MAX (DMESH_K8S_NAMESPACE_MAX + DMESH_SVC_NAME_MAX)
 
 enum peer_sec_type {
@@ -80,7 +80,7 @@ struct peer_sec_hello {
     uint8_t boot[16];
     uint8_t nonce[16];
     uint16_t workers;
-    uint16_t node_h2_version; /* zero: pair mode; PEER_NODE_H2_VERSION: node-H2 endpoint headers */
+    uint16_t node_h2_version; /* zero: pair mode; else PEER_NODE_H2_VERSION */
 };
 
 struct peer_sec_endpoint {
@@ -119,8 +119,6 @@ struct peer_sec_lane {
     uint16_t mtu;                       /* bytes: 256/512/1024/2048/4096 */
     struct peer_native_setup native[2]; /* control-only, not the HW key context */
 };
-
-#define PEER_SEC_LANE_LEN 66u
 
 /* Pod-pair negotiation bodies. PROPOSE is the proposer's view before any QP
  * exists. ACCEPT answers with the acceptor's verified registration, its receive
@@ -167,30 +165,43 @@ enum peer_sec_error {
     PEER_SEC_ERR_MISMATCH
 };
 
-int peer_sec_propose_encode(const struct peer_sec_propose *, void *, size_t, size_t *);
-int peer_sec_propose_decode(const void *, size_t, struct peer_sec_propose *);
-/* accept selects the ACCEPT layout (registration + rx_spi present). */
-int peer_sec_lane_params_encode(
-    const struct peer_sec_lane_params *, int accept, void *, size_t, size_t *);
-int peer_sec_lane_params_decode(const void *, size_t, int accept, struct peer_sec_lane_params *);
+/* Encoders return 0 and set *length, or -1 when the value is invalid or does
+ * not fit. Decoders return 0 only for a complete, valid message of this version
+ * without trailing bytes, and -1 otherwise; the output is then zero. */
+
+int peer_sec_header_encode(const struct peer_sec_header *, uint8_t out[PEER_SEC_HEADER_LEN]);
+/* 1 when fewer than PEER_SEC_HEADER_LEN bytes are there. The lengths in a valid
+ * header are within bounds; bytes after it belong to the body. */
+int peer_sec_header_decode(const void *bytes, size_t length, struct peer_sec_header *);
+
+int peer_sec_hello_valid(const struct peer_sec_hello *);
+int peer_sec_hello_encode(const struct peer_sec_hello *, void *out, size_t size,
+                          size_t *length);
+int peer_sec_hello_decode(const void *bytes, size_t length, struct peer_sec_hello *);
+
+int peer_sec_binding_valid(const struct peer_sec_binding *);
+int peer_sec_binding_encode(const struct peer_sec_binding *, void *out, size_t size,
+                            size_t *length);
+
+#define PEER_SEC_LANE_LEN 66u
+int peer_sec_lane_encode(const struct peer_sec_lane *, uint8_t out[PEER_SEC_LANE_LEN]);
+
+int peer_sec_propose_encode(const struct peer_sec_propose *, void *out, size_t size,
+                            size_t *length);
+int peer_sec_propose_decode(const void *bytes, size_t length, struct peer_sec_propose *);
+
+/* `accept` selects the ACCEPT layout: rx_spi and registration are present. */
+int peer_sec_lane_params_encode(const struct peer_sec_lane_params *, int accept, void *out,
+                                size_t size, size_t *length);
+int peer_sec_lane_params_decode(const void *bytes, size_t length, int accept,
+                                struct peer_sec_lane_params *);
+
 #define PEER_SEC_REKEY_LEN 10u
 int peer_sec_rekey_encode(const uint32_t spi[2], uint8_t out[PEER_SEC_REKEY_LEN]);
-int peer_sec_rekey_decode(const void *, size_t, uint32_t spi[2]);
+int peer_sec_rekey_decode(const void *bytes, size_t length, uint32_t spi[2]);
+
 #define PEER_SEC_ERROR_LEN 4u
 int peer_sec_error_encode(uint16_t code, uint8_t out[PEER_SEC_ERROR_LEN]);
-int peer_sec_error_decode(const void *, size_t, uint16_t *code);
-
-int peer_sec_nonzero(const void *bytes, size_t len);
-int peer_sec_header_encode(const struct peer_sec_header *, uint8_t out[64]);
-/* 0 = valid header, 1 = need 64 bytes, -1 = malformed. Checks lengths before
- * a caller allocates or reads a body. Trailing bytes belong to the body. */
-int peer_sec_header_decode(const void *, size_t, struct peer_sec_header *);
-/* Shared HELLO field validation; independent of control-session state. */
-int peer_sec_hello_valid(const struct peer_sec_hello *);
-int peer_sec_hello_encode(const struct peer_sec_hello *, void *, size_t, size_t *);
-int peer_sec_hello_decode(const void *, size_t, struct peer_sec_hello *);
-int peer_sec_binding_valid(const struct peer_sec_binding *);
-int peer_sec_binding_encode(const struct peer_sec_binding *, void *, size_t, size_t *);
-int peer_sec_lane_encode(const struct peer_sec_lane *, uint8_t out[PEER_SEC_LANE_LEN]);
+int peer_sec_error_decode(const void *bytes, size_t length, uint16_t *code);
 
 #endif

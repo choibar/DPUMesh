@@ -490,7 +490,7 @@ static int wim_carrier_reserve(void *opaque, struct peer_carrier_frame_lease *ou
     c->lease_serial++;
     *out = (struct peer_carrier_frame_lease){.header = wim_carrier_tx(c),
                                           .body = wim_carrier_tx(c) + PEER_CARRIER_HEADER_BYTES,
-                                          .body_cap = PEER_CARRIER_BODY_BYTES,
+                                          .body_cap = PEER_CARRIER_TX_BODY_BYTES,
                                           .token = {.conn_epoch = c->epoch,
                                                     .lease_generation = c->lease_serial,
                                                     .slot = 0,
@@ -527,7 +527,7 @@ static int wim_carrier_commit(void *opaque,
     if (!l || !wim_carrier_lease_valid(c, l))
         return -1;
 
-    int valid = body <= l->body_cap && body <= PEER_CARRIER_BODY_BYTES &&
+    int valid = body <= l->body_cap && body <= PEER_CARRIER_TX_BODY_BYTES &&
                 (!p || peer_carrier_frame_payload_valid(p, body));
     c->leased = 0;
     memset(l, 0, sizeof(*l));
@@ -1394,10 +1394,7 @@ int peer_pair_write_imm_dpa_new(const struct peer_pair_transport_config *cfg,
                    verbs, port, gid, mtu, bytes, cfg->worker, rt, &d, error, error_len))
         return -1;
 
-    struct peer_pair_transport_config copy = *cfg;
-    copy.rx_pool = NULL;
-
-    if (!peer_pair_transport_new_driver(&copy, &d, out))
+    if (!peer_pair_transport_new_driver(cfg, &d, out))
         return 0;
 
     d.carrier->ctx_free(d.ctx);

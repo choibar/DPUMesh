@@ -1,135 +1,92 @@
-// Thin C++ view of the DPUMesh DMA datapath.
-//
-// The C datapath is used exactly as the Rust driver uses it: through the shim
-// entry points (linkerd/doca/src/shim.c) plus the control-path state machine in
-// comch_server.c. Nothing here reimplements the datapath — this header only
-// declares the C surface and adds the tx-staging write cursor, which is the C++
-// counterpart of the write side of linkerd/doca/src/io.rs.
+// A flow's bytes over the DPU library (src/transport/dpu/worker_api.h), as the
+// two HTTP engines of this router use them. The counterpart of
+// linkerd/doca/src/io.rs, on one thread and without wakers.
 
 #pragma once
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
 
-extern "C" {
-#include <doca_error.h>
-
-#include "comch_server.h" // dmesh_doca_ctrl_*, enum dmesh_doca_init_state
-
-struct objects;
-
-// shim.c ships without a header; these are its exported entry points, matching
-// the `extern "C"` block in linkerd/doca/src/driver.rs one for one.
-int32_t dmesh_doca_init(const char *dev_pci_addr, const char *rep_pci_addr, const char *server_name,
-                        struct objects **handle);
-void dmesh_doca_comch_destroy(struct objects *handle);
-
-int32_t dmesh_doca_data_get_fd(struct objects *objs, int *out_fd);
-int32_t dmesh_doca_data_arm(struct objects *objs);
-int32_t dmesh_doca_data_clear_and_drain(struct objects *objs, int fd, int budget, int *out_drained);
-int32_t dmesh_doca_data_drain_only(struct objects *objs, int budget, int *out_drained);
-
-int32_t dmesh_doca_max_conns(void);
-int32_t dmesh_doca_conn_state_get(struct objects *objs, int32_t slot);
-int32_t dmesh_doca_conn_mode_get(struct objects *objs, int32_t slot);
-int32_t dmesh_doca_conn_flow_get(struct objects *objs, int32_t slot, uint32_t *src_ip,
-                                 uint16_t *src_port, uint32_t *dst_ip, uint16_t *dst_port,
-                                 char *workload, int32_t workload_len);
-int32_t dmesh_doca_conn_staging_base(struct objects *objs, int32_t slot, const uint8_t **out_base,
-                                     size_t *out_len);
-int32_t dmesh_doca_conn_recv_pop(struct objects *objs, int32_t slot, uint32_t *out_pos,
-                                 uint32_t *out_len);
-int32_t dmesh_doca_conn_tx_staging(struct objects *objs, int32_t slot, uintptr_t *out_base,
-                                   size_t *out_len);
-int32_t dmesh_doca_conn_update_dpu_rx_consumed_pos(struct objects *objs, int32_t slot, uint32_t pos);
-int32_t dmesh_doca_conn_send_staged(struct objects *objs, int32_t slot, uint32_t pos, uint32_t len);
-void dmesh_doca_stats_get(struct objects *objs, int64_t *sent, int64_t *recv, int64_t *recv_bytes,
-                          int64_t *dma_pending, int64_t *dma_dropped);
-}
+#include "worker_api.h"
 
 namespace dmesh {
 
-// Per-connection state values reported by dmesh_doca_conn_state_get (mirrors
-// enum dmesh_conn_state in object.h; kept as plain constants so this header
-// does not need object.h).
-enum ConnState : int32_t {
-    kConnFree = 0,
-    kConnNew = 1,
-    kConnAwaitMetadata = 2,
-    kConnRunning = 3,
-    kConnError = 4,
-    kConnConsumerStarting = 5,
-    kConnClosing = 6,
-};
-
-constexpr int32_t kFlowModeClient = 0;
-constexpr int32_t kFlowModeBackend = 1;
-
-// Write cursor over a connection's mapped tx_staging region.
-//
-// Bytes are copied into staging once and then published as DMA descriptors by
-// slot; cursors are cumulative so the physical offset is `cursor % len`, and
-// unpublished bytes are never overwritten. Identical accounting to
-// DmeshIoHandle::{take_staged, advance_publish} on the Rust side.
-class TxRing {
+// The bytes of the flow in one slot. Both stagings are used in place: receive()
+// returns ranges of the forward staging, and write() copies into the reverse
+// staging, a ring, from which publish() sends.
+class FlowIo {
   public:
-    void bind(uint8_t *base, size_t len) {
-        base_ = base;
-        len_ = len;
-    }
-    void kill() {
-        base_ = nullptr;
-        len_ = 0;
-        dead_ = true;
-    }
-    bool ready() const { return base_ != nullptr && len_ > 0; }
-    bool dead() const { return dead_; }
-
-    size_t room() const { return len_ == 0 ? 0 : len_ - static_cast<size_t>(write_ - publish_); }
-
-    // Copy up to `n` bytes into staging, wrapping at the end of the region.
-    // Returns the number of bytes accepted (0 when full).
-    size_t push(const uint8_t *data, size_t n) {
-        if (!ready()) {
-            return 0;
-        }
-        n = n < room() ? n : room();
-        if (n == 0) {
-            return 0;
-        }
-        const size_t off = static_cast<size_t>(write_ % len_);
-        const size_t first = n < (len_ - off) ? n : (len_ - off);
-        std::memcpy(base_ + off, data, first);
-        if (first < n) {
-            std::memcpy(base_, data + first, n - first);
-        }
-        write_ += n;
-        return n;
+    FlowIo(struct dmesh_worker *worker, int slot)
+        : worker_(worker), slot_(static_cast<uint32_t>(slot)) {
+        size_t bytes;
+        rx_ = dmesh_conn_forward_staging(worker_, slot_, &bytes);
+        tx_ = dmesh_conn_reverse_staging(worker_, slot_, &tx_bytes_);
     }
 
-    // Next contiguous unpublished run, never crossing the wrap. False if none.
-    bool next_run(uint32_t *pos, uint32_t *len) const {
-        if (!ready() || write_ == publish_) {
+    // The next bytes that arrived, false when there are none yet. They stay valid
+    // until the next publish().
+    bool receive(const uint8_t **data, uint32_t *bytes) {
+        uint32_t offset;
+        if (detached() || dmesh_conn_receive(worker_, slot_, &offset, bytes) != DOCA_SUCCESS) {
             return false;
         }
-        const size_t off = static_cast<size_t>(publish_ % len_);
-        const size_t pending = static_cast<size_t>(write_ - publish_);
-        const size_t run = pending < (len_ - off) ? pending : (len_ - off);
-        *pos = static_cast<uint32_t>(off);
-        *len = static_cast<uint32_t>(run);
+        *data = rx_ + offset;
+        consumed_ = offset + *bytes;
         return true;
     }
 
-    void advance(uint32_t n) { publish_ += n; }
-    bool drained() const { return write_ == publish_; }
+    // Returns how many bytes fit.
+    size_t write(const uint8_t *data, size_t bytes) {
+        if (detached()) {
+            return 0;
+        }
+        bytes = std::min(bytes, tx_bytes_ - static_cast<size_t>(written_ - arrived_));
+        const size_t offset = static_cast<size_t>(written_ % tx_bytes_);
+        const size_t first = std::min(bytes, tx_bytes_ - offset);
+        std::memcpy(tx_ + offset, data, first);
+        std::memcpy(tx_, data + first, bytes - first);
+        written_ += bytes;
+        return bytes;
+    }
+
+    // Sends what was written, and gives back what was received.
+    void publish() {
+        if (detached()) {
+            return;
+        }
+        if (consumed_ != 0) {
+            dmesh_conn_release(worker_, slot_, consumed_);
+            consumed_ = 0;
+        }
+        (void)dmesh_conn_sent_bytes(worker_, slot_, &arrived_);
+        while (sent_ < written_) {
+            const size_t offset = static_cast<size_t>(sent_ % tx_bytes_);
+            const size_t run = std::min(static_cast<size_t>(written_ - sent_), tx_bytes_ - offset);
+            const int64_t accepted = dmesh_conn_send(worker_, slot_, static_cast<uint32_t>(offset),
+                                                     static_cast<uint32_t>(run));
+            if (accepted <= 0) {
+                return; // the next pass goes on
+            }
+            sent_ += static_cast<uint64_t>(accepted);
+        }
+    }
+
+    // The flow ended: its memory is not touched any more.
+    void detach() { tx_ = nullptr; }
+    bool detached() const { return tx_ == nullptr; }
 
   private:
-    uint8_t *base_ = nullptr;
-    size_t len_ = 0;
-    uint64_t write_ = 0;
-    uint64_t publish_ = 0;
-    bool dead_ = false;
+    struct dmesh_worker *worker_;
+    uint32_t slot_;
+    const uint8_t *rx_ = nullptr;
+    uint32_t consumed_ = 0; // of the forward staging, until publish()
+    uint8_t *tx_ = nullptr;
+    size_t tx_bytes_ = 0;
+    // Stream positions, written >= sent >= arrived. The host may still have to
+    // get the bytes between arrived and written.
+    uint64_t written_ = 0, sent_ = 0, arrived_ = 0;
 };
 
 } // namespace dmesh

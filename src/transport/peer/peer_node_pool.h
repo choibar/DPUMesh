@@ -42,8 +42,6 @@ int peer_node_pool_progress(struct peer_node_pool *, uint64_t authority_deadline
 /* Dispatcher/control owner only; period is exactly DMESH_FLOWSTAT_MS. */
 void peer_node_pool_load_publish(struct peer_node_pool *, const struct dmesh_worker_load *,
                                  size_t count, uint64_t period_ns);
-int peer_node_pool_load_select(struct peer_node_pool *, const struct dmesh_flow_spec *,
-                               const struct dmesh_worker_load *, size_t count, size_t cursor);
 int peer_node_pool_free(struct peer_node_pool **); /* EBUSY while any fence is unresolved */
 struct peer_node_pool_worker *peer_node_pool_worker(struct peer_node_pool *, unsigned worker);
 int peer_node_pool_worker_progress(struct peer_node_pool_worker *);
@@ -98,19 +96,4 @@ int peer_node_pool_rpc_local(struct peer_node_pool_worker *, const struct peer_f
     struct peer_node_rpc *);
 int peer_node_pool_rpc_backend(const struct peer_node_rpc *, struct peer_node_rpc *);
 void peer_node_pool_rpc_release(struct peer_node_rpc *);
-/* Stage-B fixture only: topology placement + exact local registration. This
- * does not implement Linkerd request policy; production adapters must add it. */
-struct peer_node_fixture_destination {
-    uint64_t session, epoch, generation;
-    uint32_t ip;
-    uint16_t worker, port;
-    const _Atomic unsigned *active;
-    struct peer_authority *authority;
-    char namespace_name[DMESH_K8S_NAMESPACE_MAX], service_account[DMESH_K8S_NAME_MAX];
-};
-int peer_node_pool_fixture_destination(struct peer_node_pool_worker *, unsigned, uint64_t,
-    const char *source_uid, const char *destination_uid, uint16_t port,
-    struct peer_node_fixture_destination *);
-int peer_node_pool_fixture_active(const struct peer_node_fixture_destination *);
-void peer_node_pool_fixture_release(struct peer_node_fixture_destination *);
 #endif

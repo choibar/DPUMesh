@@ -51,10 +51,6 @@ struct peer_manager_config {
     void *ops_ctx;
 };
 
-struct peer_manager_stats {
-    unsigned sessions, pairs, active, quarantined;
-    uint64_t refused, faults;
-};
 struct peer_manager;
 int peer_manager_new(const struct peer_manager_config *,
                      struct peer_manager **,
@@ -74,18 +70,8 @@ int peer_manager_progress(struct peer_manager *, uint64_t now_ns);
 /* From the control thread. Bounded, copied, never blocking. */
 int peer_manager_notify_unregister(struct peer_manager *, const char *pod_uid);
 int peer_manager_notify_authority(struct peer_manager *, uint64_t generation, uint64_t deadline_ns);
-void peer_manager_stats(struct peer_manager *, struct peer_manager_stats *);
 /* The runtime's owner thread: progress on readiness, a 100 ms backstop tick. */
 int peer_manager_start(struct peer_manager *);
 
-/* Read-only owner-thread telemetry, safe while the manager thread runs.
- * cpu is the CPU observed at thread entry.
- * pairs=UINT32_MAX until its first completed turn. Sample CPU before stop. */
-struct peer_manager_thread_snapshot {
-    uint64_t cpu_ns;
-    unsigned tid, cpu, pairs;
-};
-
-int peer_manager_thread_snapshot(struct peer_manager *, struct peer_manager_thread_snapshot *);
 void peer_manager_stop(struct peer_manager *);
 #endif

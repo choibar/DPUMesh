@@ -385,9 +385,9 @@ void H2Mux::send_status(MuxLeg &to, uint32_t sid, const char *s) {
 }
 
 void H2Mux::emit_raw(MuxLeg &to, const uint8_t *bytes, size_t n) {
-    if (to.ch == nullptr || to.ch->tx().dead()) return;
+    if (to.ch == nullptr || to.ch->io().detached()) return;
     if (to.outq_off < to.outq.size()) { to.outq.insert(to.outq.end(), bytes, bytes + n); return; }
-    const size_t k = to.ch->tx().push(bytes, n);
+    const size_t k = to.ch->io().write(bytes, n);
     if (k < n) { stats_.stalls++; to.outq.assign(bytes + k, bytes + n); to.outq_off = 0; }
 }
 
@@ -416,9 +416,9 @@ void H2Mux::emit(MuxLeg &to, uint8_t type, uint8_t flags, uint32_t sid, const ui
 }
 
 void H2Mux::flush(MuxLeg &to) {
-    if (to.ch == nullptr || to.ch->tx().dead()) { to.outq.clear(); to.outq_off = 0; return; }
+    if (to.ch == nullptr || to.ch->io().detached()) { to.outq.clear(); to.outq_off = 0; return; }
     if (to.outq_off < to.outq.size()) {
-        const size_t k = to.ch->tx().push(to.outq.data() + to.outq_off, to.outq.size() - to.outq_off);
+        const size_t k = to.ch->io().write(to.outq.data() + to.outq_off, to.outq.size() - to.outq_off);
         to.outq_off += k;
         if (to.outq_off >= to.outq.size()) { to.outq.clear(); to.outq_off = 0; }
     }
@@ -694,7 +694,7 @@ void H2Mux::on_ping(MuxLeg &from, uint8_t flags, const uint8_t *p, uint32_t n) {
     emit(from, kPing, kFlagAck, 0, p, 8);
 }
 
-void H2Mux::on_goaway(MuxLeg &from, const uint8_t *p, uint32_t n) {
+void H2Mux::on_goaway(MuxLeg &from, const uint8_t *, uint32_t n) {
     if (n < 8) { leg_error(from, "bad GOAWAY"); return; }
     stats_.goaway++;
     from.goaway_recv = true; // no new streams toward/from it
