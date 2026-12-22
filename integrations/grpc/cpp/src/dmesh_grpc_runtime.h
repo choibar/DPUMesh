@@ -19,31 +19,29 @@ namespace dpumesh::grpc {
 
 namespace internal {
 
-// Set target as authority only when the application omitted it.
-void SetDefaultAuthorityIfAbsent(
-    const std::string& target, ::grpc::ChannelArguments* args);
+// Sets `target` as the authority only when the application omitted it.
+void SetDefaultAuthorityIfAbsent(const std::string& target,
+                                 ::grpc::ChannelArguments* args);
 
 }  // namespace internal
 
-// Lazy gRPC channel for a configured DPUmesh Service name. Each gRPC
-// connection opens one targeted QP. The channel shares ownership of the
-// runtime, and DPUmesh owns GRPC_ARG_EVENT_ENGINE. Dropping the last returned
-// shared_ptr actively retires its native QPs even if gRPC keeps internal
-// Endpoint objects on its asynchronous cleanup schedule.
+// Lazy gRPC channel for a "<host>:<port>" service target. Each gRPC connection
+// opens one QP. The channel shares ownership of the runtime, and DPUmesh owns
+// GRPC_ARG_EVENT_ENGINE. Dropping the last returned shared_ptr resets its
+// native QPs even if gRPC keeps internal Endpoint objects on its asynchronous
+// cleanup schedule.
 absl::StatusOr<std::shared_ptr<::grpc::Channel>> CreateDmeshChannel(
     std::shared_ptr<DmeshRuntime> runtime, const std::string& target,
     const std::shared_ptr<::grpc::ChannelCredentials>& creds,
     const ::grpc::ChannelArguments& args = {});
 
-using MemoryAllocatorFactory = std::function<
-    grpc_event_engine::experimental::MemoryAllocator()>;
-using GrpcServerAcceptErrorCallback =
-    std::function<void(const absl::Status&)>;
+using MemoryAllocatorFactory =
+    std::function<grpc_event_engine::experimental::MemoryAllocator()>;
+using GrpcServerAcceptErrorCallback = std::function<void(const absl::Status&)>;
 
-// Owns a native-accept attachment to a started gRPC PassiveListener. Detach()
-// disables new injection and waits for in-flight callbacks before returning.
-// The attachment shares ownership of the runtime; the listener must outlive
-// this object.
+// Hands the runtime's inbound connections to a started gRPC PassiveListener
+// until Detach(), which waits for a connection being handed over. The
+// attachment shares ownership of the runtime; the listener must outlive it.
 class DmeshGrpcServerAttachment final {
  public:
   ~DmeshGrpcServerAttachment();
@@ -52,16 +50,16 @@ class DmeshGrpcServerAttachment final {
   DmeshGrpcServerAttachment& operator=(const DmeshGrpcServerAttachment&) =
       delete;
 
-  // Not callable from the accept-error callback, whose injection it waits for.
+  // Not callable from the accept-error callback, which it would wait for.
   void Detach();
 
  private:
   struct State;
 
   friend absl::StatusOr<std::unique_ptr<DmeshGrpcServerAttachment>>
-  AttachDmeshGrpcServer(
-      std::shared_ptr<DmeshRuntime>, ::grpc::experimental::PassiveListener*,
-      MemoryAllocatorFactory, GrpcServerAcceptErrorCallback);
+  AttachDmeshGrpcServer(std::shared_ptr<DmeshRuntime>,
+                        ::grpc::experimental::PassiveListener*,
+                        MemoryAllocatorFactory, GrpcServerAcceptErrorCallback);
 
   DmeshGrpcServerAttachment(std::shared_ptr<DmeshRuntime> runtime,
                             std::shared_ptr<State> state);
@@ -70,15 +68,13 @@ class DmeshGrpcServerAttachment final {
   std::shared_ptr<State> state_;
 };
 
-// Routes subsequent native inbound QPs to a started gRPC PassiveListener.
-// An omitted allocator factory uses an unquota'd malloc-backed allocator.
+// An omitted allocator factory uses malloc under no memory quota.
 absl::StatusOr<std::unique_ptr<DmeshGrpcServerAttachment>>
-AttachDmeshGrpcServer(
-    std::shared_ptr<DmeshRuntime> runtime,
-    ::grpc::experimental::PassiveListener* passive_listener,
-    MemoryAllocatorFactory allocator_factory = {},
-    GrpcServerAcceptErrorCallback on_error = {});
+AttachDmeshGrpcServer(std::shared_ptr<DmeshRuntime> runtime,
+                      ::grpc::experimental::PassiveListener* passive_listener,
+                      MemoryAllocatorFactory allocator_factory = {},
+                      GrpcServerAcceptErrorCallback on_error = {});
 
 }  // namespace dpumesh::grpc
 
-#endif
+#endif  // DPUMESH_GRPC_DMESH_GRPC_RUNTIME_H

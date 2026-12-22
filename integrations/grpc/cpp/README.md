@@ -16,8 +16,7 @@ Check each returned status before using the value. The complete
 error handling and an ordinary generated service. The channel target is a
 `<host>:<port>` [service target](../../../design/API.md#naming); the server
 serves `DPUMESH_PORT` on the Pod IP (or its `DPUMESH_SERVICE` target) and
-attaches its gRPC passive listener to
-the runtime.
+attaches its gRPC passive listener to the runtime.
 
 On migration PREPARE, the reactor opens a spare native flow and acknowledges it
 only after the DPU's transport READY. The runtime reserves it for the next dial
@@ -25,6 +24,20 @@ of the original service, including a dial on another reactor. The client owns
 the HTTP/2 handshake; the byte-stream adapter injects no protocol bytes. The old
 flow continues serving its RPCs. Failed preparation leaves it untouched, and
 unused spares expire after 10 seconds or close with the runtime.
+
+## Layout
+
+| Path | Contents |
+|---|---|
+| `src/dmesh_api_ops` | the native API as an interface, which the tests replace |
+| `src/dmesh_runtime`, `src/dmesh_reactor`, `src/spare_flows` | a process's channel, its reactor threads and the flows opened for a migration |
+| `src/dmesh_endpoint`, `src/client_event_engine.h` | the gRPC endpoint over one connection, and the EventEngine whose `Connect()` opens one; grpcio builds both too |
+| `src/dmesh_grpc_runtime` | `CreateDmeshChannel()` and `AttachDmeshGrpcServer()` |
+| `src/dmesh_stream*`, `include/` | the stream C ABI, and what its C++ bindings share |
+| `testing/` | the in-memory native API and the helpers that tests, benchmark and loopback share |
+| `tests/`, `bench/` | CTest programs, the device smoke test and the channel benchmark |
+
+## Build
 
 Build the native library, then configure against the exact gRPC source tree:
 
@@ -37,8 +50,8 @@ cmake --build build/grpc --parallel 2
 ctest --test-dir build/grpc --output-on-failure
 ```
 
-Run these commands from the parent repository root. CTest uses memory
-transports and native doubles; device smoke executables are manual.
+Run these commands from the repository root. CTest runs over an in-memory
+native API and opens no device.
 
 ## Channel benchmark
 
@@ -58,20 +71,18 @@ build/grpc/dpumesh_channel_bench -mode client -connections 4 -concurrency 64
 
 ## Stream C ABI
 
-The reactor (`dmesh_reactor.cc`, `dmesh_runtime.cc`) needs no gRPC: each
-reactor thread waits on the fds of the QPs it owns, the first one also on the
-channel's to accept, and reports each connection's events to a
-`ConnectionSink`, which is either the gRPC endpoint driver or a stream
-binding. The same build produces
-`libdpumesh_stream.so`, the [stream C ABI](include/dpumesh_stream.h) that
-adapters for other runtimes use, and `libdpumesh_stream_loopback.so`,
-the same ABI over an in-process loopback for their tests. Both export only
-`dms_*`.
+The runtime and its reactors need no gRPC: each reactor thread waits on the fds
+of the QPs it owns, the first one also on the channel's to accept, and reports
+each connection's events to a `ConnectionSink`, which is either the gRPC
+endpoint or a stream binding. The same build produces `libdpumesh_stream.so`,
+the [stream C ABI](include/dpumesh_stream.h) that adapters for other runtimes
+use, and `libdpumesh_stream_loopback.so`, the same ABI over an in-process
+loopback for their tests. Both export only `dms_*`.
 
-`dpumesh_stream_test` covers the ABI over native doubles and
+`dpumesh_stream_test` covers the ABI over a scripted native API and
 `dpumesh_stream_loopback_test` a 1 MiB echo through the loopback, with the
-receive credit held and resumed. `dpumesh_stream_smoke` is the manual device
-test: `server` echoes the streams routed to the process's target, and
+receive credit held and resumed. `dpumesh_stream_smoke` is the device test, run
+by hand: `server` echoes the streams routed to the process's target, and
 `client <target> <count> <size>` checks every echoed byte and prints the
 round-trip times.
 [Configuration](../../../README.md#configuration) applies to both processes.

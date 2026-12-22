@@ -61,7 +61,7 @@ with `concurrent map read and map write`. Both comparison modes use the guard.
 
 The [replica audit](../../bench-results/2026-09-29_deathstarbench-replica-audit.md)
 records the **previous** single-VIP backend registration defect. A schema 2 DSB
-run must provide `DSB_ROUTES_FILE`; launching without it selects the legacy echo
+run must provide `DSB_ROUTES_FILE`; launching without it selects the echo
 Forward mode, which is retained for isolated echo benchmarks.
 
 `hotelreservation.patch` contains the existing-source changes; `overlay/`
@@ -135,7 +135,7 @@ DSB_ROUTES_FILE=/path/to/copied-topology.json \
 Override `DSB_DPU_PCI`, `DSB_HOST_PCI`, `DSB_PROXY_ROOT` when needed. The launcher
 requires the existing mock binaries, sets sharded + busy-poll, checks conflicts,
 and records PID birth times and shard affinity. It never changes NIC/SF/EU
-configuration. It keeps the current global DPA context and per-flow threads.
+configuration.
 
 Back on the host:
 
@@ -203,9 +203,8 @@ killing them. Preserve those logs separately from traffic results.
 The native descriptor-ring kernel now checkpoints its consumer cursor and
 cumulative submitted-copy count, then immediately retriggers after a bounded
 activation. Idle and receive-credit waits are bounded too. This avoids keeping
-a polling kernel scheduled indefinitely past the DPA watchdog limit; it does
-not change the per-flow DPA thread allocation model. See
-`tests/dpa_poll_test.py` for CPU-side SDK-substitute tests of the actual loop,
+a polling kernel scheduled indefinitely past the DPA watchdog limit. See
+`tests/forward_kernel_test.py` for CPU-side SDK-substitute tests of the actual loop,
 and the hardware validation report for long-lived channel tests.
 
 Validated hardware results, resource counts, limitations and raw-log locations:

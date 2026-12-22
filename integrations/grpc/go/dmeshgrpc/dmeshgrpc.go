@@ -27,11 +27,11 @@ func Listen(tcpAddr string) (net.Listener, error) {
 	if !Enabled() {
 		return net.Listen("tcp", tcpAddr)
 	}
-	l, err := dmeshgo.ListenService()
+	listener, err := dmeshgo.ListenService()
 	if err != nil {
-		return nil, err
+		return nil, err // not a nil *Listener in a non-nil net.Listener
 	}
-	return l, nil
+	return listener, nil
 }
 
 // DialOptions returns the options that route a client's connections over
@@ -39,7 +39,7 @@ func Listen(tcpAddr string) (net.Listener, error) {
 // one address over TCP.
 func DialOptions() []grpc.DialOption {
 	if !Enabled() {
-		return []grpc.DialOption{grpc.WithResolvers(scaleBuilder{})}
+		return []grpc.DialOption{grpc.WithResolvers(scaleBuilder{Scheme})}
 	}
 	return []grpc.DialOption{grpc.WithContextDialer(Dial), ScaleOption()}
 }
@@ -57,8 +57,8 @@ func DialOptions() []grpc.DialOption {
 // service for each address it is given ("conn/<k>/<ip>:<port>").
 func ScaleOption() grpc.DialOption {
 	installScale.Do(func() { dmeshgo.SetScaleHandler(applyScale) })
-	return grpc.WithResolvers(scaleBuilder{}, scaleBuilder{scheme: "passthrough"},
-		scaleBuilder{scheme: "dns"}, scaleBuilder{scheme: "static"})
+	return grpc.WithResolvers(scaleBuilder{Scheme}, scaleBuilder{"passthrough"},
+		scaleBuilder{"dns"}, scaleBuilder{staticScheme})
 }
 
 var installScale sync.Once
@@ -67,14 +67,13 @@ var installScale sync.Once
 // scaled target's "conn/<k>/<ip>:<port>". It has the signature
 // grpc.WithContextDialer expects.
 func Dial(ctx context.Context, addr string) (net.Conn, error) {
-	addr, err := dialAddress(addr)
+	target, err := streamTarget(addr)
 	if err != nil {
 		return nil, err
 	}
-	port, err := splitTarget(addr)
+	host, port, err := splitTarget(target)
 	if err != nil {
 		return nil, err
 	}
-	host, _, _ := net.SplitHostPort(addr)
 	return dmeshgo.DialContext(ctx, host, port)
 }

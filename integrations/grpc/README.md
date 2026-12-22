@@ -20,7 +20,12 @@ The Go and C++ adapters drive the native API directly. The others share the
 interface — connect, listen, write, and callbacks for data, transmit credit,
 end of stream and errors. The reactor keeps the native rules (one poller per
 QP, receive leases, TX_READY, serialized QP teardown), so a binding only maps
-the callbacks onto its runtime's I/O object.
+the callbacks onto its runtime's I/O object. The Node.js, Java and Python
+bindings open the library through
+[`cpp/include/dpumesh_stream_binding.h`](cpp/include/dpumesh_stream_binding.h).
+
+Each adapter's directory holds its sources, tests and channel benchmark;
+`testing/echo.proto` is the service the C# and Node.js tests share.
 
 ## Build
 

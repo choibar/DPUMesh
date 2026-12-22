@@ -5,20 +5,9 @@
 const assert = require('node:assert/strict');
 const { spawnSync } = require('node:child_process');
 const crypto = require('node:crypto');
-const fs = require('node:fs');
-const path = require('node:path');
 const { test } = require('node:test');
 
-function findLoopback() {
-  for (let dir = __dirname; dir !== path.dirname(dir); dir = path.dirname(dir)) {
-    const candidate = path.join(dir, 'build', 'grpc', 'libdpumesh_stream_loopback.so');
-    if (fs.existsSync(candidate)) return candidate;
-  }
-  throw new Error('libdpumesh_stream_loopback.so not found');
-}
-process.env.DPUMESH_STREAM_LIBRARY ||= findLoopback();
-
-const dpumesh = require('..');
+const dpumesh = require('./loopback');
 
 async function pair() {
   let accepted;
@@ -56,6 +45,20 @@ test('a paused reader holds credit, then receives every byte', async () => {
   server.destroy();
 });
 
+test('end discards the bytes still arriving', async () => {
+  const { client, server } = await pair();
+  const serverRead = readAll(server);
+  client.once('data', () => {
+    client.pause();
+    client.end();
+  });
+  server.end(crypto.randomBytes(3 << 20));
+  await serverRead;
+  const clientRead = readAll(client);
+  client.resume();
+  assert.ok((await clientRead).length < 3 << 20);
+});
+
 test('destroy resets the local side and ends the peer', async () => {
   const { client, server } = await pair();
   const ended = readAll(server);
@@ -72,7 +75,7 @@ test('unreferenced sockets let the process exit', () => {
   // The pair stays open with its listener closed; only unref() lets the
   // event loop drain.
   const script = `
-    const dpumesh = require(${JSON.stringify(path.join(__dirname, '..'))});
+    const dpumesh = require(${JSON.stringify(require.resolve('./loopback'))});
     let accepted;
     const arrived = new Promise((resolve) => { accepted = resolve; });
     const listener = dpumesh.listen((socket) => accepted(socket));

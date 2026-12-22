@@ -1,9 +1,10 @@
-// gRPC echo bench client over the DPUMesh host API: P gRPC connections, each
-// on its own DMA stream to DPUMESH_SERVICE_IP:DPUMESH_SERVICE_PORT through the
-// DPU proxy, M concurrent Ping RPC loops per connection. Prints RESULT req/s.
+// bench-client measures closed-loop Ping RPCs over DPUMesh: BENCH_P gRPC
+// connections, each on its own stream to
+// DPUMESH_SERVICE_IP:DPUMESH_SERVICE_PORT through the DPU proxy, with BENCH_M
+// concurrent call loops per connection. Prints RESULT req/s and RESULT_JSON.
 //
-// Env: BENCH_P (conns, 1), BENCH_M (in-flight per conn, 64), BENCH_PAYLOAD
-// (bytes, 64), BENCH_WARM/BENCH_DUR (seconds, 3/10).
+// Env: BENCH_P (connections, 1), BENCH_M (in flight per connection, 64),
+// BENCH_PAYLOAD (bytes, 64), BENCH_WARM/BENCH_DUR (seconds, 3/10).
 package main
 
 import (
@@ -14,135 +15,137 @@ import (
 	"log"
 	"net"
 	"os"
-	"sort"
-	"strconv"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"google.golang.org/grpc"
-	"google.golang.org/grpc/credentials/insecure"
 
 	"dmeshgo"
 	"dmeshgo/bench"
 )
 
-func envInt(k string, d int) int {
-	if v, err := strconv.Atoi(os.Getenv(k)); err == nil && v > 0 {
-		return v
-	}
-	return d
-}
+// maxLatencies bounds the samples one call loop keeps.
+const maxLatencies = 200000
 
 func main() {
-	p := envInt("BENCH_P", 1)
-	m := envInt("BENCH_M", 64)
-	payload := envInt("BENCH_PAYLOAD", 64)
-	warm := time.Duration(envInt("BENCH_WARM", 3)) * time.Second
-	dur := time.Duration(envInt("BENCH_DUR", 10)) * time.Second
-	ip := os.Getenv("DPUMESH_SERVICE_IP")
-	port := envInt("DPUMESH_SERVICE_PORT", 0)
-	if ip == "" || port == 0 {
-		log.Fatal("DPUMESH_SERVICE_IP and DPUMESH_SERVICE_PORT select the service address")
-	}
-	req := bytes.Repeat([]byte{0xAB}, payload)
+	connections := bench.EnvInt("BENCH_P", 1)
+	inflight := bench.EnvInt("BENCH_M", 64)
+	payload := bench.EnvInt("BENCH_PAYLOAD", 64)
+	warmup := time.Duration(bench.EnvInt("BENCH_WARM", 3)) * time.Second
+	duration := time.Duration(bench.EnvInt("BENCH_DUR", 10)) * time.Second
+	request := bytes.Repeat([]byte{0xAB}, payload)
+	conns := connect(connections, request)
+	log.Printf("preflight OK: %d conns, %dB echo verified", connections, payload)
 
-	conns := make([]*grpc.ClientConn, p)
+	l := &load{request: request, timeout: warmup + duration + 15*time.Second}
+	var loops sync.WaitGroup
+	for _, conn := range conns {
+		for range inflight {
+			loops.Go(func() { l.run(conn) })
+		}
+	}
+	time.Sleep(warmup)
+	start := time.Now()
+	log.Printf("MEASURE_START unix_ns=%d", start.UnixNano())
+	l.measuring.Store(true)
+	time.Sleep(duration)
+	l.measuring.Store(false)
+	end := time.Now()
+	log.Printf("MEASURE_END unix_ns=%d", end.UnixNano())
+	l.stopping.Store(true)
+	loops.Wait()
+
+	elapsed := end.Sub(start)
+	slices.Sort(l.latencies)
+	p50, p99 := bench.Percentile(l.latencies, 0.5), bench.Percentile(l.latencies, 0.99)
+	log.Printf("RESULT: %.0f req/s (P=%d M=%d payload=%dB dur=%v total=%d) lat_p50=%v p99=%v",
+		float64(l.completed)/elapsed.Seconds(), connections, inflight, payload, elapsed.Round(time.Millisecond), l.completed, p50, p99)
+	encoded, _ := json.Marshal(map[string]any{
+		"rps": float64(l.completed) / elapsed.Seconds(), "total": l.completed, "errors": l.failures.Load(),
+		"flows": connections, "inflight_per_flow": inflight, "payload": payload,
+		"start_ns": start.UnixNano(), "end_ns": end.UnixNano(),
+		"p50_us": float64(p50) / float64(time.Microsecond), "p99_us": float64(p99) / float64(time.Microsecond)})
+	fmt.Printf("RESULT_JSON %s\n", encoded)
+
+	for _, conn := range conns {
+		conn.Close()
+	}
+	if err := dmeshgo.CloseTransport(); err != nil {
+		log.Fatalf("close transport: %v", err)
+	}
+	if l.failures.Load() != 0 {
+		os.Exit(1)
+	}
+}
+
+// connect opens the connections and verifies one echo of request on each.
+func connect(count int, request []byte) []*grpc.ClientConn {
+	ip, port, err := bench.ServiceAddress()
+	if err != nil {
+		log.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	conns := make([]*grpc.ClientConn, count)
 	for i := range conns {
-		cc, err := grpc.NewClient(fmt.Sprintf("passthrough:///bench-%d", i),
-			grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) {
-				return dmeshgo.DialContext(ctx, ip, port)
-			}),
-			grpc.WithTransportCredentials(insecure.NewCredentials()))
+		conns[i], err = bench.NewEchoClient(fmt.Sprintf("bench-%d", i), func(ctx context.Context) (net.Conn, error) {
+			return dmeshgo.DialContext(ctx, ip, port)
+		})
 		if err != nil {
 			log.Fatalf("client %d: %v", i, err)
 		}
-		conns[i] = cc
 	}
-	// Preflight: one verified echo per connection before any load.
-	pctx, pcancel := context.WithTimeout(context.Background(), 30*time.Second)
-	for i, cc := range conns {
-		var out []byte
-		if err := cc.Invoke(pctx, bench.MethodPing, req, &out, grpc.ForceCodec(bench.RawCodec{})); err != nil {
+	for i, conn := range conns {
+		var reply []byte
+		if err := conn.Invoke(ctx, bench.MethodPing, request, &reply); err != nil {
 			log.Fatalf("preflight conn %d failed: %v", i, err)
 		}
-		if !bytes.Equal(out, req) {
-			log.Fatalf("preflight conn %d: echo mismatch (%d bytes back)", i, len(out))
+		if !bytes.Equal(reply, request) {
+			log.Fatalf("preflight conn %d: echo mismatch (%d bytes back)", i, len(reply))
 		}
 	}
-	pcancel()
-	log.Printf("preflight OK: %d conns, %dB echo verified", p, payload)
+	return conns
+}
 
-	var total int64
-	var failures atomic.Int64
-	var stop, measuring atomic.Bool
-	var wg sync.WaitGroup
-	var latMu sync.Mutex
-	var lats []time.Duration
-	for _, cc := range conns {
-		for j := 0; j < m; j++ {
-			wg.Add(1)
-			go func(cc *grpc.ClientConn) {
-				defer wg.Done()
-				var out []byte
-				var local int64
-				var mine []time.Duration
-				ctx, cancel := context.WithTimeout(context.Background(), warm+dur+15*time.Second)
-				defer cancel()
-				for !stop.Load() {
-					t0 := time.Now()
-					if err := cc.Invoke(ctx, bench.MethodPing, req, &out, grpc.ForceCodec(bench.RawCodec{})); err != nil {
-						if !stop.Load() {
-							failures.Add(1)
-							log.Printf("rpc error: %v", err)
-						}
-						return
-					}
-					if measuring.Load() {
-						local++
-						if len(mine) < 200000 {
-							mine = append(mine, time.Since(t0))
-						}
-					}
-				}
-				atomic.AddInt64(&total, local)
-				latMu.Lock()
-				lats = append(lats, mine...)
-				latMu.Unlock()
-			}(cc)
+// load is the state its call loops share.
+type load struct {
+	request             []byte
+	timeout             time.Duration
+	measuring, stopping atomic.Bool
+	failures            atomic.Int64
+
+	mu        sync.Mutex
+	completed int64 // calls in the measured window
+	latencies []time.Duration
+}
+
+// run repeats the call on conn until stopping or its first failure.
+func (l *load) run(conn *grpc.ClientConn) {
+	ctx, cancel := context.WithTimeout(context.Background(), l.timeout)
+	defer cancel()
+	var reply []byte
+	var completed int64
+	var latencies []time.Duration
+	for !l.stopping.Load() {
+		start := time.Now()
+		if err := conn.Invoke(ctx, bench.MethodPing, l.request, &reply); err != nil {
+			if !l.stopping.Load() {
+				l.failures.Add(1)
+				log.Printf("rpc error: %v", err)
+			}
+			return
+		}
+		if l.measuring.Load() {
+			completed++
+			if len(latencies) < maxLatencies {
+				latencies = append(latencies, time.Since(start))
+			}
 		}
 	}
-	time.Sleep(warm)
-	start := time.Now()
-	log.Printf("MEASURE_START unix_ns=%d", start.UnixNano())
-	measuring.Store(true)
-	time.Sleep(dur)
-	measuring.Store(false)
-	end := time.Now()
-	elapsed := end.Sub(start)
-	log.Printf("MEASURE_END unix_ns=%d", end.UnixNano())
-	stop.Store(true)
-	wg.Wait()
-	sort.Slice(lats, func(i, j int) bool { return lats[i] < lats[j] })
-	pct := func(q float64) time.Duration {
-		if len(lats) == 0 {
-			return 0
-		}
-		return lats[int(q*float64(len(lats)-1))]
-	}
-	log.Printf("RESULT: %.0f req/s (P=%d M=%d payload=%dB dur=%v total=%d) lat_p50=%v p99=%v",
-		float64(total)/elapsed.Seconds(), p, m, payload, elapsed.Round(time.Millisecond), total, pct(0.5), pct(0.99))
-	result := map[string]any{"rps": float64(total) / elapsed.Seconds(), "total": total, "errors": failures.Load(), "flows": p, "inflight_per_flow": m, "payload": payload, "start_ns": start.UnixNano(), "end_ns": end.UnixNano(), "p50_us": float64(pct(0.5)) / float64(time.Microsecond), "p99_us": float64(pct(0.99)) / float64(time.Microsecond)}
-	encoded, _ := json.Marshal(result)
-	fmt.Printf("RESULT_JSON %s\n", encoded)
-	for _, cc := range conns {
-		cc.Close()
-	}
-	if err := dmeshgo.CloseTransport(); err != nil {
-		log.Printf("close transport: %v", err)
-		failures.Add(1)
-	}
-	if failures.Load() != 0 {
-		os.Exit(1)
-	}
+	l.mu.Lock()
+	l.completed += completed
+	l.latencies = append(l.latencies, latencies...)
+	l.mu.Unlock()
 }

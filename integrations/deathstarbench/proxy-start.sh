@@ -13,14 +13,14 @@ cd "$DSB_PROXY_ROOT"
 source scripts/dev-proxy-env.sh >/dev/null
 # Do not inherit experimental datapath modes from a previous benchmark shell.
 for dmesh_key in "${!DMESH_@}"; do unset "$dmesh_key"; done
-export LINKERD2_PROXY_LOG="${DSB_PROXY_LOG:-warn}"
+# The start below waits for the "dmesh worker ready" lines.
+export LINKERD2_PROXY_LOG="${DSB_PROXY_LOG:-warn},linkerd_app::dmesh=info"
 export LINKERD2_PROXY_DOCA_DEV_PCI_ADDR="${DSB_DPU_PCI:-03:00.1}"
 export LINKERD2_PROXY_DOCA_REP_PCI_ADDR="${DSB_HOST_PCI:-0b:00.1}"
 export LINKERD2_PROXY_DOCA_SERVER_NAME=DPUMesh0
 if [[ -n "${DSB_ROUTES_FILE:-}" ]]; then
   unset MOCK_POLICY_ECHO_TARGET MOCK_OUTBOUND_OPAQUE MOCK_DEST_OPAQUE
   export DMESH_ROUTES="$(realpath "$DSB_ROUTES_FILE")"
-  export DMESH_SHARD_ROUTES="${DSB_SHARD_ROUTES:-1}"
 else
   export MOCK_POLICY_ECHO_TARGET=1
 fi
@@ -46,7 +46,6 @@ export LINKERD2_PROXY_CORES=1
 unset LINKERD2_PROXY_CORES_MIN LINKERD2_PROXY_CORES_MAX LINKERD2_PROXY_CORES_MAX_RATIO
 export LINKERD2_PROXY_ADMIN_LISTEN_ADDR=127.0.0.1:4991
 export LINKERD2_PROXY_INBOUND_LISTEN_ADDR=127.0.0.1:5143
-unset DMESH_NO_TEARDOWN DMESH_SELECTIVE_H2
 exec python3 - "$1" "$2" <<'PY'
 import json
 import os
@@ -190,16 +189,14 @@ try:
         raise RuntimeError('mock control-plane readiness timeout')
     spawn('proxy')
     deadline = time.monotonic() + max(60, cores * 15)
-    failure = re.compile(r'DOCA comch initialization failure|Failed to (?:create|start|set) DPA|\[DOCA\]\[ERR\]', re.I)
+    failure = re.compile(r'DOCA dispatcher initialization failure|\[DOCA\]\[ERR\]', re.I)
     while time.monotonic() < deadline:
         check_alive(roles)
         path = out / 'proxy.log'
         log = path.read_text(errors='replace') if path.exists() else ''
         if failure.search(log):
-            raise RuntimeError(f'DOCA/DPA initialization error; see {path}; requested {32 * cores} preallocated DPA threads')
-        servers = set(re.findall(r'Started DOCA comch server (DPUMesh\d+) ', log))
-        pools = len(re.findall(r'Created DPA thread pool with \d+ threads', log))
-        if servers == {f'DPUMesh{i}' for i in range(cores)} and pools == cores and port_ready(4991):
+            raise RuntimeError(f'DOCA/DPA initialization error; see {path}')
+        if log.count('dmesh worker ready') == cores and port_ready(4991):
             # Worker names/affinity are observable even with Rust WARN logging.
             pid = int((out / 'proxy.pid').read_text())
             threads = {}
@@ -217,11 +214,10 @@ try:
                 time.sleep(0.2)
                 continue
             write_json(out / 'affinity.json', {'proxy_pid': pid, 'threads': threads})
-            print(json.dumps({'event': 'ready', 'proxy_pid': pid, 'servers': sorted(servers),
-                              'dpa_pools': pools, 'outdir': str(out)}), flush=True)
+            print(json.dumps({'event': 'ready', 'proxy_pid': pid, 'outdir': str(out)}), flush=True)
             sys.exit(0)
         time.sleep(0.2)
-    raise RuntimeError(f'proxy readiness timeout; requested {cores} workers / {32 * cores} DPA threads; inspect proxy.log')
+    raise RuntimeError(f'proxy readiness timeout; requested {cores} workers; inspect proxy.log')
 except Exception as error:
     print(f'LAUNCH_FAILED: {error}', file=sys.stderr, flush=True)
     if spawned:

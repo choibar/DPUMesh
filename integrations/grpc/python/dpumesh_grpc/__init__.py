@@ -23,19 +23,10 @@ def enabled():
     return os.environ.get("DPUMESH_ENABLE") == "1"
 
 
-def _require_patched_grpcio():
-    if not _DPUMESH_GRPCIO:
-        raise ImportError(
-            "grpcio %s lacks DPUMesh support; install the wheel from "
-            "integrations/grpc/python/build_wheel.sh" % grpc.__version__
-        )
-
-
 def insecure_channel(target, options=None, compression=None):
     """grpc.insecure_channel, over DPUMesh when enabled."""
     if enabled():
-        _require_patched_grpcio()
-        _close_on_sigterm()
+        _prepare()
         target = "dpumesh:" + target
     return grpc.insecure_channel(target, options, compression)
 
@@ -47,24 +38,32 @@ def serve(server, address):
         server.add_insecure_port(address)
         server.start()
         return
-    _require_patched_grpcio()
-    _close_on_sigterm()
+    _prepare()
     core = server._state.server
     core.add_dpumesh_listener()
     server.start()
     core.serve_dpumesh()
 
 
-_sigterm_installed = False
+def _prepare():
+    if not _DPUMESH_GRPCIO:
+        raise ImportError(
+            "grpcio %s lacks DPUMesh support; install the wheel from "
+            "integrations/grpc/python/build_wheel.sh" % grpc.__version__
+        )
+    _close_on_sigterm()
+
+
+_sigterm_checked = False
 
 
 def _close_on_sigterm():
     # SIGTERM ends a Python process without atexit. When nothing else handles
     # it, close the channel first, then end the process as the default would.
-    global _sigterm_installed
-    if _sigterm_installed or threading.current_thread() is not threading.main_thread():
+    global _sigterm_checked
+    if _sigterm_checked or threading.current_thread() is not threading.main_thread():
         return
-    _sigterm_installed = True
+    _sigterm_checked = True
     if signal.getsignal(signal.SIGTERM) is not signal.SIG_DFL:
         return
 

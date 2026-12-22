@@ -1,11 +1,13 @@
-// Transport-level echo benchmark over dmeshgo: P connections to the
-// service at DPUMESH_SERVICE_IP:DPUMESH_SERVICE_PORT, each streaming fixed-size
-// messages with a bounded number in flight while a reader consumes the echoes.
-// The peer is apps/dma_bench/dpu/dpumesh_dpu in DMESH_MODE=echo, so the
-// numbers compare with the C benchmark (apps/dma_bench/host/dpumesh_host).
+// bench-echo measures the transport alone, without gRPC: BENCH_P dmeshgo
+// connections to the service at DPUMESH_SERVICE_IP:DPUMESH_SERVICE_PORT, each
+// streaming fixed-size messages with a bounded number in flight while a reader
+// consumes the echoes. The peer is apps/dma_bench/dpu/dpumesh_dpu in
+// DMESH_MODE=echo, so the numbers compare with the C benchmark
+// (apps/dma_bench/host/dpumesh_host).
 //
 // Env: BENCH_P (connections, 1), BENCH_SIZE (bytes, 8192), BENCH_WINDOW
-// (bytes in flight per connection, 262144), BENCH_DURATION (seconds, 5).
+// (bytes in flight per connection, 262144), BENCH_DURATION (seconds, 5),
+// BENCH_CPUPROFILE (file for a CPU profile).
 // Prints one line per second and a BENCH_DONE summary with RTT percentiles.
 package main
 
@@ -16,169 +18,139 @@ import (
 	"net"
 	"os"
 	"runtime/pprof"
-	"sort"
-	"strconv"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"dmeshgo"
+	"dmeshgo/bench"
 )
 
-func envInt(k string, d int) int {
-	if v, err := strconv.Atoi(os.Getenv(k)); err == nil && v > 0 {
-		return v
-	}
-	return d
-}
-
-type stats struct {
-	msgs, bytes atomic.Int64
-	rttMu       sync.Mutex
-	rtts        []time.Duration
-}
-
-func (s *stats) rtt(d time.Duration) {
-	s.rttMu.Lock()
-	if len(s.rtts) < 1<<20 {
-		s.rtts = append(s.rtts, d)
-	}
-	s.rttMu.Unlock()
-}
-
-// run drives one connection until stop: the writer keeps up to window bytes
-// outstanding, the reader consumes whole messages and records the round trip.
-func run(c net.Conn, size, window int, stop *atomic.Bool, st *stats, wg *sync.WaitGroup) {
-	defer wg.Done()
-	inflight := make(chan time.Time, window/size+1)
-	msg := make([]byte, size)
-	for i := range msg {
-		msg[i] = byte(i)
-	}
-	var rerr atomic.Value
-	var rd sync.WaitGroup
-	rd.Add(1)
-	go func() {
-		defer rd.Done()
-		buf := make([]byte, size)
-		for {
-			if _, err := io.ReadFull(c, buf); err != nil {
-				if !stop.Load() {
-					rerr.Store(err)
-				}
-				return
-			}
-			sent, ok := <-inflight
-			if !ok {
-				return
-			}
-			st.rtt(time.Since(sent))
-			st.msgs.Add(1)
-			st.bytes.Add(int64(size))
-		}
-	}()
-	for !stop.Load() {
-		if e := rerr.Load(); e != nil {
-			log.Printf("read: %v", e)
-			break
-		}
-		inflight <- time.Now() // blocks while the window is full
-		if _, err := c.Write(msg); err != nil {
-			if !stop.Load() {
-				log.Printf("write: %v", err)
-			}
-			break
-		}
-	}
-	c.Close() // unblocks the reader
-	rd.Wait()
-}
-
-func percentile(sorted []time.Duration, p float64) time.Duration {
-	if len(sorted) == 0 {
-		return 0
-	}
-	i := int(p * float64(len(sorted)-1))
-	return sorted[i]
-}
+// maxRTTs bounds the round trips kept for the percentiles.
+const maxRTTs = 1 << 20
 
 func main() {
-	p := envInt("BENCH_P", 1)
-	size := envInt("BENCH_SIZE", 8192)
-	window := envInt("BENCH_WINDOW", 262144)
-	dur := time.Duration(envInt("BENCH_DURATION", 5)) * time.Second
-	ip := os.Getenv("DPUMESH_SERVICE_IP")
-	port := envInt("DPUMESH_SERVICE_PORT", 0)
-	if ip == "" || port == 0 {
-		log.Fatal("DPUMESH_SERVICE_IP and DPUMESH_SERVICE_PORT select the service address")
+	connections := bench.EnvInt("BENCH_P", 1)
+	size := bench.EnvInt("BENCH_SIZE", 8192)
+	window := max(bench.EnvInt("BENCH_WINDOW", 262144), size)
+	duration := time.Duration(bench.EnvInt("BENCH_DURATION", 5)) * time.Second
+	ip, port, err := bench.ServiceAddress()
+	if err != nil {
+		log.Fatal(err)
 	}
-	if window < size {
-		window = size
-	}
-
 	if path := os.Getenv("BENCH_CPUPROFILE"); path != "" {
-		f, err := os.Create(path)
+		profile, err := os.Create(path)
 		if err != nil {
 			log.Fatal(err)
 		}
-		pprof.StartCPUProfile(f)
+		if err := pprof.StartCPUProfile(profile); err != nil {
+			log.Fatal(err)
+		}
 		defer pprof.StopCPUProfile()
 	}
-	conns := make([]net.Conn, p)
+	conns := make([]net.Conn, connections)
 	for i := range conns {
-		c, err := dmeshgo.DialAddress(ip, port)
-		if err != nil {
+		if conns[i], err = dmeshgo.DialAddress(ip, port); err != nil {
 			log.Fatalf("dial %d: %v", i, err)
 		}
-		conns[i] = c
 	}
-	log.Printf("bench-echo: %d conns, %d B messages, %d B window, %v", p, size, window, dur)
+	log.Printf("bench-echo: %d conns, %d B messages, %d B window, %v", connections, size, window, duration)
 
-	var st stats
-	var stop atomic.Bool
-	var wg sync.WaitGroup
+	var e echo
+	var streams sync.WaitGroup
 	start := time.Now()
-	for _, c := range conns {
-		wg.Add(1)
-		go run(c, size, window, &stop, &st, &wg)
+	for _, conn := range conns {
+		streams.Go(func() { e.stream(conn, size, window) })
 	}
-	// per-second rate line
-	var lastMsgs, lastBytes int64
-	tick := time.NewTicker(time.Second)
-	deadline := time.After(dur)
-loop:
-	for {
-		select {
-		case <-tick.C:
-			m, b := st.msgs.Load(), st.bytes.Load()
-			fmt.Printf("BENCH_RATE msg_per_sec=%d gbps=%.2f\n", m-lastMsgs, float64(b-lastBytes)*8/1e9)
-			lastMsgs, lastBytes = m, b
-		case <-deadline:
-			break loop
-		}
-	}
-	tick.Stop()
+	e.printRates(duration)
 	elapsed := time.Since(start)
-	stop.Store(true)
-	wg.Wait()
+	e.stopping.Store(true)
+	streams.Wait()
 
-	st.rttMu.Lock()
-	rtts := st.rtts
-	st.rttMu.Unlock()
-	sort.Slice(rtts, func(i, j int) bool { return rtts[i] < rtts[j] })
-	var sum time.Duration
-	for _, r := range rtts {
-		sum += r
+	slices.Sort(e.rtts)
+	var average, sum time.Duration
+	for _, rtt := range e.rtts {
+		sum += rtt
 	}
-	avg := time.Duration(0)
-	if len(rtts) > 0 {
-		avg = sum / time.Duration(len(rtts))
+	if len(e.rtts) > 0 {
+		average = sum / time.Duration(len(e.rtts))
 	}
-	m, b := st.msgs.Load(), st.bytes.Load()
+	messages, bytes := e.messages.Load(), e.bytes.Load()
 	fmt.Printf("BENCH_DONE conns=%d size=%d window=%d wall_sec=%.2f msgs=%d msg_per_sec=%.0f gbps=%.2f rtt_avg_us=%.1f rtt_p50_us=%.0f rtt_p99_us=%.0f\n",
-		p, size, window, elapsed.Seconds(), m, float64(m)/elapsed.Seconds(), float64(b)*8/elapsed.Seconds()/1e9,
-		float64(avg.Microseconds()), float64(percentile(rtts, 0.5).Microseconds()), float64(percentile(rtts, 0.99).Microseconds()))
+		connections, size, window, elapsed.Seconds(), messages, float64(messages)/elapsed.Seconds(), float64(bytes)*8/elapsed.Seconds()/1e9,
+		float64(average.Microseconds()), float64(bench.Percentile(e.rtts, 0.5).Microseconds()), float64(bench.Percentile(e.rtts, 0.99).Microseconds()))
 	if err := dmeshgo.CloseTransport(); err != nil {
 		log.Printf("close transport: %v", err)
+	}
+}
+
+// echo is what the connections' streams count together.
+type echo struct {
+	messages, bytes atomic.Int64
+	stopping        atomic.Bool
+	mu              sync.Mutex
+	rtts            []time.Duration
+}
+
+func (e *echo) printRates(duration time.Duration) {
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+	deadline := time.After(duration)
+	var lastMessages, lastBytes int64
+	for {
+		select {
+		case <-ticker.C:
+			messages, bytes := e.messages.Load(), e.bytes.Load()
+			fmt.Printf("BENCH_RATE msg_per_sec=%d gbps=%.2f\n", messages-lastMessages, float64(bytes-lastBytes)*8/1e9)
+			lastMessages, lastBytes = messages, bytes
+		case <-deadline:
+			return
+		}
+	}
+}
+
+// stream drives one connection until stopping: the writer keeps up to window
+// bytes outstanding while the reader consumes the echoes.
+func (e *echo) stream(conn net.Conn, size, window int) {
+	sentTimes := make(chan time.Time, window/size+1)
+	message := make([]byte, size)
+	for i := range message {
+		message[i] = byte(i)
+	}
+	readerDone := make(chan error, 1)
+	go func() { readerDone <- e.readEchoes(conn, size, sentTimes) }()
+	var err error
+	for !e.stopping.Load() && err == nil {
+		select {
+		case err = <-readerDone:
+			readerDone <- err
+		case sentTimes <- time.Now(): // blocks while the window is full
+			_, err = conn.Write(message)
+		}
+	}
+	if err != nil && !e.stopping.Load() {
+		log.Printf("stream: %v", err)
+	}
+	conn.Close() // unblocks the reader
+	<-readerDone
+}
+
+// readEchoes consumes whole messages and records their round trips until the
+// connection fails or closes.
+func (e *echo) readEchoes(conn net.Conn, size int, sentTimes <-chan time.Time) error {
+	message := make([]byte, size)
+	for {
+		if _, err := io.ReadFull(conn, message); err != nil {
+			return err
+		}
+		rtt := time.Since(<-sentTimes)
+		e.mu.Lock()
+		if len(e.rtts) < maxRTTs {
+			e.rtts = append(e.rtts, rtt)
+		}
+		e.mu.Unlock()
+		e.messages.Add(1)
+		e.bytes.Add(int64(size))
 	}
 }

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -80,27 +81,23 @@ var raw = grpc.ForceCodec(bench.RawCodec{})
 
 type grpcRig struct {
 	*rig
-	svc    *testService
-	server *grpc.Server
-	served chan error
-	cc     *grpc.ClientConn
-	dials  int
-	mu     sync.Mutex
+	service    *testService
+	grpcServer *grpc.Server
+	served     chan error
+	clientConn *grpc.ClientConn
+	dials      atomic.Int32
 }
 
-func newGRPCRig(t *testing.T, window, frag, maxPost int, serverOpts ...grpc.ServerOption) *grpcRig {
+func newGRPCRig(t *testing.T, window, fragment, postMax int, serverOpts ...grpc.ServerOption) *grpcRig {
 	t.Helper()
-	g := &grpcRig{rig: newRig(t, window, frag, maxPost, true), svc: &testService{cancelled: make(chan error, 16)},
+	g := &grpcRig{rig: newRig(t, window, fragment, postMax, true), service: &testService{cancelled: make(chan error, 16)},
 		served: make(chan error, 1)}
-	g.server = grpc.NewServer(append([]grpc.ServerOption{grpc.ForceServerCodec(bench.RawCodec{})}, serverOpts...)...)
-	g.server.RegisterService(&testDesc, g.svc)
-	lis := g.lis
-	go func() { g.served <- g.server.Serve(lis) }()
-	cc, err := grpc.NewClient("passthrough:///dmesh-test",
+	g.grpcServer = grpc.NewServer(append([]grpc.ServerOption{grpc.ForceServerCodec(bench.RawCodec{})}, serverOpts...)...)
+	g.grpcServer.RegisterService(&testDesc, g.service)
+	go func() { g.served <- g.grpcServer.Serve(g.listener) }()
+	clientConn, err := grpc.NewClient("passthrough:///dmesh-test",
 		grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) {
-			g.mu.Lock()
-			g.dials++
-			g.mu.Unlock()
+			g.dials.Add(1)
 			c, err := g.dial(ctx)
 			if err != nil {
 				return nil, err
@@ -111,39 +108,23 @@ func newGRPCRig(t *testing.T, window, frag, maxPost int, serverOpts ...grpc.Serv
 	if err != nil {
 		t.Fatal(err)
 	}
-	g.cc = cc
+	g.clientConn = clientConn
 	// Registered after newRig's cleanup, so this runs first: gRPC stops before
 	// the rig closes transports and checks leases.
 	t.Cleanup(func() {
-		_ = g.cc.Close()
-		g.server.Stop()
+		_ = g.clientConn.Close()
+		g.grpcServer.Stop()
 		<-g.served
 		eventually(t, "every stream to close", func() bool {
-			return len(g.connsOf(g.cli)) == 0 && len(g.connsOf(g.srv)) == 0
+			return len(g.client.liveConnections()) == 0 && len(g.server.liveConnections()) == 0
 		})
 	})
 	return g
 }
 
-func (g *grpcRig) dialCount() int {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	return g.dials
-}
-
-func (g *grpcRig) connsOf(tr *transport) []*Conn {
-	tr.mu.Lock()
-	defer tr.mu.Unlock()
-	out := make([]*Conn, 0, len(tr.conns))
-	for _, c := range tr.conns {
-		out = append(out, c)
-	}
-	return out
-}
-
 func (g *grpcRig) echo(ctx context.Context, req []byte) ([]byte, error) {
 	var out []byte
-	err := g.cc.Invoke(ctx, "/dmesh.Test/Echo", req, &out, raw)
+	err := g.clientConn.Invoke(ctx, "/dmesh.Test/Echo", req, &out, raw)
 	return out, err
 }
 
@@ -195,7 +176,7 @@ func TestGRPCConcurrentCalls(t *testing.T) {
 	for err := range errs {
 		t.Fatal(err)
 	}
-	if n := g.dialCount(); n != 1 {
+	if n := g.dials.Load(); n != 1 {
 		t.Fatalf("%d dials for one channel", n)
 	}
 }
@@ -211,12 +192,12 @@ func TestGRPCDeadlineCancelsServerContext(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
 	var out []byte
-	err := g.cc.Invoke(ctx, "/dmesh.Test/Hang", []byte("x"), &out, raw)
+	err := g.clientConn.Invoke(ctx, "/dmesh.Test/Hang", []byte("x"), &out, raw)
 	if status.Code(err) != codes.DeadlineExceeded {
 		t.Fatalf("hang call: %v", err)
 	}
 	select {
-	case err := <-g.svc.cancelled:
+	case err := <-g.service.cancelled:
 		if !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
 			t.Fatalf("server context ended with %v", err)
 		}
@@ -226,7 +207,7 @@ func TestGRPCDeadlineCancelsServerContext(t *testing.T) {
 	if out, err := g.echo(context.Background(), []byte("after")); err != nil || string(out) != "after" {
 		t.Fatalf("connection after a reset stream: %q, %v", out, err)
 	}
-	if n := g.dialCount(); n != 1 {
+	if n := g.dials.Load(); n != 1 {
 		t.Fatalf("%d dials; the reset must not cost the connection", n)
 	}
 }
@@ -234,7 +215,7 @@ func TestGRPCDeadlineCancelsServerContext(t *testing.T) {
 func TestGRPCStreamCancelAndBurst(t *testing.T) {
 	g := newGRPCRig(t, 64<<10, 8064, 16<<10)
 	ctx, cancel := context.WithCancel(context.Background())
-	stream, err := g.cc.NewStream(ctx, &testDesc.Streams[0], "/dmesh.Test/Bidi", raw)
+	stream, err := g.clientConn.NewStream(ctx, &testDesc.Streams[0], "/dmesh.Test/Bidi", raw)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -256,7 +237,7 @@ func TestGRPCStreamCancelAndBurst(t *testing.T) {
 		t.Fatalf("cancelled stream: %v", err)
 	}
 	select {
-	case err := <-g.svc.cancelled:
+	case err := <-g.service.cancelled:
 		if !errors.Is(err, context.Canceled) {
 			t.Fatalf("server stream context: %v", err)
 		}
@@ -265,7 +246,7 @@ func TestGRPCStreamCancelAndBurst(t *testing.T) {
 	}
 
 	// A server-streamed burst larger than the transport window arrives whole.
-	burst, err := g.cc.NewStream(context.Background(), &testDesc.Streams[1], "/dmesh.Test/Burst", raw)
+	burst, err := g.clientConn.NewStream(context.Background(), &testDesc.Streams[1], "/dmesh.Test/Burst", raw)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -290,7 +271,7 @@ func TestGRPCStreamCancelAndBurst(t *testing.T) {
 // the client then fails fast without hanging on the dead connection.
 func TestGRPCGracefulStop(t *testing.T) {
 	g := newGRPCRig(t, 256<<10, 8064, 16<<10)
-	stream, err := g.cc.NewStream(context.Background(), &testDesc.Streams[0], "/dmesh.Test/Bidi", raw)
+	stream, err := g.clientConn.NewStream(context.Background(), &testDesc.Streams[0], "/dmesh.Test/Bidi", raw)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -301,7 +282,7 @@ func TestGRPCGracefulStop(t *testing.T) {
 		t.Fatal(err)
 	}
 	stopped := make(chan struct{})
-	go func() { g.server.GracefulStop(); close(stopped) }()
+	go func() { g.grpcServer.GracefulStop(); close(stopped) }()
 	time.Sleep(20 * time.Millisecond)
 	// The open stream still works while the server drains.
 	if err := stream.SendMsg([]byte("during")); err != nil {
@@ -339,10 +320,10 @@ func TestGRPCClientCloseDuringCall(t *testing.T) {
 	done := make(chan error, 1)
 	go func() {
 		var out []byte
-		done <- g.cc.Invoke(context.Background(), "/dmesh.Test/Hang", []byte("x"), &out, raw)
+		done <- g.clientConn.Invoke(context.Background(), "/dmesh.Test/Hang", []byte("x"), &out, raw)
 	}()
 	time.Sleep(50 * time.Millisecond)
-	if err := g.cc.Close(); err != nil {
+	if err := g.clientConn.Close(); err != nil {
 		t.Fatal(err)
 	}
 	select {
@@ -354,7 +335,7 @@ func TestGRPCClientCloseDuringCall(t *testing.T) {
 		t.Fatal("in-flight call outlived its channel")
 	}
 	select {
-	case err := <-g.svc.cancelled:
+	case err := <-g.service.cancelled:
 		if !errors.Is(err, context.Canceled) {
 			t.Fatalf("server context: %v", err)
 		}
@@ -378,7 +359,7 @@ func TestGRPCKeepalivePings(t *testing.T) {
 	if out, err := g.echo(context.Background(), []byte("idle")); err != nil || string(out) != "idle" {
 		t.Fatalf("call after keepalive pings: %q, %v", out, err)
 	}
-	if n := g.dialCount(); n != 1 {
+	if n := g.dials.Load(); n != 1 {
 		t.Fatalf("%d dials; keepalive closed the connection", n)
 	}
 }

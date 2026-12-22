@@ -25,10 +25,10 @@ import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Random;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.CompletableFuture;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -54,7 +54,8 @@ class EchoGrpcTest {
         }
       };
 
-  private static MethodDescriptor<byte[], byte[]> method(String name, MethodDescriptor.MethodType type) {
+  private static MethodDescriptor<byte[], byte[]> method(
+      String name, MethodDescriptor.MethodType type) {
     return MethodDescriptor.<byte[], byte[]>newBuilder()
         .setType(type)
         .setFullMethodName("test.Echo/" + name)
@@ -72,7 +73,8 @@ class EchoGrpcTest {
   private static final MethodDescriptor<byte[], byte[]> SLEEP =
       method("Sleep", MethodDescriptor.MethodType.UNARY);
 
-  private static final ScheduledExecutorService timers = Executors.newSingleThreadScheduledExecutor();
+  private static final ScheduledExecutorService timers =
+      Executors.newSingleThreadScheduledExecutor();
   private static Server server;
   private static ManagedChannel channel;
 
@@ -115,6 +117,10 @@ class EchoGrpcTest {
     return bytes;
   }
 
+  private static byte[] echo(ManagedChannel target, byte[] data) {
+    return ClientCalls.blockingUnaryCall(target, UNARY, CallOptions.DEFAULT, data);
+  }
+
   @Test
   void providersServeOverDpumesh() {
     assertEquals(1, server.getListenSockets().size());
@@ -125,15 +131,15 @@ class EchoGrpcTest {
   void unaryEchoesAcrossSizes() {
     for (int size : new int[] {0, 1, 8063, 8064, 8065, 65536, 1 << 20, 4 << 20}) {
       byte[] data = pattern(size);
-      assertArrayEquals(data, ClientCalls.blockingUnaryCall(channel, UNARY, CallOptions.DEFAULT, data),
-          "size " + size);
+      assertArrayEquals(data, echo(channel, data), "size " + size);
     }
   }
 
   @Test
   void serverStreamingDeliversSixteenMiB() {
     byte[] request = ByteBuffer.allocate(8).putInt(64).putInt(256 * 1024).array();
-    Iterator<byte[]> replies = ClientCalls.blockingServerStreamingCall(channel, SOURCE, CallOptions.DEFAULT, request);
+    Iterator<byte[]> replies =
+        ClientCalls.blockingServerStreamingCall(channel, SOURCE, CallOptions.DEFAULT, request);
     byte[] chunk = pattern(256 * 1024);
     int count = 0;
     while (replies.hasNext()) {
@@ -147,12 +153,9 @@ class EchoGrpcTest {
   void concurrentCallsShareTheConnection() throws Exception {
     List<CompletableFuture<Void>> calls = new ArrayList<>();
     for (int i = 0; i < 64; i++) {
-      final int size = 64 + i;
+      byte[] data = pattern(64 + i);
       calls.add(CompletableFuture.runAsync(() -> {
-        for (int j = 0; j < 20; j++) {
-          byte[] data = pattern(size);
-          assertArrayEquals(data, ClientCalls.blockingUnaryCall(channel, UNARY, CallOptions.DEFAULT, data));
-        }
+        for (int j = 0; j < 20; j++) assertArrayEquals(data, echo(channel, data));
       }));
     }
     CompletableFuture.allOf(calls.toArray(new CompletableFuture<?>[0])).get(60, TimeUnit.SECONDS);
@@ -166,15 +169,15 @@ class EchoGrpcTest {
             ByteBuffer.allocate(4).putInt(5000).array()));
     assertEquals(Status.Code.DEADLINE_EXCEEDED, late.getStatus().getCode());
     byte[] data = pattern(100);
-    assertArrayEquals(data, ClientCalls.blockingUnaryCall(channel, UNARY, CallOptions.DEFAULT, data));
+    assertArrayEquals(data, echo(channel, data));
   }
 
   @Test
   void manyChannelsOpenAndClose() throws InterruptedException {
+    byte[] data = pattern(1000);
     for (int i = 0; i < 20; i++) {
       ManagedChannel fresh = ManagedChannelBuilder.forTarget("echo.test:50051").build();
-      byte[] data = pattern(1000);
-      assertArrayEquals(data, ClientCalls.blockingUnaryCall(fresh, UNARY, CallOptions.DEFAULT, data));
+      assertArrayEquals(data, echo(fresh, data));
       fresh.shutdown().awaitTermination(5, TimeUnit.SECONDS);
     }
   }

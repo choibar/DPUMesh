@@ -5,7 +5,7 @@ the process's streams to its own listener. Needs the DPUMesh grpcio wheel
 import os
 import pathlib
 import struct
-import threading
+import time
 import unittest
 from concurrent import futures
 
@@ -42,8 +42,7 @@ def _source(request, context):
 
 def _sleep(request, context):
     (delay_ms,) = struct.unpack(">i", request)
-    context.add_callback(lambda: None)
-    threading.Event().wait(delay_ms / 1000)
+    time.sleep(delay_ms / 1000)
     return request
 
 
@@ -86,13 +85,13 @@ class LoopbackTest(unittest.TestCase):
             self.assertEqual(chunk, reply)
 
     def test_concurrent_calls_share_the_connection(self):
-        def calls(i):
+        def calls(size):
+            data = _pattern(size)
             for _ in range(20):
-                data = _pattern(64 + i)
                 self.assertEqual(data, self.unary(data, timeout=30))
 
         with futures.ThreadPoolExecutor(max_workers=64) as pool:
-            list(pool.map(calls, range(64)))
+            list(pool.map(calls, range(64, 128)))
 
     def test_deadline_then_reuse(self):
         with self.assertRaises(grpc.RpcError) as raised:
@@ -101,9 +100,10 @@ class LoopbackTest(unittest.TestCase):
         self.assertEqual(b"again", self.unary(b"again", timeout=30))
 
     def test_many_channels_open_and_close(self):
+        data = _pattern(1000)
         for _ in range(20):
             channel = dpumesh_grpc.insecure_channel("echo.test:50051")
-            self.assertEqual(b"x" * 1000, channel.unary_unary("/test.Echo/Unary")(b"x" * 1000, timeout=30))
+            self.assertEqual(data, channel.unary_unary("/test.Echo/Unary")(data, timeout=30))
             channel.close()
 
 
@@ -112,8 +112,7 @@ class DisabledTest(unittest.TestCase):
         os.environ.pop("DPUMESH_ENABLE")
         try:
             self.assertFalse(dpumesh_grpc.enabled())
-            channel = dpumesh_grpc.insecure_channel("127.0.0.1:1")
-            channel.close()
+            dpumesh_grpc.insecure_channel("127.0.0.1:1").close()
         finally:
             os.environ["DPUMESH_ENABLE"] = "1"
 

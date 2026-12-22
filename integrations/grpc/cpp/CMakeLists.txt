@@ -20,22 +20,8 @@ option(DPUMESH_GRPC_BUILD_EXAMPLES "Build the hello gRPC example" ON)
 # libdpumesh_stream.so links the reactor and abseil statically.
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
-if(DPUMESH_GRPC_ENABLE_SANITIZERS AND DPUMESH_GRPC_ENABLE_TSAN)
-  message(FATAL_ERROR
-    "ASan/UBSan and ThreadSanitizer must use separate build configurations")
-endif()
-if(DPUMESH_GRPC_ENABLE_TSAN AND NOT DPUMESH_GRPC_SOURCE_DIR)
-  message(FATAL_ERROR
-    "ThreadSanitizer requires DPUMESH_GRPC_SOURCE_DIR so gRPC is instrumented")
-endif()
-if(DPUMESH_GRPC_ENABLE_SANITIZERS AND NOT DPUMESH_GRPC_SOURCE_DIR)
-  message(WARNING
-    "DPUMESH_GRPC_SOURCE_DIR is unset; the prebuilt gRPC library cannot be instrumented")
-endif()
-
-# Sanitizer options are directory-wide so add_subdirectory() also instruments
-# the vendored gRPC source. With a prebuilt gRPC package, only this project's
-# targets can be instrumented.
+# Directory-wide, so a gRPC built from DPUMESH_GRPC_SOURCE_DIR is instrumented
+# too; a prebuilt one is not.
 if(DPUMESH_GRPC_ENABLE_SANITIZERS)
   add_compile_options(-fsanitize=address,undefined -fno-omit-frame-pointer)
   add_link_options(-fsanitize=address,undefined)
@@ -87,11 +73,8 @@ if(DPUMESH_GRPC_SOURCE_DIR)
   add_subdirectory("${DPUMESH_GRPC_SOURCE_DIR}"
                    "${CMAKE_CURRENT_BINARY_DIR}/third_party/grpc"
                    EXCLUDE_FROM_ALL)
-  if(TARGET grpc++ AND NOT TARGET gRPC::grpc++)
+  if(NOT TARGET gRPC::grpc++)
     add_library(gRPC::grpc++ ALIAS grpc++)
-  endif()
-  if(TARGET grpc AND NOT TARGET gRPC::grpc)
-    add_library(gRPC::grpc ALIAS grpc)
   endif()
 else()
   find_package(gRPC ${DPUMESH_GRPC_REQUIRED_VERSION} EXACT CONFIG REQUIRED)
@@ -99,239 +82,139 @@ endif()
 
 find_package(Threads REQUIRED)
 
-add_library(dpumesh_executor STATIC src/thread_executor.cc)
-target_compile_features(dpumesh_executor PUBLIC cxx_std_17)
-target_compile_options(dpumesh_executor PRIVATE -Wall -Wextra)
-target_include_directories(dpumesh_executor
-  PRIVATE "${CMAKE_CURRENT_LIST_DIR}/src")
-target_link_libraries(dpumesh_executor
-  PUBLIC absl::status absl::any_invocable
-  PRIVATE Threads::Threads)
-
-add_library(grpc_dpumesh_endpoint STATIC src/dmesh_endpoint.cc)
-target_compile_features(grpc_dpumesh_endpoint PUBLIC cxx_std_17)
-target_compile_options(grpc_dpumesh_endpoint PRIVATE -Wall -Wextra)
-target_include_directories(grpc_dpumesh_endpoint
-  PRIVATE "${CMAKE_CURRENT_LIST_DIR}/src")
-target_link_libraries(grpc_dpumesh_endpoint
-  PUBLIC gRPC::grpc++ dpumesh_executor
-  PRIVATE Threads::Threads)
-
-find_path(DPUMESH_INCLUDE_DIR dpumesh/dmesh.h
-  HINTS "${DPUMESH_ROOT}/include" NO_DEFAULT_PATH)
+set(DPUMESH_INCLUDE_DIR "${DPUMESH_ROOT}/include")
 find_library(DPUMESH_LIBRARY NAMES dpumesh
   HINTS "${DPUMESH_ROOT}/build/lib" NO_DEFAULT_PATH)
 
-if(DPUMESH_INCLUDE_DIR)
-  # The EQ reactor and runtime need no gRPC: the gRPC endpoint and the stream
-  # C ABI are two sinks over them.
-  add_library(dpumesh_reactor_core STATIC
-    src/dmesh_reactor.cc
-    src/dmesh_runtime.cc)
-  target_compile_features(dpumesh_reactor_core PUBLIC cxx_std_17)
-  target_compile_options(dpumesh_reactor_core PRIVATE -Wall -Wextra)
-  target_include_directories(dpumesh_reactor_core
-    PUBLIC "${DPUMESH_INCLUDE_DIR}"
-    PRIVATE "${CMAKE_CURRENT_LIST_DIR}/src")
-  target_link_libraries(dpumesh_reactor_core
-    PUBLIC dpumesh_executor absl::status absl::statusor absl::strings
-           absl::any_invocable absl::function_ref absl::span
-    PRIVATE Threads::Threads)
+# What every target below compiles with.
+function(dpumesh_target name)
+  target_compile_features(${name} PUBLIC cxx_std_17)
+  target_compile_options(${name} PRIVATE -Wall -Wextra)
+  target_include_directories(${name} PRIVATE
+    "${CMAKE_CURRENT_LIST_DIR}/src"
+    "${CMAKE_CURRENT_LIST_DIR}/include"
+    "${CMAKE_CURRENT_LIST_DIR}/testing"
+    "${DPUMESH_INCLUDE_DIR}")
+endfunction()
 
-  add_library(grpc_dpumesh_reactor STATIC src/dmesh_grpc_runtime.cc)
-  target_compile_features(grpc_dpumesh_reactor PUBLIC cxx_std_17)
-  target_compile_options(grpc_dpumesh_reactor PRIVATE -Wall -Wextra)
-  target_include_directories(grpc_dpumesh_reactor
-    PRIVATE
-      "${CMAKE_CURRENT_LIST_DIR}/src"
-      "${DPUMESH_INCLUDE_DIR}")
-  target_link_libraries(grpc_dpumesh_reactor
-    PUBLIC dpumesh_reactor_core grpc_dpumesh_endpoint
-    PRIVATE Threads::Threads)
-
-  # The stream C ABI (include/dpumesh_stream.h) for the language adapters.
-  add_library(dpumesh_stream_core STATIC src/dmesh_stream.cc)
-  target_compile_features(dpumesh_stream_core PUBLIC cxx_std_17)
-  target_compile_options(dpumesh_stream_core PRIVATE -Wall -Wextra)
-  target_include_directories(dpumesh_stream_core
-    PUBLIC "${CMAKE_CURRENT_LIST_DIR}/include"
-    PRIVATE "${CMAKE_CURRENT_LIST_DIR}/src")
-  target_link_libraries(dpumesh_stream_core PUBLIC dpumesh_reactor_core)
-
-  # The same ABI over an in-process loopback, for the adapters' tests.
-  add_library(dpumesh_stream_loopback SHARED
-    src/dmesh_stream.cc testing/loopback_dmesh_ops.cc)
-  target_compile_features(dpumesh_stream_loopback PRIVATE cxx_std_17)
-  target_compile_options(dpumesh_stream_loopback PRIVATE -Wall -Wextra)
-  target_include_directories(dpumesh_stream_loopback
-    PUBLIC "${CMAKE_CURRENT_LIST_DIR}/include"
-    PRIVATE "${CMAKE_CURRENT_LIST_DIR}/src" "${CMAKE_CURRENT_LIST_DIR}/testing")
-  target_link_libraries(dpumesh_stream_loopback PRIVATE dpumesh_reactor_core)
-  target_link_options(dpumesh_stream_loopback PRIVATE
+# A shared library that exports only the stream C ABI
+# (include/dpumesh_stream.h); the reactor and abseil stay private to it.
+function(dpumesh_stream_library name)
+  add_library(${name} SHARED src/dmesh_stream.cc ${ARGN})
+  dpumesh_target(${name})
+  target_include_directories(${name} INTERFACE
+    "${CMAKE_CURRENT_LIST_DIR}/include")
+  target_link_libraries(${name} PRIVATE dpumesh_reactor_core)
+  target_link_options(${name} PRIVATE
     "-Wl,--version-script=${CMAKE_CURRENT_LIST_DIR}/src/dpumesh_stream.map"
     "-Wl,--exclude-libs,ALL" "-Wl,--no-undefined")
-else()
-  message(STATUS
-    "DPUmesh public headers were not found; the reactor target will not be built")
-endif()
+  set_target_properties(${name} PROPERTIES
+    LINK_DEPENDS "${CMAKE_CURRENT_LIST_DIR}/src/dpumesh_stream.map")
+endfunction()
 
-if(DPUMESH_INCLUDE_DIR AND DPUMESH_LIBRARY)
+# The reactor and runtime need no gRPC: the gRPC endpoint and the stream C ABI
+# are two sinks over them.
+add_library(dpumesh_reactor_core STATIC
+  src/dmesh_reactor.cc
+  src/dmesh_runtime.cc
+  src/spare_flows.cc
+  src/thread_executor.cc)
+dpumesh_target(dpumesh_reactor_core)
+target_link_libraries(dpumesh_reactor_core PUBLIC
+  absl::status absl::statusor absl::strings absl::any_invocable
+  absl::function_ref absl::span Threads::Threads)
+
+add_library(grpc_dpumesh_reactor STATIC
+  src/dmesh_endpoint.cc
+  src/dmesh_grpc_runtime.cc)
+dpumesh_target(grpc_dpumesh_reactor)
+target_link_libraries(grpc_dpumesh_reactor PUBLIC
+  dpumesh_reactor_core gRPC::grpc++)
+
+# The stream C ABI over an in-process loopback, for the adapters' tests.
+dpumesh_stream_library(dpumesh_stream_loopback
+  testing/loopback_dmesh_ops.cc testing/memory_dmesh_ops.cc)
+
+if(DPUMESH_LIBRARY)
   add_library(dpumesh_native UNKNOWN IMPORTED)
   set_target_properties(dpumesh_native PROPERTIES
     IMPORTED_LOCATION "${DPUMESH_LIBRARY}"
     INTERFACE_INCLUDE_DIRECTORIES "${DPUMESH_INCLUDE_DIR}")
 
-  add_library(grpc_dpumesh_native STATIC src/dmesh_api_ops.cc)
-  target_compile_features(grpc_dpumesh_native PUBLIC cxx_std_17)
-  target_compile_options(grpc_dpumesh_native PRIVATE -Wall -Wextra)
-  target_include_directories(grpc_dpumesh_native
-    PRIVATE "${CMAKE_CURRENT_LIST_DIR}/src" "${DPUMESH_ROOT}")
-  target_link_libraries(grpc_dpumesh_native PUBLIC dpumesh_native grpc_dpumesh_reactor)
+  # The stream C ABI over libdpumesh, for the language adapters.
+  dpumesh_stream_library(dpumesh_stream
+    src/dmesh_stream_open.cc src/dmesh_api_ops.cc)
+  target_link_libraries(dpumesh_stream PRIVATE dpumesh_native)
 
-  # Exports only dms_*; the reactor and abseil stay private to the library.
-  add_library(dpumesh_stream SHARED
-    src/dmesh_stream.cc src/dmesh_stream_open.cc src/dmesh_api_ops.cc)
-  target_compile_features(dpumesh_stream PRIVATE cxx_std_17)
-  target_compile_options(dpumesh_stream PRIVATE -Wall -Wextra)
-  target_include_directories(dpumesh_stream
-    PUBLIC "${CMAKE_CURRENT_LIST_DIR}/include"
-    PRIVATE "${CMAKE_CURRENT_LIST_DIR}/src")
-  target_link_libraries(dpumesh_stream PRIVATE dpumesh_reactor_core dpumesh_native)
-  target_link_options(dpumesh_stream PRIVATE
-    "-Wl,--version-script=${CMAKE_CURRENT_LIST_DIR}/src/dpumesh_stream.map"
-    "-Wl,--exclude-libs,ALL" "-Wl,--no-undefined")
-  set_target_properties(dpumesh_stream PROPERTIES
-    LINK_DEPENDS "${CMAKE_CURRENT_LIST_DIR}/src/dpumesh_stream.map")
-
-  add_library(grpc_dpumesh INTERFACE)
-  # Export bootstrap headers through the aggregate target.
+  # What a C++ gRPC application links.
+  add_library(grpc_dpumesh STATIC src/dmesh_api_ops.cc)
+  dpumesh_target(grpc_dpumesh)
   target_include_directories(grpc_dpumesh INTERFACE
     "${CMAKE_CURRENT_LIST_DIR}/src")
-  target_link_libraries(grpc_dpumesh INTERFACE
-    grpc_dpumesh_endpoint grpc_dpumesh_reactor grpc_dpumesh_native)
+  target_link_libraries(grpc_dpumesh PUBLIC grpc_dpumesh_reactor dpumesh_native)
 
-  # The C++ peer of the Go channel-bench: 64-byte verified unary echo over
-  # DPUMesh or, with -tcp, kernel TCP (bench/channel_bench.cc).
   add_executable(dpumesh_channel_bench bench/channel_bench.cc)
-  target_compile_features(dpumesh_channel_bench PRIVATE cxx_std_17)
-  target_compile_options(dpumesh_channel_bench PRIVATE -Wall -Wextra)
-  target_link_libraries(dpumesh_channel_bench PRIVATE grpc_dpumesh Threads::Threads)
+  dpumesh_target(dpumesh_channel_bench)
+  target_link_libraries(dpumesh_channel_bench PRIVATE grpc_dpumesh)
 
   if(DPUMESH_GRPC_BUILD_EXAMPLES AND DPUMESH_GRPC_SOURCE_DIR)
-    if(EXISTS "${CMAKE_CURRENT_LIST_DIR}/../../../examples/grpc/CMakeLists.txt")
-      add_subdirectory("${CMAKE_CURRENT_LIST_DIR}/../../../examples/grpc"
-                       "${CMAKE_CURRENT_BINARY_DIR}/examples/grpc")
-    endif()
+    add_subdirectory("${CMAKE_CURRENT_LIST_DIR}/../../../examples/grpc"
+                     "${CMAKE_CURRENT_BINARY_DIR}/examples/grpc")
   endif()
 else()
-  message(STATUS
-    "libdpumesh was not found; the native wrapper target will not be built")
+  message(STATUS "libdpumesh was not found; only the loopback library and the "
+                 "tests over memory doubles will be built")
 endif()
 
 if(BUILD_TESTING)
-  add_executable(grpc_dpumesh_endpoint_test
-    tests/endpoint_test.cc
-    tests/fake_endpoint_transport.cc)
-  target_compile_features(grpc_dpumesh_endpoint_test PRIVATE cxx_std_17)
-  target_compile_options(grpc_dpumesh_endpoint_test
-    PRIVATE -Wall -Wextra)
-  target_include_directories(grpc_dpumesh_endpoint_test PRIVATE
-    "${CMAKE_CURRENT_LIST_DIR}/src"
-    "${CMAKE_CURRENT_LIST_DIR}/tests")
-  target_link_libraries(grpc_dpumesh_endpoint_test
-    PRIVATE grpc_dpumesh_endpoint Threads::Threads)
-  add_test(NAME grpc_dpumesh_endpoint_test
-           COMMAND grpc_dpumesh_endpoint_test)
+  # dpumesh_test_program(name SOURCES <source>... LIBRARIES <library>...)
+  function(dpumesh_test_program name)
+    cmake_parse_arguments(ARG "" "" "SOURCES;LIBRARIES" ${ARGN})
+    add_executable(${name} ${ARG_SOURCES})
+    dpumesh_target(${name})
+    target_link_libraries(${name} PRIVATE ${ARG_LIBRARIES} Threads::Threads)
+  endfunction()
 
-  add_executable(grpc_dpumesh_channel_test
-    tests/grpc_channel_test.cc)
-  target_compile_features(grpc_dpumesh_channel_test PRIVATE cxx_std_17)
-  target_compile_options(grpc_dpumesh_channel_test PRIVATE -Wall -Wextra)
-  target_include_directories(grpc_dpumesh_channel_test PRIVATE
-    "${CMAKE_CURRENT_LIST_DIR}/src")
-  target_link_libraries(grpc_dpumesh_channel_test PRIVATE
-    grpc_dpumesh_endpoint Threads::Threads)
-  add_test(NAME grpc_dpumesh_channel_test
-           COMMAND grpc_dpumesh_channel_test)
+  # The native API doubles.
+  add_library(dpumesh_fake_native STATIC
+    testing/memory_dmesh_ops.cc
+    tests/fake_dmesh_ops.cc)
+  dpumesh_target(dpumesh_fake_native)
 
-  if(DPUMESH_INCLUDE_DIR)
-    add_executable(dpumesh_stream_test
-      tests/stream_test.cc
-      tests/fake_dmesh_ops.cc)
-    target_compile_features(dpumesh_stream_test PRIVATE cxx_std_17)
-    target_compile_options(dpumesh_stream_test PRIVATE -Wall -Wextra)
-    target_include_directories(dpumesh_stream_test PRIVATE
-      "${CMAKE_CURRENT_LIST_DIR}/src"
-      "${CMAKE_CURRENT_LIST_DIR}/tests")
-    target_link_libraries(dpumesh_stream_test PRIVATE
-      dpumesh_stream_core Threads::Threads)
-    add_test(NAME dpumesh_stream_test COMMAND dpumesh_stream_test)
+  dpumesh_test_program(grpc_dpumesh_endpoint_test
+    SOURCES tests/endpoint_test.cc
+    LIBRARIES grpc_dpumesh_reactor)
+  dpumesh_test_program(grpc_dpumesh_channel_test
+    SOURCES tests/grpc_channel_test.cc
+    LIBRARIES grpc_dpumesh_reactor)
+  dpumesh_test_program(grpc_dpumesh_reactor_test
+    SOURCES tests/reactor_test.cc
+    LIBRARIES grpc_dpumesh_reactor dpumesh_fake_native)
+  dpumesh_test_program(dpumesh_stream_test
+    SOURCES tests/stream_test.cc src/dmesh_stream.cc
+    LIBRARIES dpumesh_reactor_core dpumesh_fake_native)
+  dpumesh_test_program(dpumesh_stream_loopback_test
+    SOURCES tests/stream_loopback_test.cc
+    LIBRARIES dpumesh_stream_loopback)
+  set(DPUMESH_TESTS
+    grpc_dpumesh_endpoint_test grpc_dpumesh_channel_test
+    grpc_dpumesh_reactor_test dpumesh_stream_test
+    dpumesh_stream_loopback_test)
 
-    add_executable(dpumesh_stream_loopback_test tests/stream_loopback_test.cc)
-    target_compile_features(dpumesh_stream_loopback_test PRIVATE cxx_std_17)
-    target_compile_options(dpumesh_stream_loopback_test PRIVATE -Wall -Wextra)
-    target_link_libraries(dpumesh_stream_loopback_test PRIVATE
-      dpumesh_stream_loopback Threads::Threads)
-    add_test(NAME dpumesh_stream_loopback_test
-             COMMAND dpumesh_stream_loopback_test)
+  if(DPUMESH_LIBRARY)
+    dpumesh_test_program(grpc_dpumesh_native_link_test
+      SOURCES tests/native_api_link_test.cc
+      LIBRARIES grpc_dpumesh)
+    list(APPEND DPUMESH_TESTS grpc_dpumesh_native_link_test)
 
-    add_executable(grpc_dpumesh_reactor_test
-      tests/reactor_test.cc
-      tests/fake_dmesh_ops.cc
-      tests/fake_endpoint_transport.cc)
-    target_compile_features(grpc_dpumesh_reactor_test PRIVATE cxx_std_17)
-    target_compile_options(grpc_dpumesh_reactor_test
-      PRIVATE -Wall -Wextra)
-    target_include_directories(grpc_dpumesh_reactor_test PRIVATE
-      "${CMAKE_CURRENT_LIST_DIR}/src"
-      "${CMAKE_CURRENT_LIST_DIR}/tests"
-      "${DPUMESH_INCLUDE_DIR}")
-    target_link_libraries(grpc_dpumesh_reactor_test PRIVATE
-      grpc_dpumesh_reactor Threads::Threads)
-    add_test(NAME grpc_dpumesh_reactor_test
-             COMMAND grpc_dpumesh_reactor_test)
+    # Opens a real channel, so it runs by hand in a BlueField-enabled pod and
+    # is not registered with CTest.
+    dpumesh_test_program(dpumesh_stream_smoke
+      SOURCES tests/stream_smoke.cc
+      LIBRARIES dpumesh_stream)
   endif()
 
-  if(DPUMESH_INCLUDE_DIR AND DPUMESH_LIBRARY)
-    add_executable(grpc_dpumesh_native_link_test
-      tests/native_api_link_test.cc)
-    target_compile_features(grpc_dpumesh_native_link_test PRIVATE cxx_std_17)
-    target_include_directories(grpc_dpumesh_native_link_test PRIVATE
-      "${CMAKE_CURRENT_LIST_DIR}/src")
-    target_link_libraries(grpc_dpumesh_native_link_test
-      PRIVATE grpc_dpumesh)
-    add_test(NAME grpc_dpumesh_native_link_test
-             COMMAND grpc_dpumesh_native_link_test)
-
-    # This executable deliberately is not registered with CTest. It opens a real
-    # DPUmesh channel and therefore must only be run in a BlueField-enabled pod.
-    add_executable(grpc_dpumesh_native_runtime_smoke
-      tests/native_runtime_smoke.cc)
-    target_compile_features(grpc_dpumesh_native_runtime_smoke PRIVATE cxx_std_17)
-    target_compile_options(grpc_dpumesh_native_runtime_smoke
-      PRIVATE -Wall -Wextra)
-    target_include_directories(grpc_dpumesh_native_runtime_smoke PRIVATE
-      "${CMAKE_CURRENT_LIST_DIR}/src")
-    target_link_libraries(grpc_dpumesh_native_runtime_smoke
-      PRIVATE grpc_dpumesh Threads::Threads)
-
-    # Manual hardware test of the stream C ABI: an echo server and a
-    # ping-pong client in two processes.
-    add_executable(dpumesh_stream_smoke tests/stream_smoke.cc)
-    target_compile_features(dpumesh_stream_smoke PRIVATE cxx_std_17)
-    target_compile_options(dpumesh_stream_smoke PRIVATE -Wall -Wextra)
-    target_link_libraries(dpumesh_stream_smoke PRIVATE dpumesh_stream Threads::Threads)
-
-    # Manual two-pod hardware test. Run one copy in server mode and another in
-    # client mode; unlike native_runtime_smoke this executes a real gRPC RPC.
-    add_executable(grpc_dpumesh_native_grpc_smoke
-      tests/native_grpc_smoke.cc)
-    target_compile_features(grpc_dpumesh_native_grpc_smoke PRIVATE cxx_std_17)
-    target_compile_options(grpc_dpumesh_native_grpc_smoke
-      PRIVATE -Wall -Wextra)
-    target_include_directories(grpc_dpumesh_native_grpc_smoke PRIVATE
-      "${CMAKE_CURRENT_LIST_DIR}/src")
-    target_link_libraries(grpc_dpumesh_native_grpc_smoke
-      PRIVATE grpc_dpumesh Threads::Threads)
-  endif()
+  foreach(test IN LISTS DPUMESH_TESTS)
+    add_test(NAME ${test} COMMAND ${test})
+  endforeach()
 endif()

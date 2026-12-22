@@ -1,7 +1,6 @@
 #ifndef DPUMESH_GRPC_DMESH_REACTOR_H
 #define DPUMESH_GRPC_DMESH_REACTOR_H
 
-#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -16,26 +15,21 @@
 
 namespace dpumesh::grpc {
 
-class PreparedFlows;
+class SpareFlows;
 
 // One shard of QPs and its single owner thread. The owner waits on its QPs'
 // fds, is the sole caller of dmesh_poll_qp() for them and owns their
 // lifecycle; no QP is destroyed while a returned event batch can still name
 // it. One reactor also listens: it waits on the channel's fd and accepts.
-// Transmit operations run on the thread pumping the endpoint write -- the
-// Endpoint::Write() caller or the owner delivering TX_READY -- under a
-// per-connection lock, which the owner also takes before destroying that
-// connection's QP.
+// Transmit operations run on the writing thread or on the owner delivering
+// TX_READY, under a per-connection lock, which the owner also takes before it
+// destroys that connection's QP.
 class DmeshReactor final {
  public:
-  struct Options {
-    size_t event_batch_size = 64;
-  };
-
   // Each field is sampled independently.
   struct Stats {
     // Receives that exceeded the per-connection credit-retention cap. The
-    // connection is failed closed so its gRPC receive queue stays bounded.
+    // connection is failed closed so its receive queue stays bounded.
     uint64_t receive_credit_hold_dropped = 0;
     // Drains that ended on the per-iteration poll budget with the QP non-empty.
     uint64_t drain_budget_exhausted = 0;
@@ -43,40 +37,33 @@ class DmeshReactor final {
 
   struct ConnectedTransport {
     std::unique_ptr<EndpointTransport> transport;
-    // Retires this native connection independently of gRPC's Endpoint
-    // ownership.  Client channels use it as an incarnation fence when the
-    // last public channel reference is dropped: gRPC may retain an orphaned
-    // Endpoint on its asynchronous cleanup schedule, but the native QP must
-    // not remain live for that implementation detail.
-    std::function<void()> release;
-    // Carries the completions a gRPC call raises itself.
-    std::shared_ptr<Executor> callback_executor;
-    // Native identity of the two ends. The peer pair stays unset on a client
-    // QP: the DPU selects and pins a backend for that stream, so the host
-    // learns no peer pod.
+    // Resets the connection, whether or not `transport` still exists.
+    std::function<void()> abort;
+    // The two ends as the native API names them. The peer pair stays unset on
+    // a client QP: the DPU selects the backend, so the host learns no peer pod.
     uint16_t local_port = 0;
     int peer_pod = -1;
     uint16_t peer_port = 0;
   };
 
-  using ConnectCallback = absl::AnyInvocable<void(
-      absl::StatusOr<ConnectedTransport>)>;
+  using ConnectCallback =
+      absl::AnyInvocable<void(absl::StatusOr<ConnectedTransport>)>;
   using AcceptCallback = std::function<void(ConnectedTransport)>;
   // Places a stream the channel accepted on a reactor.
   using InboundRouter = std::function<void(dmesh_qp_t*)>;
 
+  // `ops`, `channel` and `spare_flows` must outlive the reactor.
   static absl::StatusOr<std::unique_ptr<DmeshReactor>> Create(
       DmeshApiOps* ops, dmesh_channel_t* channel, int post_max,
-      std::shared_ptr<Executor> callback_executor, Options options,
-      std::shared_ptr<PreparedFlows> prepared = nullptr);
+      std::shared_ptr<Executor> callback_executor, SpareFlows* spare_flows);
 
   ~DmeshReactor();
 
   DmeshReactor(const DmeshReactor&) = delete;
   DmeshReactor& operator=(const DmeshReactor&) = delete;
 
-  // QP creation and callback delivery are both asynchronous. The callback is
-  // delivered on callback_executor, never on the owner thread.
+  // Dials `service` on the owner thread; the callback executor delivers the
+  // result.
   void Connect(std::string service, ConnectCallback callback);
 
   // Makes this the reactor that waits on the channel's fd: the session's
@@ -89,11 +76,9 @@ class DmeshReactor final {
   // stays the caller's.
   bool Adopt(dmesh_qp_t* qp);
 
-  // Installs or replaces the callback for native inbound connections. Returns
-  // only after the owner has applied the change, so callers may advertise
-  // readiness immediately after success. The callback runs on
-  // callback_executor and receives the same transport shape as Connect(). An
-  // empty callback rejects future connection requests.
+  // Installs or replaces the callback for inbound connections, which the
+  // callback executor delivers; an empty one rejects them. Returns once the
+  // owner has applied the change, so a caller may then advertise readiness.
   absl::Status SetAcceptCallback(AcceptCallback callback);
 
   // Idempotent. Existing connections receive a terminal error and their QPs
@@ -107,7 +92,7 @@ class DmeshReactor final {
 
   explicit DmeshReactor(std::shared_ptr<Impl> impl);
 
-  std::shared_ptr<Impl> impl_;
+  const std::shared_ptr<Impl> impl_;
 };
 
 }  // namespace dpumesh::grpc

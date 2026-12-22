@@ -1,250 +1,162 @@
-// Manual hardware smoke for the stream C ABI; not registered with CTest.
-//   server: echoes every stream the DPU routes to DPUMESH_SERVICE until SIGTERM.
-//   client <target> <count> <size>: ping-pongs <count> messages of <size>
-//   bytes with the echo at <target>, checks every byte and prints the RTTs.
-#include <errno.h>
+// Manual hardware test of the stream C ABI; not registered with CTest.
+//   server: echoes every stream the DPU routes to DPUMESH_SERVICE until
+//   SIGTERM. client <target> <count> <size>: ping-pongs <count> messages of
+//   <size> bytes with the echo at <target>, checks every byte and prints the
+//   RTTs.
 #include <signal.h>
 
 #include <algorithm>
-#include <atomic>
 #include <chrono>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "dpumesh_stream.h"
+#include "stream_peers.h"
 
 namespace {
 
+using dpumesh::grpc::testing::StreamClient;
+using dpumesh::grpc::testing::StreamEcho;
 using Clock = std::chrono::steady_clock;
 
-std::atomic<bool> g_stop{false};
-std::atomic<int> g_live{0};
+constexpr std::chrono::seconds kTimeout(10);
 
-void* Alloc(void*, size_t len) { return std::malloc(len); }
+double MicrosecondsSince(Clock::time_point start) {
+  return std::chrono::duration<double, std::micro>(Clock::now() - start)
+      .count();
+}
 
-struct Echo {
-  dms_stream* stream = nullptr;
-  std::mutex mu;
-  std::string pending;
-  bool eof = false;
-  bool closed = false;
-
-  void Flush() {
-    while (!pending.empty()) {
-      const ssize_t n = dms_stream_write(stream, pending.data(), pending.size());
-      if (n == -EAGAIN) return;
-      if (n < 0) {
-        pending.clear();
-        eof = true;
-        break;
-      }
-      pending.erase(0, static_cast<size_t>(n));
-    }
-    if (eof && !closed) {
-      closed = true;
-      dms_stream_close(stream);
-    }
-  }
-  static int Recv(void* ctx, void* buf, size_t len) {
-    auto* self = static_cast<Echo*>(ctx);
-    std::lock_guard<std::mutex> lock(self->mu);
-    self->pending.append(static_cast<char*>(buf), len);
-    std::free(buf);
-    self->Flush();
-    return DMS_RECV_OK;
-  }
-  static void Writable(void* ctx) {
-    auto* self = static_cast<Echo*>(ctx);
-    std::lock_guard<std::mutex> lock(self->mu);
-    self->Flush();
-  }
-  static void Eof(void* ctx) {
-    auto* self = static_cast<Echo*>(ctx);
-    std::lock_guard<std::mutex> lock(self->mu);
-    self->eof = true;
-    self->Flush();
-  }
-  static void Error(void* ctx, int err, const char* message) {
-    std::fprintf(stderr, "echo stream error %d: %s\n", err, message);
-    auto* self = static_cast<Echo*>(ctx);
-    std::lock_guard<std::mutex> lock(self->mu);
-    self->eof = true;
-    self->pending.clear();
-    self->Flush();
-  }
-  static void Released(void* ctx) {
-    delete static_cast<Echo*>(ctx);
-    g_live.fetch_sub(1);
-  }
-  static constexpr dms_stream_callbacks kCallbacks = {
-      Alloc, Recv, Writable, Eof, Error, Released};
-
-  static void OnAccept(void*, dms_stream* s) {
-    auto* echo = new Echo;
-    echo->stream = s;
-    g_live.fetch_add(1);
-    std::lock_guard<std::mutex> lock(echo->mu);
-    dms_stream_bind(s, &kCallbacks, echo);
-  }
-};
+dms_runtime* OpenRuntime() {
+  char err[256] = {0};
+  dms_runtime* const runtime = dms_runtime_open(err, sizeof(err));
+  if (runtime == nullptr) std::fprintf(stderr, "dms_runtime_open: %s\n", err);
+  return runtime;
+}
 
 int Server() {
-  char err[256] = {0};
-  dms_runtime* rt = dms_runtime_open(err, sizeof(err));
-  if (rt == nullptr) {
-    std::fprintf(stderr, "dms_runtime_open: %s\n", err);
-    return 1;
-  }
-  if (dms_listen(rt, Echo::OnAccept, nullptr) != 0) return 1;
+  // Blocked before the runtime starts threads, for the sigwait below.
+  sigset_t stop_signals;
+  sigemptyset(&stop_signals);
+  sigaddset(&stop_signals, SIGINT);
+  sigaddset(&stop_signals, SIGTERM);
+  pthread_sigmask(SIG_BLOCK, &stop_signals, nullptr);
+
+  dms_runtime* const runtime = OpenRuntime();
+  if (runtime == nullptr) return 1;
+  StreamEcho echo;
+  if (dms_listen(runtime, StreamEcho::OnAccept, &echo) != 0) return 1;
   std::printf("STREAM_SMOKE_SERVER_READY post_max=%zu\n",
-              dms_runtime_post_max(rt));
+              dms_runtime_post_max(runtime));
   std::fflush(stdout);
-  while (!g_stop.load()) std::this_thread::sleep_for(std::chrono::milliseconds(50));
-  dms_listen(rt, nullptr, nullptr);
-  dms_runtime_close(rt);
-  std::printf("STREAM_SMOKE_SERVER_DONE live=%d\n", g_live.load());
+
+  int signal_number = 0;
+  sigwait(&stop_signals, &signal_number);
+  dms_listen(runtime, nullptr, nullptr);
+  dms_runtime_close(runtime);
+  std::printf("STREAM_SMOKE_SERVER_DONE live=%d\n", echo.live_streams());
   return 0;
 }
 
-struct Pinger {
-  std::mutex mu;
-  std::string received;
-  std::atomic<bool> connected{false};
-  std::atomic<bool> failed{false};
-  std::atomic<bool> released{false};
-  dms_stream* stream = nullptr;
+// Encodes the byte position across the whole message: a 256-byte repeating
+// pattern cannot detect replayed or reordered 8 KiB segments.
+void FillMessage(int number, std::string* message) {
+  for (size_t i = 0; i < message->size(); ++i) {
+    const uint64_t word =
+        (static_cast<uint64_t>(i / 8) * 0x9e3779b97f4a7c15ULL) ^
+        (static_cast<uint64_t>(number) * 0xd6e8feb86659fd93ULL);
+    (*message)[i] = static_cast<char>(word >> ((i % 8) * 8));
+  }
+}
 
-  static int Recv(void* ctx, void* buf, size_t len) {
-    auto* self = static_cast<Pinger*>(ctx);
-    std::lock_guard<std::mutex> lock(self->mu);
-    self->received.append(static_cast<char*>(buf), len);
-    std::free(buf);
-    return DMS_RECV_OK;
+// Sends `message` and checks its echo, the only bytes `client` holds.
+bool PingPong(StreamClient* client, int number, const std::string& message) {
+  const auto start = Clock::now();
+  if (!dpumesh::grpc::testing::WriteAll(client->stream, message)) {
+    std::fprintf(stderr, "message %d: write failed\n", number);
+    return false;
   }
-  static void Writable(void*) {}
-  static void Eof(void* ctx) { static_cast<Pinger*>(ctx)->failed.store(true); }
-  static void Error(void* ctx, int err, const char* message) {
-    std::fprintf(stderr, "client stream error %d: %s\n", err, message);
-    static_cast<Pinger*>(ctx)->failed.store(true);
-  }
-  static void Released(void* ctx) {
-    static_cast<Pinger*>(ctx)->released.store(true);
-  }
-  static constexpr dms_stream_callbacks kCallbacks = {
-      Alloc, Recv, Writable, Eof, Error, Released};
-
-  static void OnConnect(void* ctx, dms_stream* s, int err, const char* msg) {
-    auto* self = static_cast<Pinger*>(ctx);
-    if (s == nullptr) {
-      std::fprintf(stderr, "connect failed %d: %s\n", err, msg);
-      self->failed.store(true);
-      return;
+  while (client->ReceivedLength() < message.size()) {
+    if (client->failed || Clock::now() - start > kTimeout) {
+      std::fprintf(stderr, "message %d: no echo\n", number);
+      return false;
     }
-    self->stream = s;
-    dms_stream_bind(s, &kCallbacks, self);
-    self->connected.store(true);
   }
+  return true;
+}
 
-  size_t Size() {
-    std::lock_guard<std::mutex> lock(mu);
-    return received.size();
+bool CheckEcho(StreamClient* client, int number, const std::string& message) {
+  std::lock_guard<std::mutex> lock(client->mu);
+  const std::string received = std::move(client->received);
+  client->received.clear();
+  if (received == message) return true;
+  const auto [sent, echoed] = std::mismatch(message.begin(), message.end(),
+                                            received.begin(), received.end());
+  if (sent == message.end()) {
+    std::fprintf(stderr, "message %d: %zu bytes echoed\n", number,
+                 received.size());
+  } else {
+    std::fprintf(stderr,
+                 "message %d: echo differs at byte %td (expected=%02x "
+                 "actual=%02x)\n",
+                 number, sent - message.begin(),
+                 static_cast<unsigned char>(*sent),
+                 static_cast<unsigned char>(*echoed));
   }
-};
+  return false;
+}
 
 int Client(const char* target, int count, size_t size) {
-  char err[256] = {0};
-  dms_runtime* rt = dms_runtime_open(err, sizeof(err));
-  if (rt == nullptr) {
-    std::fprintf(stderr, "dms_runtime_open: %s\n", err);
-    return 1;
-  }
-  Pinger pinger;
+  dms_runtime* const runtime = OpenRuntime();
+  if (runtime == nullptr) return 1;
+  StreamClient client;
   const auto connect_start = Clock::now();
-  dms_connect(rt, target, Pinger::OnConnect, &pinger);
-  while (!pinger.connected.load() && !pinger.failed.load()) {
-    if (Clock::now() - connect_start > std::chrono::seconds(10)) break;
+  dms_connect(runtime, target, StreamClient::OnConnect, &client);
+  while (!client.connected) {
+    if (client.failed || Clock::now() - connect_start > kTimeout) return 1;
     std::this_thread::sleep_for(std::chrono::microseconds(100));
   }
-  if (!pinger.connected.load()) return 1;
-  const double connect_us =
-      std::chrono::duration<double, std::micro>(Clock::now() - connect_start)
-          .count();
+  const double connect_us = MicrosecondsSince(connect_start);
 
   std::string message(size, '\0');
-  std::vector<double> rtts;
-  size_t expected = 0;
+  std::vector<double> rtts_us;
   bool ok = true;
   for (int i = 0; i < count && ok; ++i) {
-    for (size_t j = 0; j < size; ++j) {
-      // Encode the byte position across the whole message. A 256-byte
-      // repeating pattern cannot detect replay/reordering of 8 KiB segments.
-      const uint64_t word = (static_cast<uint64_t>(j / 8) * 0x9e3779b97f4a7c15ULL) ^
-                            (static_cast<uint64_t>(i) * 0xd6e8feb86659fd93ULL);
-      message[j] = static_cast<char>(word >> ((j % 8) * 8));
-    }
+    FillMessage(i, &message);
     const auto start = Clock::now();
-    size_t sent = 0;
-    while (sent < size) {
-      const ssize_t n =
-          dms_stream_write(pinger.stream, message.data() + sent, size - sent);
-      if (n == -EAGAIN) continue;
-      if (n < 0) {
-        std::fprintf(stderr, "write failed: %zd\n", n);
-        ok = false;
-        break;
-      }
-      sent += static_cast<size_t>(n);
-    }
-    expected += size;
-    while (ok && pinger.Size() < expected) {
-      if (pinger.failed.load() ||
-          Clock::now() - start > std::chrono::seconds(10)) {
-        std::fprintf(stderr, "message %d: no echo\n", i);
-        ok = false;
-      }
-    }
-    rtts.push_back(
-        std::chrono::duration<double, std::micro>(Clock::now() - start).count());
-    std::lock_guard<std::mutex> lock(pinger.mu);
-    if (ok && pinger.received.compare(expected - size, size, message) != 0) {
-      auto mismatch = std::mismatch(message.begin(), message.end(),
-                                   pinger.received.begin() + expected - size);
-      const size_t offset = static_cast<size_t>(mismatch.first - message.begin());
-      std::fprintf(stderr, "message %d: echo differs at byte %zu (expected=%02x actual=%02x)\n",
-                   i, offset, static_cast<unsigned char>(*mismatch.first),
-                   static_cast<unsigned char>(*mismatch.second));
-      ok = false;
-    }
+    ok = PingPong(&client, i, message);
+    rtts_us.push_back(MicrosecondsSince(start));
+    ok = ok && CheckEcho(&client, i, message);
   }
-  dms_stream_close(pinger.stream);
-  while (!pinger.released.load()) std::this_thread::yield();
-  dms_runtime_close(rt);
-  if (!ok) return 1;
-  std::sort(rtts.begin(), rtts.end());
+  dms_stream_close(client.stream);
+  while (!client.released) std::this_thread::yield();
+  dms_runtime_close(runtime);
+  if (!ok || rtts_us.empty()) return 1;
+
+  std::sort(rtts_us.begin(), rtts_us.end());
   std::printf(
       "STREAM_SMOKE_CLIENT_DONE count=%d size=%zu connect_us=%.0f "
       "rtt_p50_us=%.1f rtt_p99_us=%.1f rtt_max_us=%.1f\n",
-      count, size, connect_us, rtts[rtts.size() / 2],
-      rtts[std::min(rtts.size() - 1, rtts.size() * 99 / 100)], rtts.back());
+      count, size, connect_us, rtts_us[rtts_us.size() / 2],
+      rtts_us[rtts_us.size() * 99 / 100], rtts_us.back());
   return 0;
 }
 
 }  // namespace
 
 int main(int argc, char** argv) {
-  signal(SIGTERM, [](int) { g_stop.store(true); });
-  signal(SIGINT, [](int) { g_stop.store(true); });
-  if (argc >= 2 && std::strcmp(argv[1], "server") == 0) return Server();
-  if (argc >= 5 && std::strcmp(argv[1], "client") == 0) {
+  if (argc == 2 && std::strcmp(argv[1], "server") == 0) return Server();
+  if (argc == 5 && std::strcmp(argv[1], "client") == 0) {
     return Client(argv[2], std::atoi(argv[3]),
                   static_cast<size_t>(std::atol(argv[4])));
   }
-  std::fprintf(stderr,
-               "usage: %s server | client <target> <count> <size>\n", argv[0]);
+  std::fprintf(stderr, "usage: %s server | client <target> <count> <size>\n",
+               argv[0]);
   return 2;
 }

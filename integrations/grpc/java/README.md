@@ -13,9 +13,9 @@ ManagedChannel channel = DpumeshGrpc.channelBuilder("10.96.0.5:9555").build();
 ```
 
 The server serves `DPUMESH_PORT` on the Pod IP, or `DPUMESH_SERVICE` (the
-`forPort` port is unused); a channel
-target is a `"<host>:<port>"` service address. A JNI library, packed in the
-jar, binds the [stream C ABI](../README.md), loaded with `dlopen`.
+`forPort` port is unused); a channel target is a `"<host>:<port>"` service
+address. A JNI library, packed in the jar, binds the
+[stream C ABI](../README.md), loaded with `dlopen`.
 
 - `DpumeshChannel` and `DpumeshServerChannel` run on any Netty event loop;
   stream events arrive on the DPUMesh runtime's thread and run on the

@@ -29,7 +29,6 @@ import (
 	"flag"
 	"fmt"
 	"log"
-	"net"
 	"os"
 	"sort"
 	"strconv"
@@ -304,5 +303,3 @@ func client(target string, sizes []int, phases []string, n, m, rate int, rates [
 	fmt.Println("RPC_SIZE_DONE")
 	return failed
 }
-
-var _ net.Conn // dmeshgrpc returns net.Conn values

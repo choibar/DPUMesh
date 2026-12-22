@@ -20,8 +20,9 @@ rm -rf src && mkdir src && tar xzf "grpcio-$VERSION.tar.gz" -C src
 patch -s -d "src/grpcio-$VERSION" -p1 < "$HERE/patches/grpcio-$VERSION-dpumesh.patch"
 # setup.py takes sources inside its tree only.
 mkdir "src/grpcio-$VERSION/dpumesh"
-cp "$HERE"/src/dpumesh_grpcio.{cc,h} "$ROOT"/integrations/grpc/cpp/include/dpumesh_stream.h \
-    "$ROOT"/integrations/grpc/cpp/src/{dmesh_endpoint.cc,dmesh_endpoint.h,endpoint_transport.h,executor.h} \
+CPP=$HERE/../cpp
+cp "$HERE"/src/dpumesh_grpcio.{cc,h} "$CPP"/include/dpumesh_stream{,_binding}.h \
+    "$CPP"/src/{client_event_engine.h,dmesh_endpoint.{cc,h},endpoint_transport.h,executor.h} \
     "src/grpcio-$VERSION/dpumesh/"
 (cd "src/grpcio-$VERSION" &&
     GRPC_PYTHON_BUILD_WITH_CYTHON=1 \

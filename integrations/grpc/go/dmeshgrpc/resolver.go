@@ -3,6 +3,7 @@ package dmeshgrpc
 import (
 	"fmt"
 	"net"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -18,12 +19,17 @@ import (
 // stream to the same target.
 const Scheme = "dmesh"
 
-const roundRobin = `{"loadBalancingConfig":[{"round_robin":{}}]}`
+// staticScheme lists several targets, as Online Boutique's own resolver does.
+const staticScheme = "static"
 
-const connPrefix = "conn/"
+const roundRobinConfig = `{"loadBalancingConfig":[{"round_robin":{}}]}`
 
-type scaleTarget struct {
-	count     int
+const streamPrefix = "conn/"
+
+// targetScale is the DPU's request for one target and the resolvers that
+// follow it.
+type targetScale struct {
+	streams   int
 	seq       uint32 // last SCALE applied; 0 = none yet
 	resolvers map[*scaleResolver]struct{}
 }
@@ -35,13 +41,50 @@ var scaling = struct {
 	// apply serializes state pushes, so ClientConns see SCALEs in order. It
 	// is never taken by Close, which gRPC may call while holding its own locks.
 	apply   sync.Mutex
-	targets map[string]*scaleTarget
-}{targets: make(map[string]*scaleTarget)}
+	targets map[string]*targetScale
+}{targets: make(map[string]*targetScale)}
+
+// scaleOfLocked returns target's state, one stream until the first SCALE.
+// Requires scaling's lock.
+func scaleOfLocked(target string) *targetScale {
+	scale := scaling.targets[target]
+	if scale == nil {
+		scale = &targetScale{streams: 1, resolvers: make(map[*scaleResolver]struct{})}
+		scaling.targets[target] = scale
+	}
+	return scale
+}
+
+// applyScale sets target's stream count for every ClientConn of it and
+// returns how many there are. A SCALE older than the last applied one (seq
+// wraps) changes nothing.
+func applyScale(target string, count int, seq uint32) int {
+	scaling.apply.Lock()
+	defer scaling.apply.Unlock()
+	scaling.Lock()
+	scale := scaleOfLocked(target)
+	if scale.seq != 0 && int32(seq-scale.seq) <= 0 {
+		defer scaling.Unlock()
+		return len(scale.resolvers)
+	}
+	scale.seq, scale.streams = seq, max(count, 1)
+	resolvers := make([]*scaleResolver, 0, len(scale.resolvers))
+	for r := range scale.resolvers {
+		resolvers = append(resolvers, r)
+	}
+	scaling.Unlock()
+	for _, r := range resolvers {
+		r.push()
+	}
+	return len(resolvers)
+}
 
 type scaleResolver struct {
-	targets            []string
+	targets []string
+	// The target is each address's ServerName: the authority of its RPCs and
+	// what vipPicker groups streams by.
 	useTargetAuthority bool
-	cc                 resolver.ClientConn
+	clientConn         resolver.ClientConn
 }
 
 func (*scaleResolver) ResolveNow(resolver.ResolveNowOptions) {}
@@ -54,180 +97,131 @@ func (r *scaleResolver) Close() {
 	scaling.Unlock()
 }
 
-// Build and applyScale serialize updates with scaling.apply. Read all counts
-// under scaling's state lock, then drop it before calling back into gRPC, which
-// may close a resolver while it holds its own lock.
+// push gives the ClientConn one address per stream. Its callers serialize
+// updates with scaling.apply. It reads all counts under scaling's state lock,
+// then drops it before calling back into gRPC, which may close a resolver
+// while it holds its own lock.
 func (r *scaleResolver) push() {
 	var addresses []resolver.Address
 	scaling.Lock()
 	for _, target := range r.targets {
-		streams := scaleAddresses(target, scaling.targets[target].count)
-		if r.useTargetAuthority {
-			for i := range streams {
-				streams[i].ServerName = target
+		for stream := range scaling.targets[target].streams {
+			address := resolver.Address{Addr: streamAddress(target, stream)}
+			if r.useTargetAuthority {
+				address.ServerName = target
 			}
+			addresses = append(addresses, address)
 		}
-		addresses = append(addresses, streams...)
 	}
 	scaling.Unlock()
-	config := roundRobin
+	config := roundRobinConfig
 	if len(r.targets) > 1 {
 		config = vipRoundRobinConfig
 	}
-	_ = r.cc.UpdateState(resolver.State{
+	_ = r.clientConn.UpdateState(resolver.State{
 		Addresses:     addresses,
-		ServiceConfig: r.cc.ParseServiceConfig(config),
+		ServiceConfig: r.clientConn.ParseServiceConfig(config),
 	})
 }
 
-func scaleAddresses(target string, count int) []resolver.Address {
-	if count < 1 {
-		count = 1
-	}
-	out := make([]resolver.Address, count)
-	for k := range out {
-		addr := target
-		if k > 0 {
-			addr = connPrefix + strconv.Itoa(k) + "/" + target
-		}
-		out[k] = resolver.Address{Addr: addr}
-	}
-	return out
-}
-
-// scaleBuilder builds the scale resolver for Scheme, single VIP targets in
-// passthrough or DNS, and the VIP lists used by OB's static resolver.
+// scaleBuilder builds the scale resolver for targets of its scheme: any
+// "<ip>:<port>" or "<name>:<port>" of Scheme, a single VIP in passthrough or
+// DNS, and a VIP list in static.
 type scaleBuilder struct{ scheme string }
 
-func (b scaleBuilder) Scheme() string {
-	if b.scheme == "" {
-		return Scheme
-	}
-	return b.scheme
-}
+func (b scaleBuilder) Scheme() string { return b.scheme }
 
-// serviceAddress reports whether target is "<ip>:<port>" with a literal IP.
-func serviceAddress(target string) bool {
-	host, _, err := net.SplitHostPort(target)
-	if err != nil || net.ParseIP(host) == nil {
-		return false
-	}
-	_, err = splitTarget(target)
-	return err == nil
-}
-
-func (b scaleBuilder) Build(t resolver.Target, cc resolver.ClientConn, opts resolver.BuildOptions) (resolver.Resolver, error) {
-	target := t.Endpoint()
-	targets := []string{target}
-	if b.scheme == "static" {
-		targets = staticServiceAddresses(target)
-	} else if b.scheme != "" && !serviceAddress(target) {
-		targets = nil
+func (b scaleBuilder) Build(target resolver.Target, cc resolver.ClientConn, opts resolver.BuildOptions) (resolver.Resolver, error) {
+	targets, err := b.scaledTargets(target.Endpoint())
+	if err != nil {
+		return nil, err
 	}
 	if len(targets) == 0 {
 		// The application's registered resolver handles targets outside this VIP format.
-		if g := resolver.Get(b.scheme); g != nil {
-			return g.Build(t, cc, opts)
+		if registered := resolver.Get(b.scheme); registered != nil {
+			return registered.Build(target, cc, opts)
 		}
 		return nil, fmt.Errorf("dmeshgrpc: no resolver for scheme %q", b.scheme)
 	}
-	if b.scheme == "" {
-		if _, err := splitTarget(target); err != nil {
-			return nil, err
-		}
-	}
-	r := &scaleResolver{targets: targets, useTargetAuthority: b.scheme == "static", cc: cc}
+	r := &scaleResolver{targets: targets, useTargetAuthority: b.scheme == staticScheme, clientConn: cc}
 	scaling.apply.Lock()
 	defer scaling.apply.Unlock()
 	scaling.Lock()
-	for _, vip := range targets {
-		st := scaling.targets[vip]
-		if st == nil {
-			st = &scaleTarget{count: 1, resolvers: make(map[*scaleResolver]struct{})}
-			scaling.targets[vip] = st
-		}
-		st.resolvers[r] = struct{}{}
+	for _, target := range targets {
+		scaleOfLocked(target).resolvers[r] = struct{}{}
 	}
 	scaling.Unlock()
 	r.push()
 	return r, nil
 }
 
+// scaledTargets returns the targets of endpoint this resolver scales: none
+// when the endpoint is left to the scheme's own resolver.
+func (b scaleBuilder) scaledTargets(endpoint string) ([]string, error) {
+	if b.scheme == Scheme {
+		_, _, err := splitTarget(endpoint)
+		return []string{endpoint}, err
+	}
+	if b.scheme == staticScheme {
+		return staticServiceAddresses(endpoint), nil
+	}
+	if !isServiceAddress(endpoint) {
+		return nil, nil
+	}
+	return []string{endpoint}, nil
+}
+
+// staticServiceAddresses splits a list of service addresses, or returns nil
+// when an entry is something else.
 func staticServiceAddresses(endpoint string) []string {
 	var addresses []string
-	seen := make(map[string]bool)
 	for _, entry := range strings.Split(endpoint, ",") {
 		address := strings.TrimSpace(entry)
-		if address == "" {
+		if address == "" || slices.Contains(addresses, address) {
 			continue
 		}
-		if !serviceAddress(address) {
+		if !isServiceAddress(address) {
 			return nil
 		}
-		if !seen[address] {
-			seen[address] = true
-			addresses = append(addresses, address)
-		}
+		addresses = append(addresses, address)
 	}
 	return addresses
 }
 
-// applyScale sets target's stream count for every ClientConn of it and
-// returns how many there are. A SCALE older than the last applied one (seq
-// wraps) changes nothing.
-func applyScale(target string, count int, seq uint32) int {
-	if count < 1 {
-		count = 1
-	}
-	scaling.apply.Lock()
-	defer scaling.apply.Unlock()
-	scaling.Lock()
-	st := scaling.targets[target]
-	if st == nil {
-		st = &scaleTarget{count: 1, resolvers: make(map[*scaleResolver]struct{})}
-		scaling.targets[target] = st
-	}
-	if st.seq != 0 && int32(seq-st.seq) <= 0 {
-		n := len(st.resolvers)
-		scaling.Unlock()
-		return n
-	}
-	st.seq, st.count = seq, count
-	rs := make([]*scaleResolver, 0, len(st.resolvers))
-	for r := range st.resolvers {
-		rs = append(rs, r)
-	}
-	scaling.Unlock()
-	for _, r := range rs {
-		r.push()
-	}
-	return len(rs)
+// isServiceAddress reports whether target is "<ip>:<port>" with a literal IP.
+func isServiceAddress(target string) bool {
+	host, _, err := splitTarget(target)
+	return err == nil && net.ParseIP(host) != nil
 }
 
-// dialAddress strips a "conn/<k>/" stream prefix.
-func dialAddress(addr string) (string, error) {
-	rest, ok := strings.CutPrefix(addr, connPrefix)
-	if !ok {
-		return addr, nil
-	}
-	i := strings.IndexByte(rest, '/')
-	if i <= 0 {
-		return "", fmt.Errorf("dmeshgrpc: malformed stream address %q", addr)
-	}
-	if _, err := strconv.Atoi(rest[:i]); err != nil {
-		return "", fmt.Errorf("dmeshgrpc: malformed stream address %q", addr)
-	}
-	return rest[i+1:], nil
-}
-
-func splitTarget(addr string) (int, error) {
-	_, p, err := net.SplitHostPort(addr)
+func splitTarget(target string) (host string, port int, err error) {
+	host, portText, err := net.SplitHostPort(target)
 	if err != nil {
-		return 0, err
+		return "", 0, err
 	}
-	port, err := strconv.Atoi(p)
+	port, err = strconv.Atoi(portText)
 	if err != nil || port < 1 || port > 65535 {
-		return 0, fmt.Errorf("dmeshgrpc: %q has no valid port", addr)
+		return "", 0, fmt.Errorf("dmeshgrpc: %q has no valid port", target)
 	}
-	return port, nil
+	return host, port, nil
+}
+
+// streamAddress names a target's stream, and streamTarget is its inverse.
+func streamAddress(target string, stream int) string {
+	if stream == 0 {
+		return target
+	}
+	return streamPrefix + strconv.Itoa(stream) + "/" + target
+}
+
+func streamTarget(address string) (string, error) {
+	rest, hasPrefix := strings.CutPrefix(address, streamPrefix)
+	if !hasPrefix {
+		return address, nil
+	}
+	stream, target, hasTarget := strings.Cut(rest, "/")
+	if _, err := strconv.Atoi(stream); err != nil || !hasTarget {
+		return "", fmt.Errorf("dmeshgrpc: malformed stream address %q", address)
+	}
+	return target, nil
 }

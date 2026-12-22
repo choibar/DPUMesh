@@ -1,16 +1,18 @@
-// channel_bench: the C++ peer of integrations/grpc/go/cmd/channel-bench. It
-// speaks the same wire (/dmesh.ChannelBench/Echo, a 64-byte raw request echoed
-// unchanged, bytes 0-7 the little-endian sequence number and 8-15 the worker
-// ID), takes the same flags and prints the same JSON lines, over the DPUMesh
-// C++ adapter or, with -tcp host:port, kernel TCP. -start-file is not
-// supported. With -tcp, native_dials is empty: gRPC C++ exposes no dial
-// count, so a TCP reconnect is not detected.
+// The C++ peer of integrations/grpc/go/cmd/channel-bench. It speaks the same
+// wire (/dmesh.ChannelBench/Echo, a 64-byte raw request echoed unchanged, bytes
+// 0-7 the little-endian sequence number and 8-15 the worker ID), takes the same
+// flags and prints the same JSON lines, over the DPUMesh C++ adapter or, with
+// -tcp host:port, kernel TCP. -start-file is not supported. With -tcp,
+// native_dials is empty: gRPC C++ exposes no dial count, so a TCP reconnect is
+// not detected.
+#include <errno.h>
 #include <signal.h>
 #include <sys/resource.h>
 
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <climits>
 #include <cmath>
 #include <condition_variable>
 #include <cstdint>
@@ -18,10 +20,11 @@
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
-#include <future>
+#include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
+#include <numeric>
 #include <string>
 #include <thread>
 #include <utility>
@@ -29,7 +32,6 @@
 
 #include <grpc/impl/channel_arg_names.h>
 #include <grpcpp/create_channel.h>
-#include <grpcpp/generic/callback_generic_service.h>
 #include <grpcpp/generic/generic_stub.h>
 #include <grpcpp/passive_listener.h>
 #include <grpcpp/security/credentials.h>
@@ -37,123 +39,27 @@
 #include <grpcpp/server.h>
 #include <grpcpp/server_builder.h>
 #include <grpcpp/support/byte_buffer.h>
-#include <grpcpp/support/slice.h>
 
 #include "dmesh_api_ops.h"
 #include "dmesh_grpc_runtime.h"
 #include "dmesh_runtime.h"
+#include "forwarding_dmesh_ops.h"
+#include "generic_echo.h"
 
 namespace {
 
-using Clock = std::chrono::steady_clock;
-using Wall = std::chrono::system_clock;
+using dpumesh::grpc::DmeshRuntime;
+using dpumesh::grpc::testing::CallEcho;
+using dpumesh::grpc::testing::EchoService;
+using dpumesh::grpc::testing::FromBuffer;
+using dpumesh::grpc::testing::ToBuffer;
 using std::chrono::duration_cast;
 using std::chrono::nanoseconds;
+using Clock = std::chrono::steady_clock;
+using WallClock = std::chrono::system_clock;
 
 constexpr char kMethod[] = "/dmesh.ChannelBench/Echo";
 constexpr size_t kPayloadBytes = 64;
-
-// ---- native accounting ----------------------------------------------------
-
-// Counts native dials and records failed QP/channel teardown, like the Go
-// fixture's dial counter and close tracker.
-struct NativeCounters {
-  std::atomic<int64_t> dials{0};
-  std::atomic<int64_t> closes{0};
-  std::mutex mu;
-  std::string close_errors;
-
-  void Failed(const char* what, int rc) {
-    std::lock_guard<std::mutex> lock(mu);
-    if (!close_errors.empty()) close_errors += "; ";
-    close_errors += std::string(what) + ": " + std::strerror(rc < 0 ? -rc : rc);
-  }
-  std::string Errors() {
-    std::lock_guard<std::mutex> lock(mu);
-    return close_errors;
-  }
-};
-
-class CountingOps final : public dpumesh::grpc::DmeshApiOps {
- public:
-  CountingOps(std::unique_ptr<DmeshApiOps> inner,
-              std::shared_ptr<NativeCounters> counters)
-      : inner_(std::move(inner)), counters_(std::move(counters)) {}
-
-  dmesh_channel_t* CreateChannel() override { return inner_->CreateChannel(); }
-  int DestroyChannel(dmesh_channel_t* channel) override {
-    const int rc = inner_->DestroyChannel(channel);
-    if (rc != 0) counters_->Failed("destroy channel", rc);
-    return rc;
-  }
-  int PostMax(dmesh_channel_t* channel) override {
-    return inner_->PostMax(channel);
-  }
-  int ChannelFd(dmesh_channel_t* channel) override {
-    return inner_->ChannelFd(channel);
-  }
-  dmesh_qp_t* Accept(dmesh_channel_t* channel) override {
-    return inner_->Accept(channel);
-  }
-  dmesh_qp_t* CreateQp(dmesh_channel_t* channel, const char* target) override {
-    dmesh_qp_t* qp = inner_->CreateQp(channel, target);
-    if (qp != nullptr) counters_->dials.fetch_add(1);
-    return qp;
-  }
-  int QpFd(dmesh_qp_t* qp) override { return inner_->QpFd(qp); }
-  int SpareReady(dmesh_qp_t* qp) override { return inner_->SpareReady(qp); }
-  int DestroyQp(dmesh_qp_t* qp) override {
-    const int rc = inner_->DestroyQp(qp);
-    counters_->closes.fetch_add(1);
-    if (rc != 0) counters_->Failed("destroy QP", rc);
-    return rc;
-  }
-  int AbortQp(dmesh_qp_t* qp) override {
-    const int rc = inner_->AbortQp(qp);
-    counters_->closes.fetch_add(1);
-    if (rc != 0) counters_->Failed("abort QP", rc);
-    return rc;
-  }
-  void* Alloc(dmesh_qp_t* qp, uint32_t len) override {
-    return inner_->Alloc(qp, len);
-  }
-  int PostSend(dmesh_qp_t* qp, const void* buffer, uint32_t len) override {
-    return inner_->PostSend(qp, buffer, len);
-  }
-  int Flush(dmesh_qp_t* qp) override { return inner_->Flush(qp); }
-  int PollQp(dmesh_qp_t* qp, dmesh_event_t* events, int max_events) override {
-    return inner_->PollQp(qp, events, max_events);
-  }
-  void ReleaseRxBuffer(dmesh_channel_t* channel,
-                       dmesh_event_t* event) override {
-    inner_->ReleaseRxBuffer(channel, event);
-  }
-
- private:
-  std::unique_ptr<DmeshApiOps> inner_;
-  std::shared_ptr<NativeCounters> counters_;
-};
-
-std::shared_ptr<dpumesh::grpc::DmeshRuntime> CreateRuntime(
-    size_t reactors, const std::shared_ptr<NativeCounters>& counters,
-    std::string* error) {
-  auto ops = std::make_unique<CountingOps>(dpumesh::grpc::MakeNativeDmeshApiOps(),
-                                          counters);
-  absl::StatusOr<std::shared_ptr<dpumesh::grpc::DmeshRuntime>> runtime;
-  if (reactors == 0) {
-    // DPUMESH_REACTORS decides, as for any runtime created without Options.
-    runtime = dpumesh::grpc::DmeshRuntime::Create(std::move(ops));
-  } else {
-    dpumesh::grpc::DmeshRuntime::Options options;
-    options.reactor_count = reactors;
-    runtime = dpumesh::grpc::DmeshRuntime::Create(std::move(ops), options);
-  }
-  if (!runtime.ok()) {
-    *error = "runtime: " + runtime.status().ToString();
-    return nullptr;
-  }
-  return std::move(*runtime);
-}
 
 // ---- flags ----------------------------------------------------------------
 
@@ -165,264 +71,285 @@ struct Config {
   nanoseconds duration = std::chrono::seconds(10);
   nanoseconds rpc_timeout = std::chrono::seconds(5);
   nanoseconds timeout = std::chrono::seconds(90);
-  std::string tcp;
-  size_t reactors = 0;  // 0: DPUMESH_REACTORS
+  std::string tcp;   // empty: DPUMesh
+  int reactors = 0;  // 0: DPUMESH_REACTORS
 };
 
-// Go time.ParseDuration for the forms the harness uses: a decimal number and
-// one unit of ns, us, ms, s, m or h.
-bool ParseDuration(const std::string& text, nanoseconds* out) {
-  static const std::map<std::string, double> kUnits = {
-      {"ns", 1}, {"us", 1e3}, {"ms", 1e6}, {"s", 1e9}, {"m", 60e9}, {"h", 3600e9}};
-  size_t unit = text.find_first_not_of("0123456789.");
-  if (unit == 0 || unit == std::string::npos) return false;
-  auto it = kUnits.find(text.substr(unit));
-  if (it == kUnits.end()) return false;
-  char* end = nullptr;
-  const std::string number = text.substr(0, unit);
-  const double value = std::strtod(number.c_str(), &end);
-  if (end == nullptr || *end != '\0') return false;
-  *out = nanoseconds(static_cast<int64_t>(value * it->second));
+// Go's time.ParseDuration for a decimal number and one unit.
+bool ParseDuration(const std::string& text, nanoseconds* duration) {
+  static const std::map<std::string, double> kUnitNanoseconds = {
+      {"ns", 1},  {"us", 1e3}, {"ms", 1e6},
+      {"s", 1e9}, {"m", 60e9}, {"h", 3600e9}};
+  char* unit = nullptr;
+  const double value = std::strtod(text.c_str(), &unit);
+  const auto found = kUnitNanoseconds.find(unit);
+  if (unit == text.c_str() || found == kUnitNanoseconds.end()) return false;
+  *duration = nanoseconds(static_cast<int64_t>(value * found->second));
   return true;
 }
 
-bool ParseInt(const std::string& text, long long* out) {
+bool ParseInt(const std::string& text, int* number) {
   char* end = nullptr;
-  *out = std::strtoll(text.c_str(), &end, 10);
-  return !text.empty() && end != nullptr && *end == '\0';
+  const long value = std::strtol(text.c_str(), &end, 10);
+  if (text.empty() || *end != '\0' || value < INT_MIN || value > INT_MAX) {
+    return false;
+  }
+  *number = static_cast<int>(value);
+  return true;
 }
 
-// Accepts -name value, -name=value and the -- forms, as Go's flag package does.
-bool ParseFlags(int argc, char** argv, Config* c, std::string* error) {
+// Accepts -name value, -name=value and the -- forms, as Go's flag package
+// does. Returns an error message, empty on success.
+std::string ParseFlags(int argc, char** argv, Config* config) {
+  using Setter = std::function<bool(const std::string& value)>;
+  const auto text = [](std::string* field) -> Setter {
+    return [field](const std::string& value) {
+      *field = value;
+      return true;
+    };
+  };
+  const auto number = [](int* field) -> Setter {
+    return [field](const std::string& value) { return ParseInt(value, field); };
+  };
+  const auto duration = [](nanoseconds* field) -> Setter {
+    return [field](const std::string& value) {
+      return ParseDuration(value, field);
+    };
+  };
+  const std::map<std::string, Setter> setters = {
+      {"mode", text(&config->mode)},
+      {"tcp", text(&config->tcp)},
+      {"connections", number(&config->connections)},
+      {"concurrency", number(&config->concurrency)},
+      {"reactors",
+       [config](const std::string& value) {
+         return ParseInt(value, &config->reactors) && config->reactors > 0;
+       }},
+      {"warmup", duration(&config->warmup)},
+      {"duration", duration(&config->duration)},
+      {"rpc-timeout", duration(&config->rpc_timeout)},
+      {"timeout", duration(&config->timeout)},
+  };
   for (int i = 1; i < argc; ++i) {
-    std::string arg = argv[i];
-    if (arg.rfind("--", 0) == 0) arg.erase(0, 1);
-    if (arg.size() < 2 || arg[0] != '-') {
-      *error = "unexpected argument " + arg;
-      return false;
+    const std::string arg = argv[i];
+    const size_t dashes = arg.rfind("--", 0) == 0 ? 2 : 1;
+    if (arg.size() <= dashes || arg[0] != '-') {
+      return "unexpected argument " + arg;
     }
-    std::string name = arg.substr(1), value;
-    const size_t eq = name.find('=');
-    if (eq != std::string::npos) {
-      value = name.substr(eq + 1);
-      name.resize(eq);
-    } else if (i + 1 < argc) {
-      value = argv[++i];
-    } else {
-      *error = "flag -" + name + " needs a value";
-      return false;
+    const size_t equals = arg.find('=');
+    const std::string name = arg.substr(dashes, equals - dashes);
+    if (equals == std::string::npos && i + 1 == argc) {
+      return "flag -" + name + " needs a value";
     }
-    long long n = 0;
-    bool ok = true;
-    if (name == "mode") {
-      c->mode = value;
-    } else if (name == "tcp") {
-      c->tcp = value;
-    } else if (name == "connections") {
-      ok = ParseInt(value, &n) && (c->connections = static_cast<int>(n), true);
-    } else if (name == "concurrency") {
-      ok = ParseInt(value, &n) && (c->concurrency = static_cast<int>(n), true);
-    } else if (name == "reactors") {
-      ok = ParseInt(value, &n) && n > 0 && (c->reactors = static_cast<size_t>(n), true);
-    } else if (name == "warmup") {
-      ok = ParseDuration(value, &c->warmup);
-    } else if (name == "duration") {
-      ok = ParseDuration(value, &c->duration);
-    } else if (name == "rpc-timeout") {
-      ok = ParseDuration(value, &c->rpc_timeout);
-    } else if (name == "timeout") {
-      ok = ParseDuration(value, &c->timeout);
-    } else {
-      *error = "unknown flag -" + name;
-      return false;
-    }
-    if (!ok) {
-      *error = "invalid value for -" + name + ": " + value;
-      return false;
+    const std::string value =
+        equals == std::string::npos ? argv[++i] : arg.substr(equals + 1);
+    const auto setter = setters.find(name);
+    if (setter == setters.end()) return "unknown flag -" + name;
+    if (!setter->second(value)) {
+      return "invalid value for -" + name + ": " + value;
     }
   }
-  return true;
+  return "";
 }
 
 // ---- output ---------------------------------------------------------------
 
 // RFC 3339 with nanoseconds and trailing zeros trimmed, as Go marshals a
 // time.Time.
-std::string Rfc3339(Wall::time_point t) {
-  const auto ns = duration_cast<nanoseconds>(t.time_since_epoch()).count();
-  const time_t secs = static_cast<time_t>(ns / 1000000000);
-  long frac = static_cast<long>(ns % 1000000000);
-  struct tm tm;
-  gmtime_r(&secs, &tm);
-  char base[32];
-  std::strftime(base, sizeof(base), "%Y-%m-%dT%H:%M:%S", &tm);
-  std::string out = base;
-  if (frac != 0) {
-    char digits[16];
-    std::snprintf(digits, sizeof(digits), "%09ld", frac);
-    std::string f = digits;
-    f.erase(f.find_last_not_of('0') + 1);
-    out += "." + f;
+std::string Rfc3339(WallClock::time_point time) {
+  const auto since_epoch = time.time_since_epoch();
+  const auto seconds = duration_cast<std::chrono::seconds>(since_epoch);
+  const time_t whole = static_cast<time_t>(seconds.count());
+  const long fraction =
+      duration_cast<nanoseconds>(since_epoch - seconds).count();
+  struct tm utc;
+  gmtime_r(&whole, &utc);
+  char text[64];
+  const size_t length =
+      std::strftime(text, sizeof(text), "%Y-%m-%dT%H:%M:%S", &utc);
+  if (fraction != 0) {
+    std::snprintf(text + length, sizeof(text) - length, ".%09ld", fraction);
   }
-  return out + "Z";
+  std::string trimmed = text;
+  if (fraction != 0) trimmed.erase(trimmed.find_last_not_of('0') + 1);
+  return trimmed + "Z";
 }
 
-// Wall-clock time of a steady-clock instant, for the markers.
-Wall::time_point ToWall(Clock::time_point t) {
-  return Wall::now() + duration_cast<Wall::duration>(t - Clock::now());
+// The wall-clock time of a steady-clock instant.
+WallClock::time_point ToWall(Clock::time_point time) {
+  return WallClock::now() +
+         duration_cast<WallClock::duration>(time - Clock::now());
 }
 
-std::string JsonString(const std::string& s) {
-  std::string out = "\"";
-  for (char ch : s) {
-    switch (ch) {
-      case '"': out += "\\\""; break;
-      case '\\': out += "\\\\"; break;
-      case '\n': out += "\\n"; break;
-      case '\t': out += "\\t"; break;
-      default:
-        if (static_cast<unsigned char>(ch) < 0x20) {
-          char buf[8];
-          std::snprintf(buf, sizeof(buf), "\\u%04x", ch);
-          out += buf;
-        } else {
-          out += ch;
-        }
+std::string JsonString(const std::string& text) {
+  std::string json = "\"";
+  for (const char c : text) {
+    if (c == '"' || c == '\\') {
+      json += '\\';
+      json += c;
+    } else if (static_cast<unsigned char>(c) < 0x20) {
+      char escaped[8];
+      std::snprintf(escaped, sizeof(escaped), "\\u%04x", c);
+      json += escaped;
+    } else {
+      json += c;
     }
   }
-  return out + "\"";
+  return json + "\"";
 }
 
 template <typename T>
 std::string JsonArray(const std::vector<T>& values) {
-  std::string out = "[";
+  std::string json = "[";
   for (size_t i = 0; i < values.size(); ++i) {
-    if (i) out += ",";
-    out += std::to_string(values[i]);
+    if (i != 0) json += ",";
+    json += std::to_string(values[i]);
   }
-  return out + "]";
+  return json + "]";
 }
 
-void Marker(const char* event, Clock::time_point at) {
+void PrintMarker(const char* event, Clock::time_point at) {
   std::printf("{\"event\":\"%s\",\"timestamp\":\"%s\",\"emitted_at\":\"%s\"}\n",
-              event, Rfc3339(ToWall(at)).c_str(), Rfc3339(Wall::now()).c_str());
+              event, Rfc3339(ToWall(at)).c_str(),
+              Rfc3339(WallClock::now()).c_str());
   std::fflush(stdout);
 }
 
-double ProcessCpuSeconds() {
-  struct rusage usage;
-  getrusage(RUSAGE_SELF, &usage);
-  return usage.ru_utime.tv_sec + usage.ru_stime.tv_sec +
-         (usage.ru_utime.tv_usec + usage.ru_stime.tv_usec) / 1e6;
-}
+// ---- native accounting ----------------------------------------------------
 
-// ---- gRPC helpers ---------------------------------------------------------
-
-grpc::ByteBuffer ToBuffer(const std::string& bytes) {
-  grpc::Slice slice(bytes);
-  return grpc::ByteBuffer(&slice, 1);
-}
-
-bool Flatten(const grpc::ByteBuffer& buffer, std::string* out) {
-  std::vector<grpc::Slice> slices;
-  if (!buffer.Dump(&slices).ok()) return false;
-  out->clear();
-  for (const auto& s : slices) {
-    out->append(reinterpret_cast<const char*>(s.begin()), s.size());
+// Counts native dials and closes and records failed teardown, like the Go
+// benchmark's dial counter and close tracker.
+class NativeCounters {
+ public:
+  void AddDial() { ++dials_; }
+  // `result` is what the native close returned.
+  void AddClose(const char* what, int result) {
+    ++closes_;
+    RecordFailure(what, result);
   }
-  return true;
-}
-
-void PutLE64(std::string* payload, size_t offset, uint64_t v) {
-  for (int i = 0; i < 8; ++i) {
-    (*payload)[offset + i] = static_cast<char>((v >> (8 * i)) & 0xff);
+  void RecordFailure(const char* what, int result) {
+    if (result == 0) return;
+    const int error = errno;
+    std::lock_guard<std::mutex> lock(mu_);
+    if (!errors_.empty()) errors_ += "; ";
+    errors_ += std::string(what) + ": " + std::strerror(error);
   }
+
+  int64_t dials() const { return dials_; }
+  int64_t open() const { return dials_ - closes_; }
+  std::string errors() const {
+    std::lock_guard<std::mutex> lock(mu_);
+    return errors_;
+  }
+
+ private:
+  std::atomic<int64_t> dials_{0};
+  std::atomic<int64_t> closes_{0};
+  mutable std::mutex mu_;
+  std::string errors_;
+};
+
+class CountingOps final : public dpumesh::grpc::testing::ForwardingDmeshApiOps {
+ public:
+  explicit CountingOps(std::shared_ptr<NativeCounters> counters)
+      : ForwardingDmeshApiOps(dpumesh::grpc::MakeNativeDmeshApiOps()),
+        counters_(std::move(counters)) {}
+
+  int DestroyChannel(dmesh_channel_t* channel) override {
+    const int result = ForwardingDmeshApiOps::DestroyChannel(channel);
+    counters_->RecordFailure("destroy channel", result);
+    return result;
+  }
+  dmesh_qp_t* CreateQp(dmesh_channel_t* channel, const char* target) override {
+    dmesh_qp_t* const qp = ForwardingDmeshApiOps::CreateQp(channel, target);
+    if (qp != nullptr) counters_->AddDial();
+    return qp;
+  }
+  int DestroyQp(dmesh_qp_t* qp) override {
+    const int result = ForwardingDmeshApiOps::DestroyQp(qp);
+    counters_->AddClose("destroy QP", result);
+    return result;
+  }
+  int AbortQp(dmesh_qp_t* qp) override {
+    const int result = ForwardingDmeshApiOps::AbortQp(qp);
+    counters_->AddClose("abort QP", result);
+    return result;
+  }
+
+ private:
+  const std::shared_ptr<NativeCounters> counters_;
+};
+
+// The runtime of a run over DPUMesh, or nullptr with -tcp.
+absl::StatusOr<std::shared_ptr<DmeshRuntime>> CreateRuntime(
+    const Config& config, std::shared_ptr<NativeCounters> counters) {
+  if (!config.tcp.empty()) return nullptr;
+  auto ops = std::make_unique<CountingOps>(std::move(counters));
+  if (config.reactors == 0) return DmeshRuntime::Create(std::move(ops));
+  DmeshRuntime::Options options;
+  options.reactor_count = static_cast<size_t>(config.reactors);
+  return DmeshRuntime::Create(std::move(ops), options);
 }
 
 // ---- server ---------------------------------------------------------------
 
-class EchoReactor final : public grpc::ServerGenericBidiReactor {
- public:
-  explicit EchoReactor(grpc::GenericCallbackServerContext* context) {
-    if (context->method() != kMethod) {
-      Finish(grpc::Status(grpc::StatusCode::UNIMPLEMENTED, "unknown method"));
-      return;
-    }
-    StartRead(&request_);
-  }
-  void OnReadDone(bool ok) override {
-    if (!ok) {
-      Finish(grpc::Status(grpc::StatusCode::INVALID_ARGUMENT, "no request"));
-      return;
-    }
-    StartWriteAndFinish(&request_, grpc::WriteOptions(), grpc::Status::OK);
-  }
-  void OnDone() override { delete this; }
+int RunServer(const Config& config) {
+  // Blocked before gRPC starts threads, for the sigwait below.
+  sigset_t stop_signals;
+  sigemptyset(&stop_signals);
+  sigaddset(&stop_signals, SIGINT);
+  sigaddset(&stop_signals, SIGTERM);
+  pthread_sigmask(SIG_BLOCK, &stop_signals, nullptr);
 
- private:
-  grpc::ByteBuffer request_;
-};
-
-class EchoService final : public grpc::CallbackGenericService {
-  grpc::ServerGenericBidiReactor* CreateReactor(
-      grpc::GenericCallbackServerContext* context) override {
-    return new EchoReactor(context);
+  const auto counters = std::make_shared<NativeCounters>();
+  auto runtime = CreateRuntime(config, counters);
+  if (!runtime.ok()) {
+    std::fprintf(stderr, "runtime: %s\n", runtime.status().ToString().c_str());
+    return 1;
   }
-};
 
-int RunServer(const Config& c, const sigset_t& stop_signals) {
-  auto counters = std::make_shared<NativeCounters>();
-  std::string error;
-  std::shared_ptr<dpumesh::grpc::DmeshRuntime> runtime;
-  if (c.tcp.empty()) {
-    runtime = CreateRuntime(c.reactors, counters, &error);
-    if (!runtime) {
-      std::fprintf(stderr, "%s\n", error.c_str());
-      return 1;
-    }
-  }
-  EchoService service;
+  EchoService service(kMethod);
   grpc::ServerBuilder builder;
   builder.RegisterCallbackGenericService(&service);
   std::unique_ptr<grpc::experimental::PassiveListener> listener;
-  if (c.tcp.empty()) {
+  if (*runtime != nullptr) {
     builder.experimental().AddPassiveListener(grpc::InsecureServerCredentials(),
                                               listener);
   } else {
-    builder.AddListeningPort(c.tcp, grpc::InsecureServerCredentials());
+    builder.AddListeningPort(config.tcp, grpc::InsecureServerCredentials());
   }
   std::unique_ptr<grpc::Server> server = builder.BuildAndStart();
   if (server == nullptr) {
     std::fprintf(stderr, "server did not start\n");
     return 1;
   }
+
   std::unique_ptr<dpumesh::grpc::DmeshGrpcServerAttachment> attachment;
-  if (c.tcp.empty()) {
+  const char* address = config.tcp.c_str();
+  if (*runtime != nullptr) {
     auto attached = dpumesh::grpc::AttachDmeshGrpcServer(
-        runtime, listener.get(), {}, [](const absl::Status& status) {
+        *runtime, listener.get(), {}, [](const absl::Status& status) {
           std::fprintf(stderr, "accept: %s\n", status.ToString().c_str());
         });
     if (!attached.ok()) {
-      std::fprintf(stderr, "attach: %s\n", attached.status().ToString().c_str());
-      server->Shutdown();
+      std::fprintf(stderr, "attach: %s\n",
+                   attached.status().ToString().c_str());
       return 1;
     }
-    attachment = std::move(*attached);
+    attachment = *std::move(attached);
+    const char* const dmesh_service = std::getenv("DPUMESH_SERVICE");
+    address = dmesh_service != nullptr ? dmesh_service : "";
   }
-  const char* service_name = std::getenv("DPUMESH_SERVICE");
-  std::fprintf(stderr, "CHANNEL_BENCH_SERVER_READY service=%s\n",
-               c.tcp.empty() ? (service_name ? service_name : "") : c.tcp.c_str());
+  std::fprintf(stderr, "CHANNEL_BENCH_SERVER_READY service=%s\n", address);
 
-  int sig = 0;
-  sigwait(&stop_signals, &sig);
-  if (attachment) attachment->Detach();
-  server->Shutdown(Wall::now() + std::chrono::seconds(5));
+  int signal_number = 0;
+  sigwait(&stop_signals, &signal_number);
+  attachment.reset();
+  server->Shutdown(WallClock::now() + std::chrono::seconds(5));
   server->Wait();
   server.reset();
-  attachment.reset();
-  listener.reset();
-  runtime.reset();
-  const std::string close_errors = counters->Errors();
+  runtime->reset();
+  const std::string close_errors = counters->errors();
   if (!close_errors.empty()) {
     std::fprintf(stderr, "close: %s\n", close_errors.c_str());
     return 1;
@@ -431,64 +358,11 @@ int RunServer(const Config& c, const sigset_t& stop_signals) {
   return 0;
 }
 
-// ---- client ---------------------------------------------------------------
+// ---- load -----------------------------------------------------------------
 
-struct Result {
-  bool ok = false;
-  std::vector<int> per_conn;
-  double elapsed = 0, cpu_pct = 0, cpu_seconds = 0;
-  Clock::time_point start, end;
-  uint64_t completed = 0, total_completed = 0, rpc_errors = 0;
-  std::vector<int64_t> dials;
-  int64_t reconnects = 0;
-  double qps = 0, mean_us = 0, p50_us = 0, p99_us = 0;
-  std::string error;
-};
-
-void AddError(std::string* error, const std::string& more) {
-  if (more.empty()) return;
-  if (!error->empty()) *error += "\n";
-  *error += more;
+double Seconds(nanoseconds duration) {
+  return std::chrono::duration<double>(duration).count();
 }
-
-void EmitResult(const Config& c, const Result& r) {
-  std::string out = "{\"event\":\"result\",\"ok\":";
-  out += r.ok ? "true" : "false";
-  out += ",\"connections\":" + std::to_string(c.connections);
-  out += ",\"concurrency\":" + std::to_string(c.concurrency);
-  out += ",\"concurrency_per_conn\":" + JsonArray(r.per_conn);
-  out += ",\"payload_bytes\":" + std::to_string(kPayloadBytes);
-  char buf[512];
-  std::snprintf(buf, sizeof(buf),
-                ",\"warmup_seconds\":%g,\"duration_seconds\":%g,\"elapsed_secs\":%g,"
-                "\"client_process_cpu_pct\":%.6f,\"client_cpu_sample_seconds\":%.6f",
-                std::chrono::duration<double>(c.warmup).count(),
-                std::chrono::duration<double>(c.duration).count(), r.elapsed,
-                r.cpu_pct, r.cpu_seconds);
-  out += buf;
-  out += ",\"measurement_start\":\"" + Rfc3339(ToWall(r.start)) + "\"";
-  out += ",\"measurement_end\":\"" + Rfc3339(ToWall(r.end)) + "\"";
-  out += ",\"completed\":" + std::to_string(r.completed);
-  out += ",\"total_completed_including_warmup_and_drain\":" +
-         std::to_string(r.total_completed);
-  out += ",\"rpc_errors\":" + std::to_string(r.rpc_errors);
-  out += ",\"native_dials\":" + JsonArray(r.dials);
-  out += ",\"reconnects\":" + std::to_string(r.reconnects);
-  std::snprintf(buf, sizeof(buf),
-                ",\"qps\":%.1f,\"latency_mean_us\":%.3f,\"latency_p50_us\":%.3f,"
-                "\"latency_p99_us\":%.3f",
-                r.qps, r.mean_us, r.p50_us, r.p99_us);
-  out += buf;
-  if (!r.error.empty()) out += ",\"error\":" + JsonString(r.error);
-  out += "}\n";
-  std::fputs(out.c_str(), stdout);
-  std::fflush(stdout);
-}
-
-struct Peer {
-  std::shared_ptr<grpc::Channel> channel;
-  std::unique_ptr<grpc::GenericStub> stub;
-};
 
 // One closed RPC loop. Calls alternate between two slots so the context and
 // buffers of the call whose completion is running stay alive while the next
@@ -498,308 +372,420 @@ struct Worker {
     std::unique_ptr<grpc::ClientContext> context;
     grpc::ByteBuffer request, response;
   };
-  int id = 0;
-  grpc::GenericStub* stub = nullptr;
+
+  Worker(int id, grpc::GenericStub* stub)
+      : id(id), stub(stub), payload(kPayloadBytes, static_cast<char>(id + 1)) {
+    SetWord(8, static_cast<uint64_t>(id));
+    latencies_ns.reserve(16384);
+  }
+
+  // Writes `value` into the payload in little-endian order.
+  void SetWord(size_t offset, uint64_t value) {
+    for (size_t i = 0; i < 8; ++i) {
+      payload[offset + i] = static_cast<char>(value >> (8 * i));
+    }
+  }
+
+  const int id;
+  grpc::GenericStub* const stub;
   std::string payload;
+  std::string echoed;
   uint64_t sequence = 0;
   Slot slots[2];
-  Clock::time_point started;
-  std::vector<int64_t> latencies_ns;
-  uint64_t completed = 0, errors = 0;
-  std::string error;
-  std::string echoed;
+  Clock::time_point call_start;
+  std::vector<int64_t> latencies_ns;  // completed in the measured window
+  uint64_t completed = 0;
+  std::string error;  // ends the loop
 };
 
+// Runs the workers' loops until `end`. A failed call stops them all.
 class Load {
  public:
-  Load(const Config& c, std::shared_ptr<NativeCounters> counters, int64_t dials)
-      : c_(c), counters_(std::move(counters)), expected_dials_(dials) {}
+  // `expected_dials` counts one dial per connection; 0 skips the check.
+  Load(std::vector<std::unique_ptr<Worker>>* workers, nanoseconds rpc_timeout,
+       const NativeCounters& counters, int64_t expected_dials)
+      : workers_(workers),
+        rpc_timeout_(duration_cast<WallClock::duration>(rpc_timeout)),
+        counters_(counters),
+        expected_dials_(expected_dials) {}
 
-  void Start(std::vector<std::unique_ptr<Worker>>* workers, Clock::time_point start,
-             Clock::time_point end) {
+  // Records the latency of calls that complete in [start, end).
+  void Start(Clock::time_point start, Clock::time_point end) {
     start_ = start;
     end_ = end;
-    running_ = static_cast<int>(workers->size());
-    for (auto& w : *workers) Issue(w.get());
+    running_ = workers_->size();
+    for (const auto& worker : *workers_) Issue(worker.get());
   }
 
-  // Waits for every worker to stop; false on the overall deadline.
-  bool Wait(Clock::time_point deadline) {
+  // Waits for every worker to stop; false at the deadline.
+  bool WaitUntil(Clock::time_point deadline) {
     std::unique_lock<std::mutex> lock(mu_);
-    return done_cv_.wait_until(lock, deadline, [this] { return running_ == 0; });
+    return stopped_.wait_until(lock, deadline,
+                               [this] { return running_ == 0; });
   }
 
-  void Cancel() { cancel_.store(true); }
+  void Cancel() { cancelled_ = true; }
 
  private:
-  void Issue(Worker* w) {
-    if (cancel_.load() || Clock::now() >= end_) {
+  void Issue(Worker* worker) {
+    if (cancelled_ || Clock::now() >= end_) {
       Finish();
       return;
     }
-    Worker::Slot& slot = w->slots[w->sequence & 1];
-    ++w->sequence;
-    PutLE64(&w->payload, 0, w->sequence);
-    slot.context = std::make_unique<grpc::ClientContext>();
-    slot.context->set_deadline(Wall::now() + c_.rpc_timeout);
-    slot.request = ToBuffer(w->payload);
-    slot.response.Clear();
-    w->started = Clock::now();
-    w->stub->UnaryCall(slot.context.get(), kMethod, grpc::StubOptions(),
-                       &slot.request, &slot.response,
-                       [this, w, &slot](grpc::Status status) {
-                         Complete(w, slot, status);
-                       });
+    Worker::Slot* const slot = &worker->slots[worker->sequence & 1];
+    worker->SetWord(0, ++worker->sequence);
+    slot->context = std::make_unique<grpc::ClientContext>();
+    slot->context->set_deadline(WallClock::now() + rpc_timeout_);
+    slot->request = ToBuffer(worker->payload);
+    slot->response.Clear();
+    worker->call_start = Clock::now();
+    worker->stub->UnaryCall(slot->context.get(), kMethod, grpc::StubOptions(),
+                            &slot->request, &slot->response,
+                            [this, worker, slot](const grpc::Status& status) {
+                              Complete(worker, slot->response, status);
+                            });
   }
 
-  void Complete(Worker* w, Worker::Slot& slot, const grpc::Status& status) {
-    const Clock::time_point completed = Clock::now();
-    std::string error;
-    if (!status.ok()) {
-      error = "rpc error: code = " + std::to_string(status.error_code()) +
-              " desc = " + status.error_message();
-    } else if (!Flatten(slot.response, &w->echoed) || w->echoed != w->payload) {
-      error = "payload mismatch: " + std::to_string(kPayloadBytes) +
-              " bytes sent, " + std::to_string(w->echoed.size()) + " received";
-    } else if (expected_dials_ > 0 && counters_->dials.load() != expected_dials_) {
-      error = "unexpected reconnect: " + std::to_string(counters_->dials.load()) +
-              " native dials for " + std::to_string(expected_dials_) + " connections";
-    }
+  void Complete(Worker* worker, const grpc::ByteBuffer& response,
+                const grpc::Status& status) {
+    const Clock::time_point now = Clock::now();
+    const std::string error = Verify(worker, response, status);
     if (!error.empty()) {
-      w->errors++;
-      w->error = "worker " + std::to_string(w->id) + " request " +
-                 std::to_string(w->sequence) + ": " + error;
-      cancel_.store(true);
+      worker->error = "worker " + std::to_string(worker->id) + " request " +
+                      std::to_string(worker->sequence) + ": " + error;
+      Cancel();
       Finish();
       return;
     }
-    w->completed++;
-    if (completed >= start_ && completed < end_) {
-      w->latencies_ns.push_back(duration_cast<nanoseconds>(completed - w->started).count());
+    ++worker->completed;
+    if (now >= start_ && now < end_) {
+      worker->latencies_ns.push_back(
+          duration_cast<nanoseconds>(now - worker->call_start).count());
     }
-    Issue(w);
+    Issue(worker);
+  }
+
+  std::string Verify(Worker* worker, const grpc::ByteBuffer& response,
+                     const grpc::Status& status) const {
+    if (!status.ok()) {
+      return "rpc error: code = " + std::to_string(status.error_code()) +
+             " desc = " + status.error_message();
+    }
+    if (!FromBuffer(response, &worker->echoed) ||
+        worker->echoed != worker->payload) {
+      return "payload mismatch: " + std::to_string(kPayloadBytes) +
+             " bytes sent, " + std::to_string(worker->echoed.size()) +
+             " received";
+    }
+    if (expected_dials_ > 0 && counters_.dials() != expected_dials_) {
+      return "unexpected reconnect: " + std::to_string(counters_.dials()) +
+             " native dials for " + std::to_string(expected_dials_) +
+             " connections";
+    }
+    return "";
   }
 
   void Finish() {
     std::lock_guard<std::mutex> lock(mu_);
-    if (--running_ == 0) done_cv_.notify_all();
+    if (--running_ == 0) stopped_.notify_all();
   }
 
-  const Config& c_;
-  std::shared_ptr<NativeCounters> counters_;
+  std::vector<std::unique_ptr<Worker>>* const workers_;
+  const WallClock::duration rpc_timeout_;
+  const NativeCounters& counters_;
   const int64_t expected_dials_;
   Clock::time_point start_, end_;
-  std::atomic<bool> cancel_{false};
+  std::atomic<bool> cancelled_{false};
   std::mutex mu_;
-  std::condition_variable done_cv_;
-  int running_ = 0;
+  std::condition_variable stopped_;
+  size_t running_ = 0;
 };
 
-// A blocking verified call, for the per-connection preflight.
-std::string Preflight(grpc::GenericStub* stub, const std::string& payload,
-                      nanoseconds limit) {
-  grpc::ClientContext context;
-  context.set_deadline(Wall::now() + limit);
-  grpc::ByteBuffer request = ToBuffer(payload), response;
-  std::promise<grpc::Status> done;
-  stub->UnaryCall(&context, kMethod, grpc::StubOptions(), &request, &response,
-                  [&done](grpc::Status status) { done.set_value(status); });
-  const grpc::Status status = done.get_future().get();
-  if (!status.ok()) return "rpc error: " + status.error_message();
-  std::string echoed;
-  if (!Flatten(response, &echoed) || echoed != payload) return "payload mismatch";
-  return "";
+// ---- client ---------------------------------------------------------------
+
+struct Result {
+  std::vector<int> concurrency_per_connection;
+  Clock::time_point start, end;  // the measured window
+  double cpu_percent = 0, cpu_sample_seconds = 0;
+  uint64_t completed = 0, total_completed = 0, rpc_errors = 0;
+  std::vector<int64_t> dials;  // per connection
+  int64_t reconnects = 0;
+  double qps = 0, mean_us = 0, p50_us = 0, p99_us = 0;
+  std::string error;  // empty: the run counts
+
+  void AddError(const std::string& message) {
+    if (message.empty()) return;
+    if (!error.empty()) error += "\n";
+    error += message;
+  }
+};
+
+// Prints the result and returns the process's exit status.
+int Report(const Config& config, const Result& result) {
+  const bool ok = result.error.empty();
+  std::printf(
+      "{\"event\":\"result\",\"ok\":%s,\"connections\":%d,\"concurrency\":%d,"
+      "\"concurrency_per_conn\":%s,\"payload_bytes\":%zu,"
+      "\"warmup_seconds\":%g,\"duration_seconds\":%g,\"elapsed_secs\":%g,"
+      "\"client_process_cpu_pct\":%.6f,\"client_cpu_sample_seconds\":%.6f,",
+      ok ? "true" : "false", config.connections, config.concurrency,
+      JsonArray(result.concurrency_per_connection).c_str(), kPayloadBytes,
+      Seconds(config.warmup), Seconds(config.duration),
+      Seconds(result.end - result.start), result.cpu_percent,
+      result.cpu_sample_seconds);
+  std::printf(
+      "\"measurement_start\":\"%s\",\"measurement_end\":\"%s\","
+      "\"completed\":%lu,\"total_completed_including_warmup_and_drain\":%lu,"
+      "\"rpc_errors\":%lu,\"native_dials\":%s,\"reconnects\":%ld,"
+      "\"qps\":%.1f,\"latency_mean_us\":%.3f,\"latency_p50_us\":%.3f,"
+      "\"latency_p99_us\":%.3f",
+      Rfc3339(ToWall(result.start)).c_str(),
+      Rfc3339(ToWall(result.end)).c_str(), result.completed,
+      result.total_completed, result.rpc_errors,
+      JsonArray(result.dials).c_str(), result.reconnects, result.qps,
+      result.mean_us, result.p50_us, result.p99_us);
+  if (!ok) std::printf(",\"error\":%s", JsonString(result.error).c_str());
+  std::printf("}\n");
+  std::fflush(stdout);
+  if (!ok) std::fprintf(stderr, "%s\n", result.error.c_str());
+  return ok ? 0 : 1;
+}
+
+struct Connection {
+  std::shared_ptr<grpc::Channel> channel;
+  std::unique_ptr<grpc::GenericStub> stub;
+};
+
+absl::StatusOr<std::shared_ptr<grpc::Channel>> CreateChannel(
+    const Config& config, const std::shared_ptr<DmeshRuntime>& runtime,
+    const std::string& target, int index) {
+  grpc::ChannelArguments args;
+  // A separate subchannel per channel, so each opens its own connection.
+  args.SetInt(GRPC_ARG_USE_LOCAL_SUBCHANNEL_POOL, 1);
+  args.SetInt("dmesh.channel_bench.connection", index);
+  args.SetInt(GRPC_ARG_ENABLE_RETRIES, 0);
+  if (runtime == nullptr) {
+    return grpc::CreateCustomChannel(config.tcp,
+                                     grpc::InsecureChannelCredentials(), args);
+  }
+  return dpumesh::grpc::CreateDmeshChannel(
+      runtime, target, grpc::InsecureChannelCredentials(), args);
+}
+
+// Opens every connection and verifies one call on each; a failure is left in
+// `result`.
+std::vector<Connection> Preflight(const Config& config,
+                                  const std::shared_ptr<DmeshRuntime>& runtime,
+                                  const std::string& target,
+                                  const NativeCounters& counters,
+                                  Result* result) {
+  std::vector<Connection> connections;
+  for (int i = 0; i < config.connections; ++i) {
+    auto channel = CreateChannel(config, runtime, target, i);
+    if (!channel.ok()) {
+      result->AddError("channel: " + channel.status().ToString());
+      break;
+    }
+    auto stub = std::make_unique<grpc::GenericStub>(*channel);
+    const int64_t dials_before = counters.dials();
+    const grpc::Status status =
+        CallEcho(stub.get(), kMethod,
+                 std::string(kPayloadBytes, static_cast<char>(i + 1)),
+                 config.rpc_timeout);
+    if (runtime != nullptr) {
+      result->dials.push_back(counters.dials() - dials_before);
+    }
+    connections.push_back({*std::move(channel), std::move(stub)});
+    if (!status.ok()) {
+      ++result->rpc_errors;
+      result->AddError("connection " + std::to_string(i + 1) +
+                       " preflight: rpc error: " + status.error_message());
+      break;
+    }
+  }
+  return connections;
 }
 
 std::vector<int> Distribute(int total, int connections) {
-  std::vector<int> d(connections);
-  for (int i = 0; i < connections; ++i) {
-    d[i] = total / connections + (i < total % connections ? 1 : 0);
-  }
-  return d;
+  std::vector<int> shares(connections, total / connections);
+  for (int i = 0; i < total % connections; ++i) ++shares[i];
+  return shares;
 }
 
-int RunClient(const Config& c, const std::string& target) {
-  Result r;
-  r.per_conn = Distribute(c.concurrency, c.connections);
-  const Clock::time_point overall = Clock::now() + c.timeout;
-  auto counters = std::make_shared<NativeCounters>();
-  std::shared_ptr<dpumesh::grpc::DmeshRuntime> runtime;
-  if (c.tcp.empty()) {
-    runtime = CreateRuntime(c.reactors, counters, &r.error);
+double ProcessCpuSeconds() {
+  struct rusage usage;
+  getrusage(RUSAGE_SELF, &usage);
+  return static_cast<double>(usage.ru_utime.tv_sec + usage.ru_stime.tv_sec) +
+         static_cast<double>(usage.ru_utime.tv_usec + usage.ru_stime.tv_usec) /
+             1e6;
+}
+
+// Sleeps through the measured window and samples the process's CPU over it.
+void MeasureWindow(Result* result) {
+  std::this_thread::sleep_until(result->start);
+  const double cpu_start = ProcessCpuSeconds();
+  const Clock::time_point sample_start = Clock::now();
+  PrintMarker("measure_start", result->start);
+  std::this_thread::sleep_until(result->end);
+  const double cpu_seconds = ProcessCpuSeconds() - cpu_start;
+  result->cpu_sample_seconds = Seconds(Clock::now() - sample_start);
+  result->cpu_percent = 100 * cpu_seconds / result->cpu_sample_seconds;
+  PrintMarker("measure_end", result->end);
+}
+
+void Summarize(const std::vector<std::unique_ptr<Worker>>& workers,
+               Result* result) {
+  std::vector<int64_t> latencies_ns;
+  for (const auto& worker : workers) {
+    result->total_completed += worker->completed;
+    if (!worker->error.empty()) ++result->rpc_errors;
+    result->AddError(worker->error);
+    latencies_ns.insert(latencies_ns.end(), worker->latencies_ns.begin(),
+                        worker->latencies_ns.end());
   }
-  std::vector<Peer> peers;
+  if (latencies_ns.empty()) {
+    result->AddError("no successful RPC completions in measurement window");
+    return;
+  }
+  std::sort(latencies_ns.begin(), latencies_ns.end());
+  const double count = static_cast<double>(latencies_ns.size());
+  const auto percentile_us = [&](double p) {
+    const size_t rank = static_cast<size_t>(std::ceil(p * count));
+    return static_cast<double>(latencies_ns[rank - 1]) / 1e3;
+  };
+  result->completed = latencies_ns.size();
+  result->qps = count / Seconds(result->end - result->start);
+  result->mean_us =
+      std::accumulate(latencies_ns.begin(), latencies_ns.end(), 0.0) / count /
+      1e3;
+  result->p50_us = percentile_us(0.5);
+  result->p99_us = percentile_us(0.99);
+}
+
+// Loads the connections over the warmup and the measured window.
+void RunLoad(const Config& config, const std::vector<Connection>& connections,
+             const NativeCounters& counters, Clock::time_point deadline,
+             Result* result) {
   std::vector<std::unique_ptr<Worker>> workers;
-  std::unique_ptr<Load> load;
-
-  // Preflight every connection, one native dial each.
-  for (int i = 0; r.error.empty() && i < c.connections; ++i) {
-    grpc::ChannelArguments args;
-    // A separate subchannel per channel, so each opens its own connection.
-    args.SetInt(GRPC_ARG_USE_LOCAL_SUBCHANNEL_POOL, 1);
-    args.SetInt("dmesh.channel_bench.connection", i);
-    args.SetInt(GRPC_ARG_ENABLE_RETRIES, 0);
-    Peer peer;
-    if (c.tcp.empty()) {
-      auto channel = dpumesh::grpc::CreateDmeshChannel(
-          runtime, target, grpc::InsecureChannelCredentials(), args);
-      if (!channel.ok()) {
-        r.error = "channel: " + channel.status().ToString();
-        break;
-      }
-      peer.channel = std::move(*channel);
-    } else {
-      peer.channel = grpc::CreateCustomChannel(
-          c.tcp, grpc::InsecureChannelCredentials(), args);
-    }
-    peer.stub = std::make_unique<grpc::GenericStub>(peer.channel);
-    const int64_t before = counters->dials.load();
-    const std::string err =
-        Preflight(peer.stub.get(), std::string(kPayloadBytes, static_cast<char>(i + 1)),
-                  c.rpc_timeout);
-    if (!err.empty()) {
-      r.rpc_errors++;
-      r.error = "connection " + std::to_string(i + 1) + " preflight: " + err;
-    }
-    if (c.tcp.empty()) r.dials.push_back(counters->dials.load() - before);
-    peers.push_back(std::move(peer));
-  }
-
-  if (r.error.empty()) {
-    std::fprintf(stderr, "PREFLIGHT_OK connections=%d concurrency=%s payload=%zuB\n",
-                 c.connections, JsonArray(r.per_conn).c_str(), kPayloadBytes);
-    int id = 0;
-    for (int conn = 0; conn < c.connections; ++conn) {
-      for (int j = 0; j < r.per_conn[conn]; ++j, ++id) {
-        auto w = std::make_unique<Worker>();
-        w->id = id;
-        w->stub = peers[conn].stub.get();
-        w->payload.assign(kPayloadBytes, static_cast<char>(id + 1));
-        PutLE64(&w->payload, 8, static_cast<uint64_t>(id));
-        w->latencies_ns.reserve(16384);
-        workers.push_back(std::move(w));
-      }
-    }
-    load = std::make_unique<Load>(c, counters, c.tcp.empty() ? c.connections : 0);
-    const Clock::time_point load_start = Clock::now();
-    r.start = load_start + duration_cast<Clock::duration>(c.warmup);
-    r.end = r.start + duration_cast<Clock::duration>(c.duration);
-    load->Start(&workers, r.start, r.end);
-
-    std::this_thread::sleep_until(r.start);
-    const double cpu_start = ProcessCpuSeconds();
-    const Clock::time_point cpu_start_at = Clock::now();
-    Marker("measure_start", r.start);
-    std::this_thread::sleep_until(r.end);
-    const double cpu_end = ProcessCpuSeconds();
-    r.cpu_seconds = std::chrono::duration<double>(Clock::now() - cpu_start_at).count();
-    if (r.cpu_seconds > 0) r.cpu_pct = 100 * (cpu_end - cpu_start) / r.cpu_seconds;
-    Marker("measure_end", r.end);
-    if (!load->Wait(overall)) {
-      load->Cancel();
-      AddError(&r.error, "workers still running at the overall deadline");
-      // Calls end within -rpc-timeout once cancelled.
-      if (!load->Wait(Clock::now() + c.rpc_timeout + std::chrono::seconds(5))) {
-        // Calls still reference the workers: report and exit without teardown.
-        r.ok = false;
-        EmitResult(c, r);
-        std::fprintf(stderr, "%s\n", r.error.c_str());
-        std::_Exit(1);
-      }
-    }
-
-    std::vector<int64_t> latencies;
-    for (auto& w : workers) {
-      r.total_completed += w->completed;
-      r.rpc_errors += w->errors;
-      latencies.insert(latencies.end(), w->latencies_ns.begin(), w->latencies_ns.end());
-      AddError(&r.error, w->error);
-    }
-    r.completed = latencies.size();
-    r.elapsed = std::chrono::duration<double>(r.end - r.start).count();
-    r.qps = r.completed / r.elapsed;
-    if (!latencies.empty()) {
-      std::sort(latencies.begin(), latencies.end());
-      double sum = 0;
-      for (int64_t l : latencies) sum += static_cast<double>(l);
-      auto pct = [&](double p) {
-        return latencies[static_cast<size_t>(std::ceil(p * latencies.size())) - 1] / 1e3;
-      };
-      r.mean_us = sum / latencies.size() / 1e3;
-      r.p50_us = pct(0.5);
-      r.p99_us = pct(0.99);
-    } else {
-      AddError(&r.error, "no successful RPC completions in measurement window");
+  for (size_t i = 0; i < connections.size(); ++i) {
+    for (int j = 0; j < result->concurrency_per_connection[i]; ++j) {
+      workers.push_back(std::make_unique<Worker>(
+          static_cast<int>(workers.size()), connections[i].stub.get()));
     }
   }
-
-  // Close every connection and the native channel before reporting.
-  workers.clear();
-  load.reset();
-  peers.clear();
-  if (runtime) {
-    const Clock::time_point closes_due = Clock::now() + std::chrono::seconds(30);
-    while (counters->closes.load() < counters->dials.load() && Clock::now() < closes_due) {
-      std::this_thread::sleep_for(std::chrono::milliseconds(10));
-    }
-    if (counters->closes.load() < counters->dials.load()) {
-      AddError(&r.error, std::to_string(counters->dials.load() - counters->closes.load()) +
-                             " native closes pending");
-    }
-    runtime.reset();
-    AddError(&r.error, counters->Errors());
-    for (int64_t d : r.dials) {
-      if (d != 1) AddError(&r.error, "expected one native dial per connection, got " +
-                                         std::to_string(d));
-    }
-    r.reconnects = std::max<int64_t>(0, counters->dials.load() - c.connections);
-    if (r.reconnects > 0) {
-      AddError(&r.error, "unexpected reconnect: " + std::to_string(counters->dials.load()) +
-                             " native dials for " + std::to_string(c.connections) +
-                             " connections");
+  Load load(&workers, config.rpc_timeout, counters,
+            config.tcp.empty() ? config.connections : 0);
+  result->start = Clock::now() + duration_cast<Clock::duration>(config.warmup);
+  result->end = result->start + duration_cast<Clock::duration>(config.duration);
+  load.Start(result->start, result->end);
+  MeasureWindow(result);
+  if (!load.WaitUntil(deadline)) {
+    load.Cancel();
+    result->AddError("workers still running at the overall deadline");
+    // Calls end within -rpc-timeout once cancelled.
+    if (!load.WaitUntil(Clock::now() + config.rpc_timeout +
+                        std::chrono::seconds(5))) {
+      // Calls still refer to the workers, so nothing here may be destroyed.
+      std::_Exit(Report(config, *result));
     }
   }
-  r.ok = r.error.empty();
-  EmitResult(c, r);
-  if (!r.ok) std::fprintf(stderr, "%s\n", r.error.c_str());
-  return r.ok ? 0 : 1;
+  Summarize(workers, result);
+}
+
+// Closes the native channel, whose connections gRPC is dropping, and checks
+// that each connection dialed once and closed cleanly.
+void CloseRuntime(const Config& config, std::shared_ptr<DmeshRuntime> runtime,
+                  const NativeCounters& counters, Result* result) {
+  const Clock::time_point deadline = Clock::now() + std::chrono::seconds(30);
+  while (counters.open() > 0 && Clock::now() < deadline) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  if (counters.open() > 0) {
+    result->AddError(std::to_string(counters.open()) +
+                     " native closes pending");
+  }
+  runtime.reset();
+  result->AddError(counters.errors());
+  for (const int64_t dials : result->dials) {
+    if (dials != 1) {
+      result->AddError("expected one native dial per connection, got " +
+                       std::to_string(dials));
+    }
+  }
+  result->reconnects =
+      std::max<int64_t>(0, counters.dials() - config.connections);
+  if (result->reconnects > 0) {
+    result->AddError("unexpected reconnect: " +
+                     std::to_string(counters.dials()) + " native dials for " +
+                     std::to_string(config.connections) + " connections");
+  }
+}
+
+int RunClient(const Config& config, const std::string& target) {
+  const Clock::time_point deadline =
+      Clock::now() + duration_cast<Clock::duration>(config.timeout);
+  Result result;
+  result.concurrency_per_connection =
+      Distribute(config.concurrency, config.connections);
+  const auto counters = std::make_shared<NativeCounters>();
+  auto runtime = CreateRuntime(config, counters);
+  if (!runtime.ok()) {
+    result.AddError("runtime: " + runtime.status().ToString());
+    return Report(config, result);
+  }
+
+  std::vector<Connection> connections =
+      Preflight(config, *runtime, target, *counters, &result);
+  if (result.error.empty()) {
+    std::fprintf(
+        stderr, "PREFLIGHT_OK connections=%d concurrency=%s payload=%zuB\n",
+        config.connections,
+        JsonArray(result.concurrency_per_connection).c_str(), kPayloadBytes);
+    RunLoad(config, connections, *counters, deadline, &result);
+  }
+  connections.clear();
+  if (*runtime != nullptr) {
+    CloseRuntime(config, *std::move(runtime), *counters, &result);
+  }
+  return Report(config, result);
+}
+
+// The client's target, or empty when DPUMESH_SERVICE_IP and
+// DPUMESH_SERVICE_PORT do not name one.
+std::string TargetFromEnvironment() {
+  const char* const ip = std::getenv("DPUMESH_SERVICE_IP");
+  const char* const port = std::getenv("DPUMESH_SERVICE_PORT");
+  int port_number = 0;
+  if (ip == nullptr || *ip == '\0' || port == nullptr ||
+      !ParseInt(port, &port_number) || port_number < 1 || port_number > 65535) {
+    return "";
+  }
+  return std::string(ip) + ":" + port;
 }
 
 }  // namespace
 
 int main(int argc, char** argv) {
-  Config c;
-  std::string error;
-  if (!ParseFlags(argc, argv, &c, &error)) {
-    std::fprintf(stderr, "%s\n", error.c_str());
+  Config config;
+  const std::string flag_error = ParseFlags(argc, argv, &config);
+  if (!flag_error.empty()) {
+    std::fprintf(stderr, "%s\n", flag_error.c_str());
     return 2;
   }
-  const char* ip = std::getenv("DPUMESH_SERVICE_IP");
-  const char* port = std::getenv("DPUMESH_SERVICE_PORT");
-  long long port_number = 0;
-  const bool have_target = ip && *ip && port && ParseInt(port, &port_number) &&
-                           port_number >= 1 && port_number <= 65535;
-  if ((c.mode == "client" && c.tcp.empty() && !have_target) || c.connections < 1 ||
-      c.connections > 4 || c.concurrency < c.connections || c.warmup.count() < 0 ||
-      c.duration.count() <= 0 || c.rpc_timeout.count() <= 0 || c.timeout.count() <= 0) {
-    std::fprintf(stderr,
-                 "set DPUMESH_SERVICE_IP/PORT for the client, connections 1..4, "
-                 "concurrency >= connections, and valid durations\n");
+  const std::string target = TargetFromEnvironment();
+  const bool has_target = !target.empty() || !config.tcp.empty();
+  if ((config.mode == "client" && !has_target) || config.connections < 1 ||
+      config.connections > 4 || config.concurrency < config.connections ||
+      config.warmup.count() < 0 || config.duration.count() <= 0 ||
+      config.rpc_timeout.count() <= 0 || config.timeout.count() <= 0) {
+    std::fprintf(
+        stderr,
+        "set DPUMESH_SERVICE_IP/PORT for the client, connections 1..4, "
+        "concurrency >= connections, and valid durations\n");
     return 2;
   }
-  if (c.mode == "server") {
-    // Block the stop signals before gRPC starts threads; the server waits
-    // for them with sigwait.
-    sigset_t stop_signals;
-    sigemptyset(&stop_signals);
-    sigaddset(&stop_signals, SIGINT);
-    sigaddset(&stop_signals, SIGTERM);
-    pthread_sigmask(SIG_BLOCK, &stop_signals, nullptr);
-    return RunServer(c, stop_signals);
-  }
-  if (c.mode == "client") {
-    return RunClient(c, have_target ? std::string(ip) + ":" + port : std::string());
-  }
-  std::fprintf(stderr, "unknown mode %s\n", c.mode.c_str());
+  if (config.mode == "server") return RunServer(config);
+  if (config.mode == "client") return RunClient(config, target);
+  std::fprintf(stderr, "unknown mode %s\n", config.mode.c_str());
   return 2;
 }

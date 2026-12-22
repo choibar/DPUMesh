@@ -3,12 +3,22 @@
 `dmeshgo` implements `net.Conn` and `net.Listener` over the native socket
 API. One process owns one channel and one shared host–DPU Comch control
 connection; the channel is its listening socket (`dmesh_channel_fd`,
-`dmesh_accept`). Each Go connection owns a native QP with its own fd; DMA
-rings, buffers and DPA resources remain per flow.
+`dmesh_accept`). Each Go connection owns a native QP with its own fd, DMA
+rings and buffers; the DPA thread is the process's.
+
+| Path | Contents |
+|---|---|
+| `dmeshgo.go` | public entry points: dial, listen, close the process's channel |
+| `config.go` | the `DPUMESH_*` environment |
+| `transport.go`, `listener.go`, `conn.go` | the channel with its connections, `net.Listener`, `net.Conn` |
+| `native.go`, `native_cgo.go`, `fd_waiter_linux.go` | the libdpumesh surface, its cgo implementation, parking on its fds |
+| `spare.go`, `scale.go` | requests of the DPU: migration spares, flow scaling |
+| `dmeshgrpc/` | turns a gRPC program over to DPUMesh by configuration |
+| `bench/`, `cmd/`, `scripts/` | shared parts of the test programs, the programs, their harnesses |
 
 - A Read or Write that has to wait polls its connection's QP itself and,
   while it is empty, parks on Go's netpoller with a duplicate of the QP's fd
-  (`fd_wait_linux.go`); no OS thread waits in cgo. The goroutine waiting for
+  (`fd_waiter_linux.go`); no OS thread waits in cgo. The goroutine waiting for
   the bytes is the one the completion wakes, as with a TCP socket: no poller
   goroutine hands receives on. The QP has one poller at a time; a Read and a
   Write that both wait take turns, and the one that polls signals the other
@@ -53,9 +63,9 @@ make lib
 
 Use Go 1.26 or newer. Rebuild the native library for the host architecture and
 rebuild the Go binaries after transport changes; the cgo build links
-`build/lib/libdpumesh.so` from this checkout. The DPU transport and proxy must
-also be rebuilt: the session control protocol is incompatible with the old
-per-flow Comch implementation, although the public C ABI remains version 5.
+`build/lib/libdpumesh.so` from this checkout. Host and DPU must be built from
+the same transport sources.
+
 The unit tests open no DOCA device. They run the adapter over an in-memory
 native with the same lease, credit, TX_READY and FIN contract, including real
 gRPC-go clients and servers: message sizes around the fragment and post
@@ -67,42 +77,53 @@ Configure `DPUMESH_PCI_ADDR` and `DPUMESH_SERVER` (and, outside a Pod,
 `DPUMESH_POD_IP`) before opening a connection. A server additionally sets
 `DPUMESH_PORT`, the port it serves on its Pod IP, or a `DPUMESH_SERVICE`
 `<host>:<port>` [service target](../../../design/API.md#naming) to serve instead.
-[Root configuration](../../../README.md#configuration) defines these values. The older `Dial`/`Listen` signatures accept only labels
-that agree with this process configuration; they do not create separate
-physical registrations.
+[Root configuration](../../../README.md#configuration) defines these values.
 
 The `dmeshgo/dmeshgrpc` package switches a program by configuration alone:
 with `DPUMESH_ENABLE=1`, `dmeshgrpc.Listen(tcpAddr)` serves the process's target
-and `dmeshgrpc.DialOptions()` routes `"<ip>:<port>"` targets over DPUMesh;
-otherwise they return a TCP listener and no options. `cmd/health-bench` loads
-any server's standard gRPC health `Check` and reports calls/s and latency per
-target, over DPUMesh with `DPUMESH_ENABLE=1` and over TCP otherwise.
+and `dmeshgrpc.DialOptions()` routes `"<ip>:<port>"` targets over DPUMesh and
+follows the DPU's flow scaling; otherwise both keep to TCP.
 
-Use `DialContext(ctx, serviceIP, port)` in `grpc.WithContextDialer` and
-`ListenService()` with `grpc.Server.Serve`. A service address is a Service
+Without it, use `DialContext(ctx, serviceIP, port)` in `grpc.WithContextDialer`
+and `ListenService()` with `grpc.Server.Serve`. A service address is a Service
 ClusterIP and port; the DPU chooses its native backend. `ListenService` serves
 `DPUMESH_PORT` on the Pod IP, or `DPUMESH_SERVICE`, which the native library
 resolves when it opens the channel, so a server names no address; its `Addr` is
-the port, with the IP only when a `DPUMESH_SERVICE` target is an IPv4 literal. `ListenAddress(serviceIP, port)` is
-deprecated: it also checks that the target resolves to that address. The
-examples in `cmd/echo-client` and `cmd/echo-server` run the standard gRPC
-health RPC; the client dials `DPUMESH_SERVICE_IP:DPUMESH_SERVICE_PORT`.
+the port, with the IP only when a `DPUMESH_SERVICE` target is an IPv4 literal.
+The arguments of `Dial` and `Listen` that name the
+process registration are labels: they must agree with the environment and
+create no registration of their own.
+
 The service channel registers a listener without opening spare backend flows.
 On first use, the DPU requests a flow pinned to the client flow's worker; H2
 clients on that worker share it per replica. The Go server accepts one connection
-per active worker/replica pair. `DPUMESH_BACKEND_POOL` is ignored;
-`DPUMESH_BACKEND_MAX` caps backends within the channel's shared 32-flow capacity.
-Host and DPU must both use session protocol v3 (public ABI5 is unchanged).
+per active worker/replica pair. `DPUMESH_BACKEND_MAX` caps backends within the
+channel's shared 32-flow capacity.
 
 Close all connections and listeners before calling `CloseTransport`. It returns
 `EBUSY` without invalidating active objects. If native channel teardown fails,
 the Go wrapper retains the channel and `CloseTransport` can be retried; new
 connections remain disabled until cleanup succeeds. Native QP destruction has
-a different ABI5 contract: `Conn.Close` consumes its QP even if it returns an
+a different contract: `Conn.Close` consumes its QP even if it returns an
 error, so the QP itself must not be retried. A failed per-flow teardown keeps
 its native resources owned by the channel for subsequent channel cleanup.
 
-## Real hardware lifecycle test
+## Programs
+
+| `cmd/` | Runs |
+|---|---|
+| `echo-server`, `echo-client` | the standard gRPC health RPC, the smallest example |
+| `channel-bench` | verified 64-byte echo load, the reference for the other languages' peers ([README](cmd/channel-bench/README.md)) |
+| `rpc-size` | echo latency, fixed-rate and maximum load as the message grows, over DPUMesh or TCP |
+| `health-bench` | load on any server's standard health `Check`, over DPUMesh or TCP |
+| `bench-echo` | raw stream echo against `dpumesh_dpu`, without gRPC |
+| `channel-smoke` | connection isolation and channel reuse on hardware |
+| `bench-server`, `bench-client`, `worker-smoke` | the worker-local backend benchmark's programs |
+
+The clients dial `DPUMESH_SERVICE_IP:DPUMESH_SERVICE_PORT`, except `rpc-size`
+and `health-bench`, which take their target as a flag.
+
+### Lifecycle test on hardware
 
 Build `go build -a -o bin/channel-smoke ./cmd/channel-smoke`. With separate
 configured server/client processes, run `./bin/channel-smoke -mode server` and
@@ -110,14 +131,6 @@ configured server/client processes, run `./bin/channel-smoke -mode server` and
 It verifies payload bytes, keeps a sibling connection active during repeated
 close/reopen, checks native close errors, and recreates the process channel.
 The server handles SIGTERM by stopping gRPC and closing its native transport.
-
-An earlier build passed on the jet1/BF-3 testbed. See the
-[hardware validation report](../../../docs/2026-09-25_channel-comch-grpc-validation.md)
-for topology, exact environment, build commands and results. That report predates
-the netpoller wait, the idle wake and the payload larger than 1 MiB added above.
-The waiter has unit coverage for nested readiness, fd ownership, interrupts,
-a raise that lands after an empty poll, and allocation-free waits; it passed
-the hardware regression (`bench-results/2026-09-30_host-idle-wake.md`).
 
 ### Worker-local backend benchmark
 
@@ -129,8 +142,8 @@ client flows (at most the current 32-flow channel limit). Client flow placement
 is round-robin to hold each worker's client flow count constant; backend flows
 remain pinned to the requesting worker.
 
-Build protocol-v4 Host libraries and `bench-client`/`bench-server` under the
-isolated `--host-root` first, and build the DPU release proxy and mock services.
+Build the Host library and `bench-client`/`bench-server` under the isolated
+`--host-root` first, and build the DPU release proxy and mock services.
 On the current 12-online-core DPU and 16-core Host, run:
 
 ```sh
@@ -161,9 +174,7 @@ busy-poll mode alone does not establish a compute bottleneck.
 Lazy backend admission allows up to 30 seconds for a cold worker/replica
 connection; an earlier caller cancellation still aborts the request immediately.
 This covers simultaneous setup of 64 backends in the 8-worker/8-replica case.
-H2 service readiness retains its separate three-second bound. A regression test
-publishes the backend after six seconds to exercise the previous five-second
-failure boundary.
+H2 service readiness retains its separate three-second bound.
 
 `cmd/worker-smoke` and `scripts/worker_backend_lifecycle_host.py` additionally
 check concurrent first RPCs, closing one client connection while others continue,

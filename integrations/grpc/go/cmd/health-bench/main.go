@@ -1,5 +1,5 @@
-// health-bench loads any gRPC server's standard health Check: C gRPC
-// connections to each "<ip>:<port>" service address, then M concurrent Check
+// health-bench loads any gRPC server's standard health Check: -conns gRPC
+// connections to each "<ip>:<port>" service address, then -m concurrent Check
 // loops per connection on one target at a time. With DPUMESH_ENABLE=1 each
 // connection is its own DPUMesh stream; otherwise it is a TCP connection, for
 // a baseline. Every connection opens before the first load and closes after
@@ -13,55 +13,41 @@ import (
 	"flag"
 	"fmt"
 	"log"
-	"sort"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
-	"dmeshgo"
-	"dmeshgo/dmeshgrpc"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 	healthpb "google.golang.org/grpc/health/grpc_health_v1"
+
+	"dmeshgo"
+	"dmeshgo/bench"
+	"dmeshgo/dmeshgrpc"
 )
 
 func main() {
-	targets := flag.String("targets", "", "comma-separated service addresses, <ip>:<port>")
-	conns := flag.Int("conns", 1, "gRPC connections per target")
+	targetList := flag.String("targets", "", "comma-separated service addresses, <ip>:<port>")
+	connections := flag.Int("conns", 1, "gRPC connections per target")
 	inflight := flag.Int("m", 64, "concurrent calls per connection")
-	warm := flag.Duration("warm", 3*time.Second, "unmeasured warm-up per target")
-	dur := flag.Duration("dur", 20*time.Second, "measured duration per target")
+	warmup := flag.Duration("warm", 3*time.Second, "unmeasured warm-up per target")
+	duration := flag.Duration("dur", 20*time.Second, "measured duration per target")
 	flag.Parse()
-	if *targets == "" {
+	if *targetList == "" {
 		log.Fatal("-targets <ip>:<port>[,...] selects the service addresses")
 	}
-	list := strings.Split(*targets, ",")
-	var all []*grpc.ClientConn
-	clients := make([][]healthpb.HealthClient, len(list))
-	for t, target := range list {
-		for i := 0; i < *conns; i++ {
-			opts := append(dmeshgrpc.DialOptions(),
-				grpc.WithTransportCredentials(insecure.NewCredentials()))
-			cc, err := grpc.NewClient("passthrough:///"+target, opts...)
-			if err != nil {
-				log.Fatalf("%s connection %d: %v", target, i, err)
-			}
-			all = append(all, cc)
-			client := healthpb.NewHealthClient(cc)
-			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-			if _, err := client.Check(ctx, &healthpb.HealthCheckRequest{}); err != nil {
-				log.Fatalf("%s preflight %d: %v", target, i, err)
-			}
-			cancel()
-			clients[t] = append(clients[t], client)
-		}
+	targets := strings.Split(*targetList, ",")
+	conns := make([][]*grpc.ClientConn, len(targets))
+	for i, target := range targets {
+		conns[i] = connect(target, *connections)
 	}
-	for t, target := range list {
-		run(target, clients[t], *inflight, *warm, *dur)
+	for i, target := range targets {
+		measure(target, conns[i], *inflight, *warmup, *duration)
 	}
-	for _, cc := range all {
-		cc.Close()
+	for _, conn := range slices.Concat(conns...) {
+		conn.Close()
 	}
 	if dmeshgrpc.Enabled() {
 		if err := dmeshgo.CloseTransport(); err != nil {
@@ -70,54 +56,64 @@ func main() {
 	}
 }
 
-func run(target string, clients []healthpb.HealthClient, inflight int, warm, dur time.Duration) {
-	conns := len(clients)
-	var stop, measuring atomic.Bool
-	var calls, errors atomic.Int64
-	latencies := make([][]time.Duration, conns*inflight)
-	var wg sync.WaitGroup
-	for i := range latencies {
-		wg.Add(1)
-		go func(i int) {
-			defer wg.Done()
-			client := clients[i%conns]
-			for !stop.Load() {
+// connect opens count connections to target and checks each once.
+func connect(target string, count int) []*grpc.ClientConn {
+	conns := make([]*grpc.ClientConn, count)
+	for i := range conns {
+		conn, err := grpc.NewClient("passthrough:///"+target, append(dmeshgrpc.DialOptions(),
+			grpc.WithTransportCredentials(insecure.NewCredentials()))...)
+		if err != nil {
+			log.Fatalf("%s connection %d: %v", target, i, err)
+		}
+		if err := check(conn, 30*time.Second); err != nil {
+			log.Fatalf("%s preflight %d: %v", target, i, err)
+		}
+		conns[i] = conn
+	}
+	return conns
+}
+
+func check(conn *grpc.ClientConn, timeout time.Duration) error {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	_, err := healthpb.NewHealthClient(conn).Check(ctx, &healthpb.HealthCheckRequest{})
+	return err
+}
+
+func measure(target string, conns []*grpc.ClientConn, inflight int, warmup, duration time.Duration) {
+	var stopping, measuring atomic.Bool
+	var failures atomic.Int64
+	latenciesByLoop := make([][]time.Duration, len(conns)*inflight)
+	var loops sync.WaitGroup
+	for i := range latenciesByLoop {
+		loops.Go(func() {
+			for !stopping.Load() {
 				start := time.Now()
-				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-				_, err := client.Check(ctx, &healthpb.HealthCheckRequest{})
-				cancel()
+				err := check(conns[i%len(conns)], 5*time.Second)
 				if !measuring.Load() {
 					continue
 				}
 				if err != nil {
-					errors.Add(1)
+					failures.Add(1)
 					continue
 				}
-				calls.Add(1)
-				latencies[i] = append(latencies[i], time.Since(start))
+				latenciesByLoop[i] = append(latenciesByLoop[i], time.Since(start))
 			}
-		}(i)
+		})
 	}
-	time.Sleep(warm)
+	time.Sleep(warmup)
 	measuring.Store(true)
 	fmt.Printf("MEASURE_START %s\n", target)
-	time.Sleep(dur)
+	time.Sleep(duration)
 	measuring.Store(false)
 	fmt.Printf("MEASURE_END %s\n", target)
-	stop.Store(true)
-	wg.Wait()
+	stopping.Store(true)
+	loops.Wait()
 
-	var all []time.Duration
-	for _, l := range latencies {
-		all = append(all, l...)
-	}
-	sort.Slice(all, func(a, b int) bool { return all[a] < all[b] })
-	pct := func(p float64) float64 {
-		if len(all) == 0 {
-			return 0
-		}
-		return float64(all[int(p*float64(len(all)-1))].Microseconds())
-	}
+	latencies := slices.Concat(latenciesByLoop...)
+	slices.Sort(latencies)
+	calls := len(latencies)
 	fmt.Printf("RESULT target=%s conns=%d m=%d calls=%d calls_per_s=%.0f p50_us=%.0f p99_us=%.0f errors=%d\n",
-		target, conns, inflight, calls.Load(), float64(calls.Load())/dur.Seconds(), pct(0.5), pct(0.99), errors.Load())
+		target, len(conns), inflight, calls, float64(calls)/duration.Seconds(),
+		float64(bench.Percentile(latencies, 0.5).Microseconds()), float64(bench.Percentile(latencies, 0.99).Microseconds()), failures.Load())
 }

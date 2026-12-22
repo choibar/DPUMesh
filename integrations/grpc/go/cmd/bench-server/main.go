@@ -1,7 +1,6 @@
-// gRPC echo server over the DPUMesh host API: one listener for the process's
-// DPUMESH_SERVICE target; the DPU creates one backend flow per worker on demand,
-// shared by that worker's client streams. Serves the
-// raw-codec echo RPC (bench.MethodPing).
+// bench-server serves the raw-codec echo RPC (bench.MethodPing) for
+// bench-client and worker-smoke over DPUMesh, on the process's DPUMESH_SERVICE
+// target.
 package main
 
 import (
@@ -21,29 +20,17 @@ import (
 
 func main() {
 	service := os.Getenv("DPUMESH_SERVICE")
-	lis, err := dmeshgo.ListenService()
+	listener, err := dmeshgo.ListenService()
 	if err != nil {
 		log.Fatalf("listen %s: %v", service, err)
 	}
-	s := grpc.NewServer(grpc.ForceServerCodec(bench.RawCodec{}), grpc.ConnectionTimeout(24*time.Hour))
-	bench.RegisterEcho(s)
+	server := grpc.NewServer(grpc.ForceServerCodec(bench.RawCodec{}), grpc.ConnectionTimeout(24*time.Hour))
+	bench.RegisterEcho(server)
 	log.Printf("bench-server: serving %s", service)
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
-	done := make(chan error, 1)
-	go func() { done <- s.Serve(lis) }()
-	select {
-	case err = <-done:
-	case <-ctx.Done():
-		s.Stop()
-		err = <-done
-	}
-	s.Stop()
-	if errors.Is(err, grpc.ErrServerStopped) {
-		err = nil
-	}
-	err = errors.Join(err, lis.Close(), dmeshgo.CloseTransport())
-	if err != nil {
+	err = bench.Serve(ctx, server, listener, server.Stop)
+	if err := errors.Join(err, listener.Close(), dmeshgo.CloseTransport()); err != nil {
 		log.Fatalf("serve: %v", err)
 	}
 }

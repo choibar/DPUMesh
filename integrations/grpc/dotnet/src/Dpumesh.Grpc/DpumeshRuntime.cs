@@ -1,5 +1,4 @@
 using System.Runtime.InteropServices;
-using System.Text;
 
 namespace Dpumesh.Grpc;
 
@@ -11,24 +10,26 @@ public sealed unsafe class DpumeshRuntime
 {
     private static readonly Lazy<DpumeshRuntime> s_shared = new(() => new DpumeshRuntime());
 
+    // Guards the fields below. The callback thread reads _accept without it:
+    // Close holds it until that thread has ended.
     private readonly object _lock = new();
-    private IntPtr _rt;
-    private Action<IntPtr>? _accept;
+    private IntPtr _runtime;
+    private Action<NativeStream>? _accept;
 
     private DpumeshRuntime()
     {
-        if (Native.AbiVersionOf() != Native.AbiVersion)
+        var version = Native.GetAbiVersion();
+        if (version != Native.AbiVersion)
         {
-            throw new InvalidOperationException(
-                $"libdpumesh_stream ABI {Native.AbiVersionOf()} is not {Native.AbiVersion}");
+            throw new InvalidOperationException($"libdpumesh_stream ABI {version} is not {Native.AbiVersion}");
         }
-        var err = stackalloc byte[256];
-        _rt = Native.RuntimeOpen(err, 256);
-        if (_rt == IntPtr.Zero)
+        const int ErrorLength = 256;
+        var error = stackalloc byte[ErrorLength];
+        _runtime = Native.RuntimeOpen(error, ErrorLength);
+        if (_runtime == IntPtr.Zero)
         {
-            throw new IOException("DPUMesh runtime: " + Marshal.PtrToStringUTF8((IntPtr)err));
+            throw new IOException("DPUMesh runtime: " + Marshal.PtrToStringUTF8((IntPtr)error));
         }
-        PostMax = (int)Native.RuntimePostMax(_rt);
         AppDomain.CurrentDomain.ProcessExit += (_, _) => Close();
     }
 
@@ -37,50 +38,40 @@ public sealed unsafe class DpumeshRuntime
 
     internal static DpumeshRuntime Shared => s_shared.Value;
 
-    internal int PostMax { get; }
-
     // Opens a stream to a "<host>:<port>" service target. A stream that
     // arrives after `cancellationToken` fired is reset.
     internal Task<NativeStream> ConnectAsync(string service, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        var pending = new PendingConnect(cancellationToken);
-        var handle = GCHandle.Alloc(pending);
-        var bytes = Encoding.UTF8.GetBytes(service + "\0");
         lock (_lock)
         {
-            if (_rt == IntPtr.Zero)
-            {
-                handle.Free();
-                throw new ObjectDisposedException(nameof(DpumeshRuntime));
-            }
-            fixed (byte* p = bytes)
-            {
-                Native.Connect(_rt, p, &OnConnected, GCHandle.ToIntPtr(handle));
-            }
+            ObjectDisposedException.ThrowIf(_runtime == IntPtr.Zero, this);
+            var pending = new PendingConnect(cancellationToken);
+            Native.Connect(_runtime, service, &OnConnected, GCHandle.ToIntPtr(GCHandle.Alloc(pending)));
+            return pending.Task;
         }
-        return pending.Task;
     }
 
-    // Routes the streams the DPU delivers for DPUMESH_SERVICE to `accept`.
-    internal void Listen(Action<IntPtr> accept)
+    // Routes the streams the DPU delivers for this process's service to
+    // `accept`, on the runtime's callback thread.
+    internal void Listen(Action<NativeStream> accept)
     {
         lock (_lock)
         {
-            if (_rt == IntPtr.Zero) throw new ObjectDisposedException(nameof(DpumeshRuntime));
+            ObjectDisposedException.ThrowIf(_runtime == IntPtr.Zero, this);
             _accept = accept;
-            var rc = Native.Listen(_rt, &OnAccepted, IntPtr.Zero);
-            if (rc != 0) throw new IOException($"dms_listen failed: errno {-rc}");
+            var result = Native.Listen(_runtime, &OnAccepted, IntPtr.Zero);
+            if (result != 0) throw new IOException($"dms_listen failed: errno {-result}");
         }
     }
 
-    internal void StopListening(Action<IntPtr> accept)
+    internal void StopListening(Action<NativeStream> accept)
     {
         lock (_lock)
         {
             if (_accept != accept) return;
             _accept = null;
-            if (_rt != IntPtr.Zero) Native.Listen(_rt, null, IntPtr.Zero);
+            if (_runtime != IntPtr.Zero) Native.Listen(_runtime, null, IntPtr.Zero);
         }
     }
 
@@ -88,10 +79,10 @@ public sealed unsafe class DpumeshRuntime
     {
         lock (_lock)
         {
-            if (_rt == IntPtr.Zero) return;
+            if (_runtime == IntPtr.Zero) return;
             _accept = null;
-            Native.RuntimeClose(_rt);
-            _rt = IntPtr.Zero;
+            Native.RuntimeClose(_runtime);
+            _runtime = IntPtr.Zero;
         }
     }
 
@@ -103,73 +94,62 @@ public sealed unsafe class DpumeshRuntime
             var handle = GCHandle.FromIntPtr(ctx);
             var pending = (PendingConnect)handle.Target!;
             handle.Free();
-            if (stream == IntPtr.Zero)
-            {
-                pending.Fail(new IOException(
-                    $"DPUMesh connect failed: {Marshal.PtrToStringUTF8(message)} (errno {err})"));
-            }
-            else
+            if (stream != IntPtr.Zero)
             {
                 pending.Complete(stream);
+                return;
             }
+            pending.Fail(new IOException(
+                $"DPUMesh connect failed: {Marshal.PtrToStringUTF8(message)} (errno {err})"));
         }
         catch { }
     }
 
+    // Binds the stream at once, so the bytes that arrive before the
+    // application takes it have a place to go.
     [UnmanagedCallersOnly]
-    private static void OnAccepted(IntPtr ctx, IntPtr stream)
+    private static void OnAccepted(IntPtr ctx, IntPtr handle)
     {
         try
         {
-            var accept = s_shared.Value._accept;
-            if (accept == null) Native.StreamAbort(stream);
-            else accept(stream);
+            var stream = new NativeStream(handle);
+            if (Shared._accept is { } accept) accept(stream);
+            else stream.Abort();
         }
-        catch
-        {
-            Native.StreamAbort(stream);
-        }
+        catch { }
     }
 
     private sealed class PendingConnect
     {
-        private readonly TaskCompletionSource<NativeStream> _tcs =
+        private readonly TaskCompletionSource<NativeStream> _connected =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
-        private readonly CancellationTokenRegistration _registration;
+        private readonly CancellationTokenRegistration _cancellation;
 
         public PendingConnect(CancellationToken cancellationToken)
         {
-            _registration = cancellationToken.Register(
-                static state => ((PendingConnect)state!)._tcs.TrySetCanceled(), this);
+            _cancellation = cancellationToken.Register(() => _connected.TrySetCanceled());
         }
 
-        public Task<NativeStream> Task => _tcs.Task;
+        public Task<NativeStream> Task => _connected.Task;
 
         public void Complete(IntPtr handle)
         {
-            _registration.Dispose();
-            if (_tcs.Task.IsCompleted)
-            {
-                Native.StreamAbort(handle);
-                return;
-            }
-            NativeStream stream;
+            _cancellation.Dispose();
             try
             {
-                stream = new NativeStream(handle);
+                var stream = new NativeStream(handle);
+                if (!_connected.TrySetResult(stream)) stream.Abort();
             }
-            catch (Exception e)
+            catch (IOException error)
             {
-                _tcs.TrySetException(e);
-                return;
+                _connected.TrySetException(error);
             }
-            if (!_tcs.TrySetResult(stream)) stream.Abort();
         }
 
         public void Fail(Exception error)
         {
-            _registration.Dispose();
-            _tcs.TrySetException(error);
+            _cancellation.Dispose();
+            _connected.TrySetException(error);
         }
     }
 }

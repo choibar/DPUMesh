@@ -7,46 +7,39 @@
 #include <string>
 #include <vector>
 
+#include "absl/status/status.h"
 #include "absl/status/statusor.h"
 #include "dmesh_api_ops.h"
 #include "dmesh_reactor.h"
 #include "executor.h"
+#include "spare_flows.h"
 
 namespace dpumesh::grpc {
 
-// Process-level DPUmesh ownership: one channel, N independent reactors and
-// one runtime-wide callback executor. The first reactor also waits on the
-// channel; connections, dialed or accepted, are spread round-robin over the
-// reactors. By default the executor owns one worker thread shared by every
-// reactor and endpoint; a custom executor replaces that single runtime-wide
-// instance. Normal receive and TX-ready progress stays on the reactor that
-// owns the QP, while connect/accept delivery and deliberately deferred
-// endpoint completions use the callback executor. Endpoints share ownership of
-// the executor, and the runtime outlives those endpoints.
+// The process's DPUmesh channel, N independent reactors and one callback
+// executor. The first reactor also waits on the channel; connections, dialed
+// or accepted, are spread round-robin over the reactors. A connection's
+// receives and TX-ready events stay on its reactor; the callback executor
+// carries connect and accept deliveries and the endpoint completions that
+// DmeshEndpoint defers.
 class DmeshRuntime final {
  public:
   struct Options {
     size_t reactor_count = 1;
-    DmeshReactor::Options reactor;
   };
 
   // The largest reactor count DPUMESH_REACTORS may ask for.
   static constexpr size_t kMaxReactors = 64;
 
-  // Defaults, except reactor_count, which DPUMESH_REACTORS sets (1 when it
-  // is unset). The Create overloads without Options use these.
-  static absl::StatusOr<Options> OptionsFromEnvironment();
-
-  static absl::StatusOr<std::shared_ptr<DmeshRuntime>> Create(
-      std::unique_ptr<DmeshApiOps> ops);
-  static absl::StatusOr<std::shared_ptr<DmeshRuntime>> Create(
-      std::unique_ptr<DmeshApiOps> ops, Options options);
+  // Without `options`, DPUMESH_REACTORS sets the reactor count (1 when it is
+  // unset). Without `callback_executor`, the runtime makes one with a worker
+  // thread of its own.
   static absl::StatusOr<std::shared_ptr<DmeshRuntime>> Create(
       std::unique_ptr<DmeshApiOps> ops,
-      std::shared_ptr<Executor> callback_executor);
+      std::shared_ptr<Executor> callback_executor = nullptr);
   static absl::StatusOr<std::shared_ptr<DmeshRuntime>> Create(
-      std::unique_ptr<DmeshApiOps> ops,
-      std::shared_ptr<Executor> callback_executor, Options options);
+      std::unique_ptr<DmeshApiOps> ops, Options options,
+      std::shared_ptr<Executor> callback_executor = nullptr);
 
   ~DmeshRuntime();
 
@@ -57,28 +50,24 @@ class DmeshRuntime final {
   absl::Status SetAcceptCallback(DmeshReactor::AcceptCallback callback);
   int post_max() const { return post_max_; }
   size_t reactor_count() const { return reactors_.size(); }
-  // Diagnostics only: lets a benchmark read native transmit counters.
-  dmesh_channel_t* channel() const { return channel_; }
   const std::shared_ptr<Executor>& callback_executor() const {
     return callback_executor_;
   }
-  // Summed over every reactor shard.
+  // Summed over every reactor.
   DmeshReactor::Stats stats() const;
 
  private:
   DmeshRuntime(std::unique_ptr<DmeshApiOps> ops, dmesh_channel_t* channel,
-               int post_max,
-               std::shared_ptr<Executor> callback_executor);
+               int post_max, std::shared_ptr<Executor> callback_executor);
 
+  absl::Status Start(size_t reactor_count);
   DmeshReactor& NextReactor();
-  // On the listening reactor's thread: hands an accepted QP to a reactor.
-  void Route(dmesh_qp_t* qp);
 
-  std::unique_ptr<DmeshApiOps> ops_;
-  dmesh_channel_t* channel_;
-  int post_max_;
-  // Released after reactors_ (declared first), which still schedule onto it.
+  const std::unique_ptr<DmeshApiOps> ops_;
+  dmesh_channel_t* const channel_;
+  const int post_max_;
   const std::shared_ptr<Executor> callback_executor_;
+  std::unique_ptr<SpareFlows> spare_flows_;
   std::vector<std::unique_ptr<DmeshReactor>> reactors_;
   std::atomic<size_t> next_reactor_{0};
 };

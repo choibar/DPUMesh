@@ -14,5 +14,5 @@ int main() {
       static_cast<RuntimeFactory>(&dpumesh::grpc::DmeshRuntime::Create);
   auto api = dpumesh::grpc::MakeNativeDmeshApiOps();
   return api == nullptr || runtime_factory == nullptr ? EXIT_FAILURE
-                                                       : EXIT_SUCCESS;
+                                                      : EXIT_SUCCESS;
 }

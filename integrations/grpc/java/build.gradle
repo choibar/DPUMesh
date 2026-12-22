@@ -28,20 +28,20 @@ dependencies {
 
 tasks.withType(JavaCompile).configureEach {
     options.release = 11
-    options.compilerArgs << '-Xlint:all,-options,-deprecation,-serial'
+    options.compilerArgs << '-Xlint:all,-options,-deprecation'
 }
 
 def jniOutput = layout.buildDirectory.dir('native/native/linux-x86_64')
 
 def compileJni = tasks.register('compileJni', Exec) {
     def source = file('src/main/native/dpumesh_jni.cc')
-    def header = file('../cpp/include/dpumesh_stream.h')
-    inputs.files(source, header)
+    def headers = file('../cpp/include')
+    inputs.files(source, fileTree(headers))
     outputs.dir(jniOutput)
     doFirst { jniOutput.get().asFile.mkdirs() }
     def jdk = System.getProperty('java.home')
     commandLine 'g++', '-std=c++17', '-O2', '-Wall', '-Wextra', '-shared', '-fPIC',
-        "-I${jdk}/include", "-I${jdk}/include/linux", "-I${file('../cpp/include')}",
+        "-I${jdk}/include", "-I${jdk}/include/linux", "-I${headers}",
         source.absolutePath, '-ldl', '-lpthread',
         '-o', "${jniOutput.get().asFile}/libdpumesh_jni.so"
 }

@@ -1,30 +1,17 @@
 'use strict';
-// A grpc-js server over libdpumesh_stream_loopback.so, which routes the
-// process's streams to its own listener. grpc-js has no client transport hook,
-// so the client speaks gRPC over node:http2 on a DPUMesh socket. Build the
-// loopback first: integrations/grpc/cpp into build/grpc.
+// A grpc-js server over the loopback. grpc-js has no client transport hook, so
+// the client speaks gRPC over node:http2 on a DPUMesh socket.
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
-const fs = require('node:fs');
 const http2 = require('node:http2');
 const path = require('node:path');
 const { test, before, after } = require('node:test');
 
-function findLoopback() {
-  for (let dir = __dirname; dir !== path.dirname(dir); dir = path.dirname(dir)) {
-    const candidate = path.join(dir, 'build', 'grpc', 'libdpumesh_stream_loopback.so');
-    if (fs.existsSync(candidate)) return candidate;
-  }
-  throw new Error('libdpumesh_stream_loopback.so not found');
-}
-process.env.DPUMESH_STREAM_LIBRARY ||= findLoopback();
-process.env.DPUMESH_SERVICE = 'echo.test:50051';
-
 const grpc = require('@grpc/grpc-js');
 const protoLoader = require('@grpc/proto-loader');
-const dpumesh = require('..');
+const dpumesh = require('./loopback');
 
-const definition = protoLoader.loadSync(path.join(__dirname, 'echo.proto'), {
+const definition = protoLoader.loadSync(path.join(__dirname, '../../testing/echo.proto'), {
   longs: Number, defaults: true,
 });
 const echo = definition['dpumesh.test.Echo'];
@@ -83,17 +70,20 @@ function call(client, method, request, headers = {}) {
     });
     const chunks = [];
     let status = null;
-    stream.on('response', (h) => { if ('grpc-status' in h) status = Number(h['grpc-status']); });
-    stream.on('trailers', (t) => { status = Number(t['grpc-status']); });
+    // A trailers-only response carries its status in the headers.
+    stream.on('response', (response) => {
+      if ('grpc-status' in response) status = Number(response['grpc-status']);
+    });
+    stream.on('trailers', (trailers) => { status = Number(trailers['grpc-status']); });
     stream.on('data', (chunk) => chunks.push(chunk));
     stream.on('error', reject);
     stream.on('end', () => {
       const body = Buffer.concat(chunks);
       const messages = [];
-      for (let at = 0; at < body.length;) {
-        const length = body.readUInt32BE(at + 1);
-        messages.push(spec.responseDeserialize(body.subarray(at + 5, at + 5 + length)));
-        at += 5 + length;
+      for (let offset = 0; offset < body.length;) {
+        const start = offset + 5;
+        offset = start + body.readUInt32BE(offset + 1);
+        messages.push(spec.responseDeserialize(body.subarray(start, offset)));
       }
       resolve({ status, messages });
     });
@@ -119,9 +109,9 @@ test('server streaming delivers 16 MiB in order', async () => {
   const { status, messages } = await call(client, 'Source', { data, count: 64 });
   assert.equal(status, 0);
   assert.equal(messages.length, 64);
-  messages.forEach((m, i) => {
-    assert.equal(m.count, i);
-    assert.ok(data.equals(m.data));
+  messages.forEach((message, i) => {
+    assert.equal(message.count, i);
+    assert.ok(data.equals(message.data));
   });
   client.close();
 });

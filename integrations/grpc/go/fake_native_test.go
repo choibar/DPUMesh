@@ -17,20 +17,20 @@ import (
 // inbound stream's from before its accept too. Released buffers are poisoned
 // so a read after release corrupts the data the tests verify.
 type fakeNet struct {
-	mu      sync.Mutex
-	server  *fakeNative
-	window  int // bytes a sender may have unreleased at its peer
-	frag    int // largest receive fragment
-	maxPost int
-	token   int32
-	leases  map[int32]*fakeLease
-	faults  []string // contract violations seen by the fake
-	nextUP  int
+	mu        sync.Mutex
+	server    *fakeNative
+	window    int // bytes a sender may have unreleased at its peer
+	fragment  int // largest receive fragment
+	postMax   int
+	lastToken int32
+	leases    map[int32]*fakeLease
+	faults    []string // contract violations seen by the fake
+	lastPort  int
 }
 
 type fakeLease struct {
 	sender *fakeQP
-	buf    []byte
+	data   []byte
 }
 
 type fakeQP struct {
@@ -41,38 +41,37 @@ type fakeQP struct {
 	blocked   bool
 	destroyed bool
 	queue     []nativeEvent // under net.mu
-	notify    chan struct{}
-	wakeCh    chan struct{}
+	ready     chan struct{}
+	wakeup    chan struct{}
 }
 
 type fakeNative struct {
-	net       *fakeNet
-	server    bool
-	live      map[*fakeQP]struct{} // under net.mu: QPs handed out, not destroyed
-	pending   []*fakeQP            // under net.mu: inbound streams no accept took yet
-	pollErr   error                // under net.mu
-	chNotify  chan struct{}
-	chWake    chan struct{}
-	dialDelay time.Duration // before the DPU sees the stream
+	net          *fakeNet
+	live         map[*fakeQP]struct{} // under net.mu: QPs handed out, not destroyed
+	pending      []*fakeQP            // under net.mu: inbound streams no accept took yet
+	pollErr      error                // under net.mu
+	channelReady chan struct{}
+	channelWake  chan struct{}
+	dialDelay    time.Duration // before the DPU sees the stream
 	// After the stream is live but before dial returns: the window in which
 	// the peer's first bytes can reach the QP ahead of the dialer.
 	dialReturnDelay time.Duration
 	closeErrs       []error // under net.mu: results of successive close calls
+	closeCalled     bool    // under net.mu
+
+	scaleAcks    []scaleAck // under net.mu
+	spareReadies []qpID     // under net.mu
 
 	polls, accepts, destroys, aborts atomic.Int64
-
-	mu           sync.Mutex
-	scaleAcks    []scaleAck
-	spareReadies []qpID
 }
 
-func newFakeNet(window, frag, maxPost int) *fakeNet {
-	return &fakeNet{window: window, frag: frag, maxPost: maxPost, leases: make(map[int32]*fakeLease), nextUP: 40000}
+func newFakeNet(window, fragment, postMax int) *fakeNet {
+	return &fakeNet{window: window, fragment: fragment, postMax: postMax, leases: make(map[int32]*fakeLease), lastPort: 40000}
 }
 
 func (fn *fakeNet) native(server bool) *fakeNative {
-	f := &fakeNative{net: fn, server: server, live: make(map[*fakeQP]struct{}),
-		chNotify: make(chan struct{}, 1), chWake: make(chan struct{}, 1)}
+	f := &fakeNative{net: fn, live: make(map[*fakeQP]struct{}),
+		channelReady: make(chan struct{}, 1), channelWake: make(chan struct{}, 1)}
 	if server {
 		fn.mu.Lock()
 		fn.server = f
@@ -106,21 +105,21 @@ func (fn *fakeNet) outstanding() int {
 
 // newQPLocked makes a QP of f with the next port. Requires net.mu.
 func (f *fakeNative) newQPLocked() *fakeQP {
-	f.net.nextUP++
-	return &fakeQP{owner: f, localPort: f.net.nextUP, notify: make(chan struct{}, 1), wakeCh: make(chan struct{}, 1)}
+	f.net.lastPort++
+	return &fakeQP{owner: f, localPort: f.net.lastPort, ready: make(chan struct{}, 1), wakeup: make(chan struct{}, 1)}
 }
 
 // enqueueLocked queues one event in q. Requires net.mu.
 func (q *fakeQP) enqueueLocked(ev nativeEvent) {
 	q.queue = append(q.queue, ev)
-	signal(q.notify)
+	signal(q.ready)
 }
 
 // reclaimLocked returns the leases of q's unpolled receives, as the native
 // teardown does. Requires net.mu.
 func (q *fakeQP) reclaimLocked() {
 	for _, ev := range q.queue {
-		if ev.kind == evRecv {
+		if ev.kind == eventRecv {
 			q.owner.net.releaseLocked(ev.token)
 		}
 	}
@@ -131,10 +130,10 @@ func (f *fakeNative) setPollErr(err error) {
 	f.net.mu.Lock()
 	f.pollErr = err
 	for q := range f.live {
-		signal(q.notify)
+		signal(q.ready)
 	}
 	f.net.mu.Unlock()
-	signal(f.chNotify)
+	signal(f.channelReady)
 }
 
 func (f *fakeNative) liveQPs() int {
@@ -143,17 +142,16 @@ func (f *fakeNative) liveQPs() int {
 	return len(f.live)
 }
 
-func (f *fakeNative) postMax() int { return f.net.maxPost }
-func (f *fakeNative) serves() bool { return f.server }
+func (f *fakeNative) postMax() int { return f.net.postMax }
 
-func (f *fakeNative) pollWait(id qpID, out []nativeEvent, maxWaitNs int64) (int, error) {
+func (f *fakeNative) pollWait(id qpID, events []nativeEvent, deadline time.Time) (int, error) {
 	f.polls.Add(1)
 	q := (*fakeQP)(id)
-	var timeout <-chan time.Time
-	if maxWaitNs >= 0 {
-		timer := time.NewTimer(time.Duration(maxWaitNs))
+	var expiry <-chan time.Time
+	if !deadline.IsZero() {
+		timer := time.NewTimer(time.Until(deadline))
 		defer timer.Stop()
-		timeout = timer.C
+		expiry = timer.C
 	}
 	for {
 		f.net.mu.Lock()
@@ -166,28 +164,28 @@ func (f *fakeNative) pollWait(id qpID, out []nativeEvent, maxWaitNs int64) (int,
 			return 0, err
 		}
 		if len(q.queue) != 0 {
-			n := copy(out, q.queue)
+			n := copy(events, q.queue)
 			q.queue = append(q.queue[:0], q.queue[n:]...)
 			f.net.mu.Unlock()
 			return n, nil
 		}
 		f.net.mu.Unlock()
 		select {
-		case <-q.notify:
-		case <-q.wakeCh:
+		case <-q.ready:
+		case <-q.wakeup:
 			return 0, nil
-		case <-timeout:
+		case <-expiry:
 			return 0, nil
 		}
 	}
 }
 
-func (f *fakeNative) wake(id qpID) { signal((*fakeQP)(id).wakeCh) }
+func (f *fakeNative) wake(id qpID) { signal((*fakeQP)(id).wakeup) }
 
 func (f *fakeNative) spareReady(qp qpID) error {
-	f.mu.Lock()
+	f.net.mu.Lock()
 	f.spareReadies = append(f.spareReadies, qp)
-	f.mu.Unlock()
+	f.net.mu.Unlock()
 	return nil
 }
 
@@ -198,9 +196,9 @@ type scaleAck struct {
 }
 
 func (f *fakeNative) scaleAck(qp qpID, token uint32, applied int) error {
-	f.mu.Lock()
+	f.net.mu.Lock()
 	f.scaleAcks = append(f.scaleAcks, scaleAck{qp, int(token), applied})
-	f.mu.Unlock()
+	f.net.mu.Unlock()
 	return nil
 }
 
@@ -219,7 +217,7 @@ func (f *fakeNative) dial(target string) (qpID, int, error) {
 	server := fn.server.newQPLocked()
 	client.peer, server.peer = server, client
 	fn.server.pending = append(fn.server.pending, server)
-	signal(fn.server.chNotify)
+	signal(fn.server.channelReady)
 	fn.mu.Unlock()
 	if f.dialReturnDelay > 0 {
 		time.Sleep(f.dialReturnDelay)
@@ -256,14 +254,23 @@ func (f *fakeNative) waitChannel() error {
 			return nil
 		}
 		select {
-		case <-f.chNotify:
-		case <-f.chWake:
+		case <-f.channelReady:
+		case <-f.channelWake:
 			return nil
 		}
 	}
 }
 
-func (f *fakeNative) wakeChannel() { signal(f.chWake) }
+// wakeChannel is not allowed after close, which takes the channel's fd off the
+// netpoller even when the channel stays for a retry.
+func (f *fakeNative) wakeChannel() {
+	f.net.mu.Lock()
+	if f.closeCalled {
+		f.net.fault("wake of a closed channel")
+	}
+	f.net.mu.Unlock()
+	signal(f.channelWake)
+}
 
 // request delivers a DPU request (PREPARE, SCALE) on qp's flow, as its poll
 // returns it.
@@ -282,8 +289,8 @@ func (f *fakeNative) send(id qpID, p []byte) (int, error) {
 		fn.fault("send on destroyed QP %d", q.localPort)
 		return 0, syscall.EBADF
 	}
-	if len(p) == 0 || len(p) > fn.maxPost {
-		fn.fault("send of %d bytes (post max %d)", len(p), fn.maxPost)
+	if len(p) == 0 || len(p) > fn.postMax {
+		fn.fault("send of %d bytes (post max %d)", len(p), fn.postMax)
 		return 0, syscall.EINVAL
 	}
 	if q.inflight > 0 && q.inflight+len(p) > fn.window {
@@ -294,12 +301,12 @@ func (f *fakeNative) send(id qpID, p []byte) (int, error) {
 	if q.peer.destroyed {
 		return len(p), nil // lands nowhere; the credit never returns
 	}
-	for off := 0; off < len(p); off += fn.frag {
-		end := min(off+fn.frag, len(p))
-		buf := append([]byte(nil), p[off:end]...)
-		fn.token++
-		fn.leases[fn.token] = &fakeLease{sender: q, buf: buf}
-		q.peer.enqueueLocked(nativeEvent{kind: evRecv, buf: buf, token: fn.token})
+	for off := 0; off < len(p); off += fn.fragment {
+		end := min(off+fn.fragment, len(p))
+		data := append([]byte(nil), p[off:end]...)
+		fn.lastToken++
+		fn.leases[fn.lastToken] = &fakeLease{sender: q, data: data}
+		q.peer.enqueueLocked(nativeEvent{kind: eventRecv, data: data, token: fn.lastToken})
 	}
 	return len(p), nil
 }
@@ -318,14 +325,14 @@ func (fn *fakeNet) releaseLocked(token int32) {
 		return
 	}
 	delete(fn.leases, token)
-	for i := range lease.buf {
-		lease.buf[i] = 0xDD
+	for i := range lease.data {
+		lease.data[i] = 0xDD
 	}
 	s := lease.sender
-	s.inflight -= len(lease.buf)
+	s.inflight -= len(lease.data)
 	if s.blocked && !s.destroyed {
 		s.blocked = false
-		s.enqueueLocked(nativeEvent{kind: evTxReady, token: -1})
+		s.enqueueLocked(nativeEvent{kind: eventTxReady, token: -1})
 	}
 }
 
@@ -346,7 +353,7 @@ func (f *fakeNative) destroy(id qpID, abort bool) error {
 	q.destroyed = true
 	q.reclaimLocked()
 	if p := q.peer; p != nil && !p.destroyed {
-		p.enqueueLocked(nativeEvent{kind: evFin, token: -1})
+		p.enqueueLocked(nativeEvent{kind: eventRecvFin, token: -1})
 	}
 	return nil
 }
@@ -357,6 +364,7 @@ func (f *fakeNative) destroy(id qpID, abort bool) error {
 func (f *fakeNative) close() error {
 	f.net.mu.Lock()
 	defer f.net.mu.Unlock()
+	f.closeCalled = true
 	if len(f.closeErrs) != 0 {
 		err := f.closeErrs[0]
 		f.closeErrs = f.closeErrs[1:]

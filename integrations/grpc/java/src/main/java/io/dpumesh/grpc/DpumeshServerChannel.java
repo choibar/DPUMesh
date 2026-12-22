@@ -49,7 +49,7 @@ public final class DpumeshServerChannel extends AbstractServerChannel {
   }
 
   @Override
-  protected void doBind(SocketAddress address) throws Exception {
+  protected void doBind(SocketAddress address) {
     if (!(address instanceof DpumeshAddress)) {
       throw new IllegalArgumentException(address + " is not a DpumeshAddress");
     }
@@ -59,32 +59,30 @@ public final class DpumeshServerChannel extends AbstractServerChannel {
   }
 
   @Override
-  protected void doClose() throws Exception {
+  protected void doClose() {
     open = false;
     active = false;
     NativeBridge.stopListening(acceptor);
   }
 
   @Override
-  protected void doBeginRead() throws Exception {
+  protected void doBeginRead() {
     // Accepted streams are delivered as they arrive.
   }
 
   // On the runtime's callback thread.
-  private void onAccept(long stream) {
+  private void onAccept(long handle) {
     try {
-      eventLoop()
-          .execute(
-              () -> {
-                if (!isOpen()) {
-                  NativeBridge.nativeAbortUnbound(stream);
-                  return;
-                }
-                pipeline().fireChannelRead(new DpumeshChannel(this, stream, local));
-                pipeline().fireChannelReadComplete();
-              });
+      eventLoop().execute(() -> {
+        if (!open) {
+          NativeBridge.abortUnbound(handle);
+          return;
+        }
+        pipeline().fireChannelRead(new DpumeshChannel(this, handle, local));
+        pipeline().fireChannelReadComplete();
+      });
     } catch (RejectedExecutionException e) {
-      NativeBridge.nativeAbortUnbound(stream);
+      NativeBridge.abortUnbound(handle);
     }
   }
 }

@@ -26,30 +26,17 @@ internal sealed class DpumeshConnectionListener : IConnectionListener
 {
     private readonly Channel<NativeStream> _accepted = Channel.CreateUnbounded<NativeStream>(
         new UnboundedChannelOptions { SingleWriter = true });
-    private readonly Action<IntPtr> _accept;
 
     public DpumeshConnectionListener(DpumeshEndPoint endpoint)
     {
         EndPoint = endpoint;
-        _accept = OnAccept;
-        DpumeshRuntime.Shared.Listen(_accept);
+        DpumeshRuntime.Shared.Listen(OnAccept);
     }
 
     public EndPoint EndPoint { get; }
 
-    // Runs on the runtime's callback thread. Binding at once keeps the bytes
-    // that arrive before Kestrel accepts.
-    private void OnAccept(IntPtr handle)
+    private void OnAccept(NativeStream stream)
     {
-        NativeStream stream;
-        try
-        {
-            stream = new NativeStream(handle);
-        }
-        catch
-        {
-            return;
-        }
         if (!_accepted.Writer.TryWrite(stream)) stream.Abort();
     }
 
@@ -68,7 +55,7 @@ internal sealed class DpumeshConnectionListener : IConnectionListener
 
     public ValueTask UnbindAsync(CancellationToken cancellationToken = default)
     {
-        DpumeshRuntime.Shared.StopListening(_accept);
+        DpumeshRuntime.Shared.StopListening(OnAccept);
         _accepted.Writer.TryComplete();
         return default;
     }

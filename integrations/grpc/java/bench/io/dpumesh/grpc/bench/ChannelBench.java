@@ -1,5 +1,6 @@
 package io.dpumesh.grpc.bench;
 
+import com.sun.management.OperatingSystemMXBean;
 import io.dpumesh.grpc.DpumeshGrpc;
 import io.grpc.CallOptions;
 import io.grpc.ConnectivityState;
@@ -28,7 +29,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
@@ -71,94 +71,65 @@ public final class ChannelBench {
   private ChannelBench() {}
 
   public static void main(String[] args) throws Exception {
-    Map<String, String> flags;
     try {
-      flags = parseFlags(args);
+      Map<String, String> flags = parseFlags(args);
+      String tcp = flags.getOrDefault("tcp", "");
+      String mode = flags.getOrDefault("mode", "client");
+      if (mode.equals("server")) {
+        runServer(tcp);
+        return;
+      }
+      if (!mode.equals("client")) throw new IllegalArgumentException("unknown mode " + mode);
+      System.exit(new Client(new Config(flags, tcp)).run() ? 0 : 1);
     } catch (IllegalArgumentException e) {
       System.err.println(e.getMessage());
       System.exit(2);
-      return;
     }
-    String tcp = flags.getOrDefault("tcp", "");
-    String mode = flags.getOrDefault("mode", "client");
-    if (mode.equals("server")) {
-      runServer(tcp);
-      return;
-    }
-    if (!mode.equals("client")) {
-      System.err.println("unknown mode " + mode);
-      System.exit(2);
-    }
-    int connections = Integer.parseInt(flags.getOrDefault("connections", "1"));
-    int concurrency = Integer.parseInt(flags.getOrDefault("concurrency", "64"));
-    long warmup = durationNanos(flags.getOrDefault("warmup", "3s"));
-    long duration = durationNanos(flags.getOrDefault("duration", "10s"));
-    long rpcTimeout = durationNanos(flags.getOrDefault("rpc-timeout", "5s"));
-    String ip = System.getenv("DPUMESH_SERVICE_IP");
-    String port = System.getenv("DPUMESH_SERVICE_PORT");
-    if ((tcp.isEmpty() && (ip == null || ip.isEmpty() || port == null || port.isEmpty()))
-        || connections < 1 || connections > 4 || concurrency < connections || duration <= 0) {
-      System.err.println("set DPUMESH_SERVICE_IP/PORT for the client, connections 1..4, "
-          + "concurrency >= connections, and valid durations");
-      System.exit(2);
-    }
-    String target = tcp.isEmpty() ? ip + ":" + port : tcp;
-    int code = new Client(connections, concurrency, warmup, duration, rpcTimeout, tcp, target).run();
-    System.exit(code);
   }
 
   // Accepts -name value, -name=value and the -- forms, as Go's flag package does.
-  static Map<String, String> parseFlags(String[] args) {
+  private static Map<String, String> parseFlags(String[] args) {
     Map<String, String> flags = new HashMap<>();
     for (int i = 0; i < args.length; i++) {
-      if (!args[i].startsWith("-")) throw new IllegalArgumentException("unexpected argument " + args[i]);
-      String body = args[i].replaceFirst("^--?", "");
-      int eq = body.indexOf('=');
-      if (eq >= 0) {
-        flags.put(body.substring(0, eq), body.substring(eq + 1));
+      if (!args[i].startsWith("-")) {
+        throw new IllegalArgumentException("unexpected argument " + args[i]);
+      }
+      String flag = args[i].replaceFirst("^--?", "");
+      int equals = flag.indexOf('=');
+      if (equals >= 0) {
+        flags.put(flag.substring(0, equals), flag.substring(equals + 1));
       } else if (i + 1 < args.length) {
-        flags.put(body, args[++i]);
+        flags.put(flag, args[++i]);
       } else {
-        throw new IllegalArgumentException("flag -" + body + " needs a value");
+        throw new IllegalArgumentException("flag -" + flag + " needs a value");
       }
     }
     return flags;
   }
 
-  // Go time.ParseDuration for one number and one unit of ns, us, ms, s, m or h.
-  static long durationNanos(String text) {
-    String unit = text.replaceFirst("^[0-9.]+", "");
-    double value = Double.parseDouble(text.substring(0, text.length() - unit.length()));
-    double scale;
-    switch (unit) {
-      case "ns": scale = 1; break;
-      case "us": scale = 1e3; break;
-      case "ms": scale = 1e6; break;
-      case "s": scale = 1e9; break;
-      case "m": scale = 60e9; break;
-      case "h": scale = 3600e9; break;
-      default: throw new IllegalArgumentException("invalid duration " + text);
-    }
-    return (long) (value * scale);
+  private static InetSocketAddress socketAddress(String hostPort) {
+    int colon = hostPort.lastIndexOf(':');
+    return new InetSocketAddress(
+        hostPort.substring(0, colon), Integer.parseInt(hostPort.substring(colon + 1)));
   }
 
   private static void runServer(String tcp) throws Exception {
     ServerServiceDefinition service = ServerServiceDefinition.builder("dmesh.ChannelBench")
-        .addMethod(ECHO, ServerCalls.asyncUnaryCall((byte[] request, StreamObserver<byte[]> reply) -> {
-          reply.onNext(request);
-          reply.onCompleted();
+        .addMethod(ECHO, ServerCalls.asyncUnaryCall((request, response) -> {
+          response.onNext(request);
+          response.onCompleted();
         }))
         .build();
     NettyServerBuilder builder = tcp.isEmpty()
         ? DpumeshGrpc.serverBuilder()
-        : NettyServerBuilder.forAddress(hostPort(tcp));
+        : NettyServerBuilder.forAddress(socketAddress(tcp));
     Server server = builder.addService(service).build().start();
     System.err.println("CHANNEL_BENCH_SERVER_READY service="
         + (tcp.isEmpty() ? System.getenv("DPUMESH_SERVICE") : tcp));
-    // Exit 0 on SIGTERM and SIGINT after a graceful stop; the DPUMesh runtime
-    // closes in its shutdown hook.
+    // SIGTERM and SIGINT stop the server gracefully and exit 0; the DPUMesh
+    // runtime closes in its shutdown hook.
     CountDownLatch stop = new CountDownLatch(1);
-    for (String name : new String[] {"TERM", "INT"}) {
+    for (String name : List.of("TERM", "INT")) {
       sun.misc.Signal.handle(new sun.misc.Signal(name), signal -> stop.countDown());
     }
     stop.await();
@@ -171,260 +142,338 @@ public final class ChannelBench {
     System.exit(0);
   }
 
-  static InetSocketAddress hostPort(String address) {
-    int colon = address.lastIndexOf(':');
-    return new InetSocketAddress(address.substring(0, colon), Integer.parseInt(address.substring(colon + 1)));
+  // The client's flags; times in nanoseconds.
+  private static final class Config {
+    final int connections;
+    final int concurrency;
+    final long warmup;
+    final long duration;
+    final long rpcTimeout;
+    final String tcp;
+    final String target;
+
+    Config(Map<String, String> flags, String tcp) {
+      connections = Integer.parseInt(flags.getOrDefault("connections", "1"));
+      concurrency = Integer.parseInt(flags.getOrDefault("concurrency", "64"));
+      warmup = parseDuration(flags.getOrDefault("warmup", "3s"));
+      duration = parseDuration(flags.getOrDefault("duration", "10s"));
+      rpcTimeout = parseDuration(flags.getOrDefault("rpc-timeout", "5s"));
+      this.tcp = tcp;
+      target = System.getenv("DPUMESH_SERVICE_IP") + ":" + System.getenv("DPUMESH_SERVICE_PORT");
+      boolean addressed =
+          !tcp.isEmpty() || (isSet("DPUMESH_SERVICE_IP") && isSet("DPUMESH_SERVICE_PORT"));
+      if (!addressed || connections < 1 || connections > 4 || concurrency < connections
+          || duration <= 0) {
+        throw new IllegalArgumentException(
+            "set DPUMESH_SERVICE_IP/PORT for the client, connections 1..4, "
+                + "concurrency >= connections, and valid durations");
+      }
+    }
+
+    private static boolean isSet(String variable) {
+      String value = System.getenv(variable);
+      return value != null && !value.isEmpty();
+    }
+
+    // Go time.ParseDuration for one number and one unit of ns, us, ms, s, m or h.
+    private static long parseDuration(String text) {
+      String unit = text.replaceFirst("^[0-9.]+", "");
+      double value = Double.parseDouble(text.substring(0, text.length() - unit.length()));
+      switch (unit) {
+        case "ns": return (long) value;
+        case "us": return (long) (value * 1e3);
+        case "ms": return (long) (value * 1e6);
+        case "s": return (long) (value * 1e9);
+        case "m": return (long) (value * 60e9);
+        case "h": return (long) (value * 3600e9);
+        default: throw new IllegalArgumentException("invalid duration " + text);
+      }
+    }
+
+    // How many of the RPC loops connection `index` carries.
+    int loopsOf(int index) {
+      return concurrency / connections + (index < concurrency % connections ? 1 : 0);
+    }
+
+    CallOptions callOptions() {
+      return CallOptions.DEFAULT.withDeadlineAfter(rpcTimeout, TimeUnit.NANOSECONDS);
+    }
+  }
+
+  // A channel on its own connection, and how often it reached READY.
+  private static final class Connection {
+    final ManagedChannel channel;
+    final AtomicLong dials = new AtomicLong();
+
+    Connection(Config config) {
+      NettyChannelBuilder builder = config.tcp.isEmpty()
+          ? DpumeshGrpc.channelBuilder(config.target)
+          : NettyChannelBuilder.forAddress(socketAddress(config.tcp));
+      channel = builder.usePlaintext().disableRetry().build();
+      countDials(ConnectivityState.IDLE);
+    }
+
+    private void countDials(ConnectivityState last) {
+      ConnectivityState state = channel.getState(false);
+      if (state == ConnectivityState.READY && last != ConnectivityState.READY) {
+        dials.incrementAndGet();
+      }
+      if (state == ConnectivityState.SHUTDOWN) return;
+      channel.notifyWhenStateChanged(state, () -> countDials(state));
+    }
   }
 
   private static final class Client {
-    private final int connections;
-    private final int concurrency;
-    private final long warmup;
-    private final long duration;
-    private final long rpcTimeout;
-    private final String tcp;
-    private final String target;
-    private final AtomicBoolean cancel = new AtomicBoolean();
+    private final Config config;
+    private final List<Connection> connections = new ArrayList<>();
+    private final List<RpcLoop> loops = new ArrayList<>();
     private final List<String> errors = new ArrayList<>();
+    private long rpcErrors;
+    // The measurement window, in System.nanoTime().
     private long start;
     private long end;
-    private CountDownLatch running;
+    private volatile boolean canceled;
+    private CountDownLatch runningLoops;
+    private double cpuPercent;
+    private double cpuSampleSeconds;
 
-    Client(int connections, int concurrency, long warmup, long duration, long rpcTimeout,
-        String tcp, String target) {
-      this.connections = connections;
-      this.concurrency = concurrency;
-      this.warmup = warmup;
-      this.duration = duration;
-      this.rpcTimeout = rpcTimeout;
-      this.tcp = tcp;
-      this.target = target;
+    Client(Config config) {
+      this.config = config;
     }
 
-    final class Worker {
-      final int id;
-      final ManagedChannel channel;
-      final AtomicLong dials;
-      final byte[] payload = new byte[PAYLOAD_BYTES];
-      long sequence;
-      long started;
-      long completed;
-      long rpcErrors;
-      long[] latencies = new long[16384];
-      int count;
-      String error;
-
-      Worker(int id, ManagedChannel channel, AtomicLong dials) {
-        this.id = id;
-        this.channel = channel;
-        this.dials = dials;
-        Arrays.fill(payload, (byte) (id + 1));
-        ByteBuffer.wrap(payload).order(ByteOrder.LITTLE_ENDIAN).putLong(8, id);
-      }
-
-      // One closed RPC loop: each completion issues the next call.
-      void issue() {
-        if (cancel.get() || System.nanoTime() >= end) {
-          running.countDown();
-          return;
-        }
-        sequence++;
-        ByteBuffer.wrap(payload).order(ByteOrder.LITTLE_ENDIAN).putLong(0, sequence);
-        started = System.nanoTime();
-        ClientCalls.asyncUnaryCall(
-            channel.newCall(ECHO, CallOptions.DEFAULT.withDeadlineAfter(rpcTimeout, TimeUnit.NANOSECONDS)),
-            payload.clone(),
-            new StreamObserver<byte[]>() {
-              byte[] reply;
-
-              @Override
-              public void onNext(byte[] value) {
-                reply = value;
-              }
-
-              @Override
-              public void onError(Throwable t) {
-                fail(Status.fromThrowable(t).toString());
-              }
-
-              @Override
-              public void onCompleted() {
-                long done = System.nanoTime();
-                if (!Arrays.equals(reply, payload)) {
-                  fail("payload mismatch: " + PAYLOAD_BYTES + " bytes sent, "
-                      + (reply == null ? 0 : reply.length) + " received");
-                  return;
-                }
-                if (dials.get() != 1) {
-                  fail("unexpected reconnect: " + dials.get() + " connections");
-                  return;
-                }
-                completed++;
-                if (done >= start && done < end) {
-                  if (count == latencies.length) latencies = Arrays.copyOf(latencies, count * 2);
-                  latencies[count++] = done - started;
-                }
-                issue();
-              }
-            });
-      }
-
-      void fail(String message) {
+    // Prints the result line; true when every RPC succeeded.
+    boolean run() throws Exception {
+      for (int i = 0; i < config.connections && errors.isEmpty(); i++) openConnection(i);
+      if (errors.isEmpty()) runLoad();
+      for (RpcLoop loop : loops) {
+        if (loop.error == null) continue;
         rpcErrors++;
-        error = "worker " + id + " request " + sequence + ": " + message;
-        cancel.set(true);
-        running.countDown();
+        errors.add(loop.error);
+      }
+      for (Connection connection : connections) connection.channel.shutdown();
+      for (Connection connection : connections) {
+        connection.channel.awaitTermination(10, TimeUnit.SECONDS);
+        long dials = connection.dials.get();
+        if (dials != 1) errors.add("expected one connection per channel, got " + dials);
+      }
+      printResult();
+      return errors.isEmpty();
+    }
+
+    // Connects with one RPC, before the load.
+    private void openConnection(int index) {
+      Connection connection = new Connection(config);
+      connections.add(connection);
+      byte[] payload = new byte[PAYLOAD_BYTES];
+      Arrays.fill(payload, (byte) (index + 1));
+      try {
+        byte[] reply = ClientCalls.blockingUnaryCall(
+            connection.channel, ECHO, config.callOptions(), payload);
+        if (!Arrays.equals(reply, payload)) throw new IllegalStateException("payload mismatch");
+      } catch (RuntimeException e) {
+        rpcErrors++;
+        errors.add("connection " + (index + 1) + " preflight: " + e.getMessage());
       }
     }
 
-    // Counts the channel's transitions to READY, its connection count.
-    static void watchReady(ManagedChannel channel, ConnectivityState last, AtomicLong ready) {
-      ConnectivityState now = channel.getState(false);
-      if (now == ConnectivityState.READY && last != ConnectivityState.READY) ready.incrementAndGet();
-      if (now == ConnectivityState.SHUTDOWN) return;
-      channel.notifyWhenStateChanged(now, () -> watchReady(channel, now, ready));
-    }
-
-    int run() throws Exception {
-      int[] perConn = new int[connections];
-      for (int i = 0; i < connections; i++) {
-        perConn[i] = concurrency / connections + (i < concurrency % connections ? 1 : 0);
-      }
-      List<ManagedChannel> channels = new ArrayList<>();
-      List<AtomicLong> dials = new ArrayList<>();
-      long rpcErrors = 0;
-      for (int i = 0; i < connections && errors.isEmpty(); i++) {
-        NettyChannelBuilder builder = tcp.isEmpty()
-            ? DpumeshGrpc.channelBuilder(target)
-            : NettyChannelBuilder.forAddress(hostPort(tcp));
-        ManagedChannel channel = builder.usePlaintext().disableRetry().build();
-        AtomicLong ready = new AtomicLong();
-        watchReady(channel, ConnectivityState.IDLE, ready);
-        channels.add(channel);
-        dials.add(ready);
-        byte[] payload = new byte[PAYLOAD_BYTES];
-        Arrays.fill(payload, (byte) (i + 1));
-        try {
-          byte[] reply = ClientCalls.blockingUnaryCall(channel, ECHO,
-              CallOptions.DEFAULT.withDeadlineAfter(rpcTimeout, TimeUnit.NANOSECONDS), payload);
-          if (!Arrays.equals(reply, payload)) throw new IllegalStateException("payload mismatch");
-        } catch (RuntimeException e) {
-          rpcErrors++;
-          errors.add("connection " + (i + 1) + " preflight: " + e.getMessage());
+    private void runLoad() throws Exception {
+      System.err.println("PREFLIGHT_OK connections=" + config.connections + " concurrency="
+          + Arrays.toString(loopsPerConnection()) + " payload=" + PAYLOAD_BYTES + "B");
+      for (int i = 0; i < config.connections; i++) {
+        for (int j = 0; j < config.loopsOf(i); j++) {
+          loops.add(new RpcLoop(loops.size(), connections.get(i)));
         }
       }
-      List<Worker> workers = new ArrayList<>();
-      double cpuPct = 0;
-      double cpuSeconds = 0;
-      if (errors.isEmpty()) {
-        System.err.println("PREFLIGHT_OK connections=" + connections + " concurrency="
-            + Arrays.toString(perConn) + " payload=" + PAYLOAD_BYTES + "B");
-        int id = 0;
-        for (int conn = 0; conn < connections; conn++) {
-          for (int j = 0; j < perConn[conn]; j++) {
-            workers.add(new Worker(id++, channels.get(conn), dials.get(conn)));
-          }
-        }
-        running = new CountDownLatch(workers.size());
-        long loadStart = System.nanoTime();
-        start = loadStart + warmup;
-        end = start + duration;
-        for (Worker w : workers) w.issue();
-        sleepUntil(start);
-        com.sun.management.OperatingSystemMXBean os =
-            (com.sun.management.OperatingSystemMXBean) ManagementFactory.getOperatingSystemMXBean();
-        long cpuStart = os.getProcessCpuTime();
-        long cpuStartAt = System.nanoTime();
-        marker("measure_start", start);
-        sleepUntil(end);
-        cpuSeconds = (System.nanoTime() - cpuStartAt) / 1e9;
-        cpuPct = 100 * (os.getProcessCpuTime() - cpuStart) / 1e9 / cpuSeconds;
-        marker("measure_end", end);
-        if (!running.await(rpcTimeout + TimeUnit.SECONDS.toNanos(30), TimeUnit.NANOSECONDS)) {
-          errors.add("workers still running after the measurement");
-        }
+      runningLoops = new CountDownLatch(loops.size());
+      start = System.nanoTime() + config.warmup;
+      end = start + config.duration;
+      for (RpcLoop loop : loops) loop.issue();
+      sampleCpu();
+      if (!runningLoops.await(
+          config.rpcTimeout + TimeUnit.SECONDS.toNanos(30), TimeUnit.NANOSECONDS)) {
+        errors.add("workers still running after the measurement");
       }
-      long total = 0;
-      int samples = 0;
-      for (Worker w : workers) samples += w.count;
-      long[] latencies = new long[samples];
-      int at = 0;
-      for (Worker w : workers) {
-        total += w.completed;
-        rpcErrors += w.rpcErrors;
-        if (w.error != null) errors.add(w.error);
-        System.arraycopy(w.latencies, 0, latencies, at, w.count);
-        at += w.count;
-      }
-      Arrays.sort(latencies);
-      for (ManagedChannel channel : channels) channel.shutdown();
-      for (ManagedChannel channel : channels) channel.awaitTermination(10, TimeUnit.SECONDS);
-      long[] dialCounts = dials.stream().mapToLong(AtomicLong::get).toArray();
-      long reconnects = 0;
-      for (long d : dialCounts) {
-        if (d != 1) errors.add("expected one connection per channel, got " + d);
-        reconnects += Math.max(0, d - 1);
-      }
-      double elapsed = (end - start) / 1e9;
-      if (errors.isEmpty() && latencies.length == 0) {
-        errors.add("no successful RPC completions in measurement window");
-      }
-      double mean = 0;
-      for (long l : latencies) mean += l;
-      mean = latencies.length == 0 ? 0 : mean / latencies.length / 1e3;
-      StringBuilder out = new StringBuilder("{\"event\":\"result\"");
-      out.append(",\"ok\":").append(errors.isEmpty());
-      out.append(",\"connections\":").append(connections);
-      out.append(",\"concurrency\":").append(concurrency);
-      out.append(",\"concurrency_per_conn\":").append(Arrays.toString(perConn).replace(" ", ""));
-      out.append(",\"payload_bytes\":").append(PAYLOAD_BYTES);
-      out.append(",\"warmup_seconds\":").append(warmup / 1e9);
-      out.append(",\"duration_seconds\":").append(duration / 1e9);
-      out.append(",\"elapsed_secs\":").append(elapsed);
-      out.append(",\"client_process_cpu_pct\":").append(cpuPct);
-      out.append(",\"client_cpu_sample_seconds\":").append(cpuSeconds);
-      out.append(",\"measurement_start\":\"").append(wall(start)).append('"');
-      out.append(",\"measurement_end\":\"").append(wall(end)).append('"');
-      out.append(",\"completed\":").append(latencies.length);
-      out.append(",\"total_completed_including_warmup_and_drain\":").append(total);
-      out.append(",\"rpc_errors\":").append(rpcErrors);
-      out.append(",\"native_dials\":").append(Arrays.toString(dialCounts).replace(" ", ""));
-      out.append(",\"reconnects\":").append(reconnects);
-      out.append(",\"qps\":").append(elapsed > 0 ? latencies.length / elapsed : 0);
-      out.append(",\"latency_mean_us\":").append(mean);
-      out.append(",\"latency_p50_us\":").append(percentile(latencies, 0.5));
-      out.append(",\"latency_p99_us\":").append(percentile(latencies, 0.99));
-      if (!errors.isEmpty()) out.append(",\"error\":").append(jsonString(String.join("\n", errors)));
-      out.append('}');
-      System.out.println(out);
-      System.out.flush();
-      if (!errors.isEmpty()) System.err.println(String.join("\n", errors));
-      return errors.isEmpty() ? 0 : 1;
     }
 
-    static double percentile(long[] sorted, double p) {
-      if (sorted.length == 0) return 0;
-      return sorted[(int) Math.ceil(p * sorted.length) - 1] / 1e3;
+    // Marks the window's start and end on stdout, for a harness to take its
+    // own samples, and records this process's CPU use between them.
+    private void sampleCpu() throws InterruptedException {
+      OperatingSystemMXBean process =
+          (OperatingSystemMXBean) ManagementFactory.getOperatingSystemMXBean();
+      sleepUntil(start);
+      long startCpu = process.getProcessCpuTime();
+      long startedAt = System.nanoTime();
+      printMarker("measure_start", start);
+      sleepUntil(end);
+      cpuSampleSeconds = (System.nanoTime() - startedAt) / 1e9;
+      cpuPercent = 100 * (process.getProcessCpuTime() - startCpu) / 1e9 / cpuSampleSeconds;
+      printMarker("measure_end", end);
     }
 
-    static void sleepUntil(long deadline) throws InterruptedException {
+    private static void sleepUntil(long deadline) throws InterruptedException {
       long left;
       while ((left = deadline - System.nanoTime()) > 0) TimeUnit.NANOSECONDS.sleep(left);
     }
 
-    static String wall(long nanoTime) {
-      Instant now = Instant.now();
-      return now.plusNanos(nanoTime - System.nanoTime()).toString();
+    private int[] loopsPerConnection() {
+      int[] counts = new int[config.connections];
+      Arrays.setAll(counts, config::loopsOf);
+      return counts;
     }
 
-    static void marker(String event, long at) {
-      System.out.println("{\"event\":\"" + event + "\",\"timestamp\":\"" + wall(at)
-          + "\",\"emitted_at\":\"" + Instant.now() + "\"}");
+    // One closed RPC loop: each completion issues the next call.
+    private final class RpcLoop implements StreamObserver<byte[]> {
+      final int id;
+      final Connection connection;
+      final byte[] payload = new byte[PAYLOAD_BYTES];
+      byte[] reply;
+      long sequence;
+      long issuedAt;
+      long completed;
+      long[] latencies = new long[16384]; // the first latencyCount, in the window
+      int latencyCount;
+      String error;
+
+      RpcLoop(int id, Connection connection) {
+        this.id = id;
+        this.connection = connection;
+        Arrays.fill(payload, (byte) (id + 1));
+        ByteBuffer.wrap(payload).order(ByteOrder.LITTLE_ENDIAN).putLong(8, id);
+      }
+
+      void issue() {
+        if (canceled || System.nanoTime() >= end) {
+          runningLoops.countDown();
+          return;
+        }
+        sequence++;
+        ByteBuffer.wrap(payload).order(ByteOrder.LITTLE_ENDIAN).putLong(0, sequence);
+        reply = null;
+        issuedAt = System.nanoTime();
+        ClientCalls.asyncUnaryCall(
+            connection.channel.newCall(ECHO, config.callOptions()), payload.clone(), this);
+      }
+
+      @Override
+      public void onNext(byte[] value) {
+        reply = value;
+      }
+
+      @Override
+      public void onError(Throwable failure) {
+        fail(Status.fromThrowable(failure).toString());
+      }
+
+      @Override
+      public void onCompleted() {
+        long now = System.nanoTime();
+        if (!Arrays.equals(reply, payload)) {
+          fail("payload mismatch: " + PAYLOAD_BYTES + " bytes sent, "
+              + (reply == null ? 0 : reply.length) + " received");
+          return;
+        }
+        if (connection.dials.get() != 1) {
+          fail("unexpected reconnect: " + connection.dials.get() + " connections");
+          return;
+        }
+        completed++;
+        if (now >= start && now < end) {
+          if (latencyCount == latencies.length) {
+            latencies = Arrays.copyOf(latencies, latencyCount * 2);
+          }
+          latencies[latencyCount++] = now - issuedAt;
+        }
+        issue();
+      }
+
+      // The first failure ends the run.
+      private void fail(String message) {
+        error = "worker " + id + " request " + sequence + ": " + message;
+        canceled = true;
+        runningLoops.countDown();
+      }
+    }
+
+    private void printResult() {
+      long[] latencies = loops.stream()
+          .flatMapToLong(loop -> Arrays.stream(loop.latencies, 0, loop.latencyCount))
+          .sorted()
+          .toArray();
+      if (errors.isEmpty() && latencies.length == 0) {
+        errors.add("no successful RPC completions in measurement window");
+      }
+      long[] dials = connections.stream().mapToLong(connection -> connection.dials.get()).toArray();
+      double elapsed = (end - start) / 1e9;
+      JsonLine result = new JsonLine("result")
+          .add("ok", errors.isEmpty())
+          .add("connections", config.connections)
+          .add("concurrency", config.concurrency)
+          .add("concurrency_per_conn", Arrays.toString(loopsPerConnection()).replace(" ", ""))
+          .add("payload_bytes", PAYLOAD_BYTES)
+          .add("warmup_seconds", config.warmup / 1e9)
+          .add("duration_seconds", config.duration / 1e9)
+          .add("elapsed_secs", elapsed)
+          .add("client_process_cpu_pct", cpuPercent)
+          .add("client_cpu_sample_seconds", cpuSampleSeconds)
+          .addText("measurement_start", wallTime(start))
+          .addText("measurement_end", wallTime(end))
+          .add("completed", latencies.length)
+          .add("total_completed_including_warmup_and_drain",
+              loops.stream().mapToLong(loop -> loop.completed).sum())
+          .add("rpc_errors", rpcErrors)
+          .add("native_dials", Arrays.toString(dials).replace(" ", ""))
+          .add("reconnects", Arrays.stream(dials).map(count -> Math.max(0, count - 1)).sum())
+          .add("qps", elapsed > 0 ? latencies.length / elapsed : 0)
+          .add("latency_mean_us", Arrays.stream(latencies).average().orElse(0) / 1e3)
+          .add("latency_p50_us", percentile(latencies, 0.5))
+          .add("latency_p99_us", percentile(latencies, 0.99));
+      String error = String.join("\n", errors);
+      if (!errors.isEmpty()) result.addText("error", error);
+      result.print();
+      if (!errors.isEmpty()) System.err.println(error);
+    }
+
+    // Nearest rank, in microseconds.
+    private static double percentile(long[] sorted, double fraction) {
+      if (sorted.length == 0) return 0;
+      return sorted[(int) Math.ceil(fraction * sorted.length) - 1] / 1e3;
+    }
+
+    private static void printMarker(String event, long at) {
+      new JsonLine(event)
+          .addText("timestamp", wallTime(at))
+          .addText("emitted_at", Instant.now().toString())
+          .print();
+    }
+
+    // The wall time of a System.nanoTime() instant.
+    private static String wallTime(long nanoTime) {
+      return Instant.now().plusNanos(nanoTime - System.nanoTime()).toString();
+    }
+  }
+
+  // One JSON object on a line of stdout.
+  private static final class JsonLine {
+    private final StringBuilder text;
+
+    JsonLine(String event) {
+      text = new StringBuilder("{\"event\":\"").append(event).append('"');
+    }
+
+    // `value` prints as JSON: a number, a boolean or an array of numbers.
+    JsonLine add(String name, Object value) {
+      text.append(",\"").append(name).append("\":").append(value);
+      return this;
+    }
+
+    JsonLine addText(String name, String value) {
+      String escaped = value.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n");
+      return add(name, "\"" + escaped + "\"");
+    }
+
+    void print() {
+      System.out.println(text.append('}'));
       System.out.flush();
-    }
-
-    static String jsonString(String s) {
-      return "\"" + s.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n") + "\"";
     }
   }
 }
