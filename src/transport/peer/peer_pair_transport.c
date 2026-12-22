@@ -1,4 +1,3 @@
-#define _GNU_SOURCE
 #include "peer_pair_transport.h"
 #include "peer_profile.h"
 #include "peer_dpa_abi.h"

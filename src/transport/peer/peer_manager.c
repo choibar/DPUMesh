@@ -1,6 +1,3 @@
-#ifndef _GNU_SOURCE
-#define _GNU_SOURCE
-#endif
 #include "peer_config.h"
 #include "peer_manager.h"
 #include <errno.h>

@@ -19,7 +19,6 @@
  *                 meta{decrypt}, peer->local -> rx_gate: meta sa + dest QPN -> port S, miss DROP
  *
  * One SA per direction per epoch; the lanes of one association share it. */
-#define _GNU_SOURCE
 #include "peer_config.h"
 #include <arpa/inet.h>
 #include <errno.h>

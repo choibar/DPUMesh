@@ -47,7 +47,8 @@ cd apps/dma_bench && meson setup build && ninja -C build  # DPU: dpu/dpumesh_dpu
 
 `make test` runs the host-only tests: C unit tests of the host library and of the DPU side
 against fakes of the SDK, the DPA kernels under Python, the control plane's tests
-([tests/README.md](tests/README.md)). They need the DOCA headers but no BlueField. Behaviour of
+([tests/README.md](tests/README.md)). They need the DOCA headers but no BlueField. `make test-rust`
+runs those of the proxy's DPUMesh crates. Behaviour of
 the hardware (copies, wakes, teardown) is validated by running the benchmarks on the testbed.
 
 ## Build & run (Rust proxy) — and how the two builds are coupled

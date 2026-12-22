@@ -6,10 +6,11 @@ file was written.
 
 | Directory | Contents | Moved from |
 |---|---|---|
-| `bench-results/` | Measurements of September and October 2026 | `bench-results/` |
+| `bench-results/` | Measurements of September to December 2026 | `bench-results/`, and the dated parts of design and benchmark documents |
 | `docs/` | Plans, meeting notes and probe reports of September and October 2026 | `docs/` |
 | `hpack-h2-bench/` | HPACK and HTTP/2 library micro-benchmarks | `apps/hpack-h2-bench/` |
+| `worker-backend-bench/` | The Go benchmark of the proxy's backend connections per worker | `integrations/grpc/go/cmd/`, `integrations/grpc/go/scripts/` |
 | `two-node-ob-prev/` | The two-node Online Boutique scripts before `measurement/two_node/ob/scripts` | `measurement/two_node/ob_prev/` |
 
 Current measurements are in [`measurement/`](../measurement/), current documents in
-[`design/`](../design/) and [`docs/`](../docs/).
+[`design/`](../design/).

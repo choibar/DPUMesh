@@ -1,7 +1,4 @@
 /* WRITE_WITH_IMM + DPA carrier. ARM publishes descriptors; DPA owns NIC WQEs and CQEs. */
-#ifndef _GNU_SOURCE
-#define _GNU_SOURCE
-#endif
 #include "peer_write_imm_dpa.h"
 #include "peer_imm_native.h"
 #include "peer_dpa_owner.h"

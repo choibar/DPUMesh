@@ -4,24 +4,31 @@
 The mean and histogram are weighted by batch submissions, not elapsed time.
 Percentiles are histogram ranges, never exact percentile measurements.
 """
+
 import argparse
 import json
-from pathlib import Path
 import sys
+from pathlib import Path
 
-BUCKETS = [("hist_1", [1, 1]), ("hist_2_4", [2, 4]), ("hist_5_8", [5, 8]),
-           ("hist_9_16", [9, 16]), ("hist_17_plus", [17, None])]
+BUCKETS = [
+    ("hist_1", [1, 1]),
+    ("hist_2_4", [2, 4]),
+    ("hist_5_8", [5, 8]),
+    ("hist_9_16", [9, 16]),
+    ("hist_17_plus", [17, None]),
+]
+
+IDENTITY = ("mode", "worker", "eu", "cookie", "lane", "generation")
 
 
 def summarize(lines, start_ns=None, end_ns=None):
     groups = {}
     seen = set()
     for line in lines:
-        marker = next((m for m in ("WRITE_IMM_FENCE_STATS ", "WRITE_SYNC_FENCE_STATS ")
-                       if m in line), None)
-        if marker is None:
+        _, found, values = line.partition("WRITE_IMM_FENCE_STATS ")
+        if not found:
             continue
-        fields = dict(part.split("=", 1) for part in line.split(marker, 1)[1].split() if "=" in part)
+        fields = dict(part.split("=", 1) for part in values.split() if "=" in part)
         if "samples" not in fields:
             continue
         if fields.get("sample") != "post_commit":
@@ -33,15 +40,22 @@ def summarize(lines, start_ns=None, end_ns=None):
             continue
         if end_ns is not None and stamp > end_ns:
             continue
-        identity = tuple(fields[k] for k in ("mode", "worker", "eu", "cookie", "lane", "generation"))
+        identity = tuple(fields[name] for name in IDENTITY)
         if (identity, stamp) in seen:
             continue
         seen.add((identity, stamp))
-        row = groups.setdefault(identity, {
-            **dict(zip(("mode", "worker", "eu", "cookie", "lane", "generation"), identity)),
-            "windows": 0, "samples": 0, "depth_sum": 0, "max": 0, "full_stalls": 0,
-            "histogram": {name: 0 for name, _ in BUCKETS},
-        })
+        row = groups.setdefault(
+            identity,
+            {
+                **dict(zip(IDENTITY, identity)),
+                "windows": 0,
+                "samples": 0,
+                "depth_sum": 0,
+                "max": 0,
+                "full_stalls": 0,
+                "histogram": {name: 0 for name, _ in BUCKETS},
+            },
+        )
         row["windows"] += 1
         row["samples"] += int(fields["samples"])
         row["depth_sum"] += int(fields["depth_sum"])
@@ -86,7 +100,9 @@ def main():
             if path:
                 stream.close()
     if not results:
-        parser.error("no fence statistics in the selected log windows; enable DPUMESH_DPA_FENCE_STATS_MS")
+        parser.error(
+            "no fence statistics in the selected log windows; enable DPUMESH_DPA_FENCE_STATS_MS"
+        )
     print(json.dumps({"sampling": "post_commit_batch_weighted", "lanes": results}, indent=2))
 
 

@@ -13,13 +13,12 @@ can drive any server.
 | `run.py` | host | one run: a fresh DPU proxy (DPUMesh only), the server, the client; writes `results/<tag>.json` and the logs |
 | `matrix.sh` | host | the recorded set: `REPS` rounds over `CONDITIONS` |
 | `summarize.py` | host | medians per label and condition, and a per-run CSV |
-| `dpu/build.sh` | DPU | builds the transport archives, linkerd2-proxy and the mocks of the checkout it sits in |
-| `dpu/{env,start,stop}.sh` | DPU | the proxy and mock control plane, pinned and on their own ports |
+| `dpu/{env,start,stop}.sh` | DPU | the proxy and the mock control plane, pinned to CPUs |
 
 ## Running
 
-The DPU needs a DPUMesh checkout with this directory, built by
-`dpu/build.sh`; `--dpu-dir` names it relative to the DPU home. The host needs
+The DPU needs a DPUMesh checkout built with `bench/build-dpu.sh`; `--dpu-dir`
+names it relative to the DPU home (default `DPUMesh`). The host needs
 `make lib` and the fixture under test.
 
 ```sh

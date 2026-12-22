@@ -1,6 +1,3 @@
-#ifndef _GNU_SOURCE
-#define _GNU_SOURCE
-#endif
 #include "peer_node_pool.h"
 #include "peer_p2c.h"
 #include "peer_control_session.h"

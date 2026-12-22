@@ -204,7 +204,7 @@ The native descriptor-ring kernel now checkpoints its consumer cursor and
 cumulative submitted-copy count, then immediately retriggers after a bounded
 activation. Idle and receive-credit waits are bounded too. This avoids keeping
 a polling kernel scheduled indefinitely past the DPA watchdog limit. See
-`tests/forward_kernel_test.py` for CPU-side SDK-substitute tests of the actual loop,
+`tests/dpu/forward_kernel_test.py` for CPU-side SDK-substitute tests of the actual loop,
 and the hardware validation report for long-lived channel tests.
 
 Validated hardware results, resource counts, limitations and raw-log locations:

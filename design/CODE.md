@@ -80,6 +80,8 @@ directory's `README.md` how to build and use it.
 
 ### Host ↔ DPU
 
+[HOST.md](HOST.md) explains the host's side, [DPA_THREADS.md](DPA_THREADS.md) the threads that copy.
+
 | Where | Does |
 |---|---|
 | `src/transport/common/shared_memory.h` | the host memory both sides read and write |
@@ -96,6 +98,8 @@ directory's `README.md` how to build and use it.
 | `src/transport/device/` | the DPA kernels of the two directions; `dpu/dpa_abi.h` is what they share with the Arm |
 
 ### Control plane
+
+[LINKERD.md](LINKERD.md) explains how the proxy uses Linkerd's control plane.
 
 | Where | Does |
 |---|---|

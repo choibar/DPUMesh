@@ -3,8 +3,7 @@
 /measurement/two_node/ob/scripts/dpumesh/signer.seed
 
 # output of benchmark runs
-bench-results/*
-!bench-results/README.md
+/bench-results/
 
 # local test binary
 apps/dmesh-router-cpp/test/test_transcode

@@ -17,11 +17,10 @@ file does; it also holds the code conventions.
 | `dpu/` | DPU | Receives the signed feeds. |
 | `apps/` | host, DPU | `dma_bench` (the DMA benchmark), `dmesh-router-cpp` (an HTTP/2 router without a mesh). |
 | `examples/` | host | One working example per API. |
-| `tests/` | any | `make test`; needs no device. |
-| `bench/`, `integrations/deathstarbench/` | host, DPU | End-to-end benchmarks. |
-| `design/` | | [CODE.md](design/CODE.md), [HOST.md](design/HOST.md) (host library), [API.md](design/API.md), [GRPC.md](design/GRPC.md) |
-| `docs/` | | How the control plane is connected and how the DPA serves a Pod. |
-| `measurement/` | | Measurements: data, figures, reports, scripts. `bench-results/` is where new runs write. |
+| `tests/` | any | [`make test`](tests/README.md); needs no device. |
+| `bench/`, `integrations/deathstarbench/` | host, DPU | End-to-end benchmarks: [which one measures what](bench/README.md). |
+| `design/` | | [CODE.md](design/CODE.md), [API.md](design/API.md), [HOST.md](design/HOST.md) (host library), [GRPC.md](design/GRPC.md), [DPA_THREADS.md](design/DPA_THREADS.md) (the copies), [LINKERD.md](design/LINKERD.md) (control plane) |
+| `measurement/` | | Measurements: data, figures, reports, scripts. |
 | `legacy/` | | Old measurements, plans and benches, kept as records. Nothing uses them. |
 
 ## Build

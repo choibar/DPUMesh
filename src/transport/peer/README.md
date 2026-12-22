@@ -68,7 +68,7 @@ TLS/TCP/IP overhead는 별도다. Worker record는 순서대로 flow/pending/wor
 Authenticated control protocol은 **v5**이므로
 양쪽 ARM runtime을 함께 rebuild해야 한다. Data H2 codec/lane protocol은 변경하지 않는다.
 
-로컬 검증은 `make test-peer-load-balance`를 사용한다. Signed topology와 mTLS는 실제
+로컬 검증은 `make test`의 `dispatcher_test`와 `tests/peer/`가 맡는다. Signed topology와 mTLS는 실제
 코드를 loopback으로 실행하고 NIC/crypto/worker 부하는 mock한다. 1/4/15/16 worker,
 local/remote 통계 분리, local flow 기준 유지, remote PMU 부재 시 local fallback,
 remote 부하 비교, 로컬 OPEN/migration 배치, 동일 집계 주기, stale/replay/backpressure,
@@ -102,8 +102,8 @@ association 폐기 및 control CPU pin을 검증한다. 실제 DPU/노드에는 
 - Quarantine된 lane은 현재 pool instance에서 자동 복구하지 않는다. 깨진 H2의
   잔여 바이트 위에서 handshake를 재시작하지 않으며, 명시적인 pool 종료/재구성 때
   기존 reader fence를 지킨 뒤 정리한다. Peer별 자동 lane 복구는 별도 기능이다.
-- `make test-peer-migration`: NIC/crypto mock 및 loopback control로 1/4/16 worker
-  격리·lease 유지·정상 lane 통신을 검증한다. 실제 HTTP server를 메모리 carrier로
+- `make test`는 NIC/crypto mock 및 loopback control로 1/4/16 worker
+  격리·lease 유지·정상 lane 통신을 검증한다. `make test-rust`는 실제 HTTP server를 메모리 carrier로
   실행하여 migration 중 기존 RPC 완료, 새 worker RPC, 다른 stream 취소 후에도
   두 shared H2 연결이 유지되는지 inline/spawn 모드 모두 검사한다. 실제 E2E는 없다.
 
@@ -284,7 +284,6 @@ DPA 소스와 헤더의 실제 빌드 의존성은 [../device/meson.build](../de
 - [../../../linkerd2-proxy/linkerd/doca/src/peer.rs](../../../linkerd2-proxy/linkerd/doca/src/peer.rs): Rust와 node/connection I/O 사이의 FFI bridge.
 - [../../../tests/README.md](../../../tests/README.md): 테스트별 범위. completion, connection 수명, dmesh4 slot 재사용, authority, DPA scheduling과 layout 검증을 찾을 수 있다.
 - [../../../bench/peer-e2e/README.md](../../../bench/peer-e2e/README.md): 실제 Host↔Host native RDMA E2E fixture 실행 안내.
-- [../../../design/RDMA_MEMORY_FOOTPRINT.md](../../../design/RDMA_MEMORY_FOOTPRINT.md): 자원·메모리 비용 분석.
 
 저장소 루트에서 ARM 라이브러리는 `ninja -C src/transport/build peer/libdmesh_peer.a`, DPA app은 `ninja -C src/transport/build device/dpa_kernel.a`로 빌드한다. Meson 구성이 완료된 환경이 필요하다. crypto owner는 필요한 DOCA Flow/DPDK 의존성이 있을 때 별도 target으로 생성된다.
 

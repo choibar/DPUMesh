@@ -15,7 +15,7 @@ project('dpumesh-transport', 'c',
 #   device/dpa_kernel.a    the DPA kernels (device/, peer/device/), from dpacc
 #
 # The host side (host/) is part of the host library: see the root Makefile.
-add_project_arguments('-DDOCA_ALLOW_EXPERIMENTAL_API', language : 'c')
+add_project_arguments('-D_GNU_SOURCE', '-DDOCA_ALLOW_EXPERIMENTAL_API', language : 'c')
 
 # Sources include headers of every directory by their bare name.
 inc_dirs = include_directories('/opt/mellanox/doca/include/', 'common', 'control', 'dpu', 'peer')
@@ -53,5 +53,4 @@ dmesh_dpu = static_library('dmesh_dpu',
   'dpu/worker.c',
   dependencies : deps,
   include_directories : inc_dirs,
-  c_args : '-D_GNU_SOURCE',
 )
