@@ -154,5 +154,5 @@ SHA-256:
 
 [전체 JSON](2026-09-30_grpc-go-single-process-flow-scaling.json), [조건별 CSV](2026-09-30_grpc-go-single-process-flow-scaling.csv), [worker별 CPU CSV](2026-09-30_grpc-go-single-process-flow-scaling-worker-cpu.csv). Dirty source tree에서 빌드했으며 commit만으로 소스를 식별하지 않는다. 주요 소스 hash와 base commit은 JSON의 source_manifest에 있다.
 
-[Raw archive](2026-09-30_grpc-go-single-process-flow-scaling-raw.tar.gz) (Git 제외),
+[Raw archive](../../bench-results/2026-09-30_grpc-go-single-process-flow-scaling-raw.tar.gz) (Git 제외),
 SHA-256: `ead8ebf9a76bbbf1b14c85d08bea349c0141bba736ab595df66c78b4c7d9b238`.

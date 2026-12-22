@@ -165,4 +165,4 @@ SHA-256:
 
 [전체 JSON](2026-10-01_grpc-go-single-client-replica-scaling.json), [조건별 CSV](2026-10-01_grpc-go-single-client-replica-scaling.csv), [worker별 CPU CSV](2026-10-01_grpc-go-single-client-replica-scaling-worker-cpu.csv), [이전 single-backend 결과](2026-09-30_grpc-go-single-process-flow-scaling.md). Dirty source tree의 base commit 및 주요 소스 hash는 JSON에 포함했다.
 
-Raw archive: [2026-10-01_grpc-go-single-client-replica-scaling-raw.tar.gz](2026-10-01_grpc-go-single-client-replica-scaling-raw.tar.gz). SHA-256: `1b78b9728c1bf6f36aea5d704f1293c74baba27e80ee5884b788474366acd0dc`.
+Raw archive: [2026-10-01_grpc-go-single-client-replica-scaling-raw.tar.gz](../../bench-results/2026-10-01_grpc-go-single-client-replica-scaling-raw.tar.gz). SHA-256: `1b78b9728c1bf6f36aea5d704f1293c74baba27e80ee5884b788474366acd0dc`.

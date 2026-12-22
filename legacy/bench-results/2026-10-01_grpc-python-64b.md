@@ -22,6 +22,6 @@ L7, DPU proxy 1 core, 64B unary echo. Python끼리는 2회 중앙값, 나머지�
 
 ## 조건
 
-[transport·adapter 변경 전후 기록](2026-10-01_grpc-64b-perf.md)과 같다. Host 라이브러리와 DPU는 `feature/grpc-perf`이고, Python 3.10.12, DPUMesh patch를 넣은 grpcio 1.80.0이다(`build_wheel.sh`로 다시 빌드). Python 쪽은 [`integrations/grpc/python/bench/channel_bench.py`](../integrations/grpc/python/bench/channel_bench.py)이고, 서버는 `grpc.server`(worker thread 10개), client는 conn마다 channel 하나와 future 콜백이다.
+[transport·adapter 변경 전후 기록](2026-10-01_grpc-64b-perf.md)과 같다. Host 라이브러리와 DPU는 `feature/grpc-perf`이고, Python 3.10.12, DPUMesh patch를 넣은 grpcio 1.80.0이다(`build_wheel.sh`로 다시 빌드). Python 쪽은 [`integrations/grpc/python/bench/channel_bench.py`](../../integrations/grpc/python/bench/channel_bench.py)이고, 서버는 `grpc.server`(worker thread 10개), client는 conn마다 channel 하나와 future 콜백이다.
 
 CSV: [2026-10-01_grpc-python-64b.csv](2026-10-01_grpc-python-64b.csv).

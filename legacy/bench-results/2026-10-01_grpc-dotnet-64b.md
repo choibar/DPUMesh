@@ -25,6 +25,6 @@ TCP(.NET끼리, DPU 없음, 1회): 1×64 145,760, 4×64 337,511 RPC/s.
 
 ## 조건
 
-[transport·adapter 변경 전후 기록](2026-10-01_grpc-64b-perf.md)과 같다. Host 라이브러리와 DPU는 `feature/grpc-perf`이고, .NET 10.0.12, `Grpc.AspNetCore.Server`와 `Grpc.Net.Client` 2.83.0이다. .NET 쪽은 [`integrations/grpc/dotnet/bench/ChannelBench`](../integrations/grpc/dotnet/bench/ChannelBench/Program.cs)이고, 서버는 Kestrel(로그 없음), client는 연결마다 `GrpcChannel` 하나다.
+[transport·adapter 변경 전후 기록](2026-10-01_grpc-64b-perf.md)과 같다. Host 라이브러리와 DPU는 `feature/grpc-perf`이고, .NET 10.0.12, `Grpc.AspNetCore.Server`와 `Grpc.Net.Client` 2.83.0이다. .NET 쪽은 [`integrations/grpc/dotnet/bench/ChannelBench`](../../integrations/grpc/dotnet/bench/ChannelBench/Program.cs)이고, 서버는 Kestrel(로그 없음), client는 연결마다 `GrpcChannel` 하나다.
 
 CSV: [2026-10-01_grpc-dotnet-64b.csv](2026-10-01_grpc-dotnet-64b.csv).

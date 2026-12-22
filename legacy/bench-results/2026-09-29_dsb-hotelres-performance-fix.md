@@ -8,7 +8,7 @@
 
 ## 비교 기준
 
-- 과거: [9월 3일 보고서](2026-09-03_dsb-hotelres-dma-jet1.md), root `3473469`, proxy `3ce3a7ab`. 당시 세션 로그에서 복원한 결과이며 이번에 옛 바이너리를 재실행한 값은 아니다.
+- 과거: [9월 3일 보고서](../../bench-results/2026-09-03_dsb-hotelres-dma-jet1.md), root `3473469`, proxy `3ce3a7ab`. 당시 세션 로그에서 복원한 결과이며 이번에 옛 바이너리를 재실행한 값은 아니다.
 - DSB 기준: `hotelres-bench-patches`의 `312855ac450bcd35550a482517fd47e093a26ac4` + 현재 포팅. 같은 mixed Lua의 SHA-256은 `af6230aaaf220fceaef6208d416c5a9d75f15f66d70e3cde00b6e441957bf352`.
 - replica: reservation/rate/search 각 4, profile/geo/recommendation 각 2, user/review/attractions 각 1; frontend 4. 합계 25 Host 프로세스.
 - Host jet1 CPU 0–15, 각 프로세스 GOMAXPROCS=4. DB/cache도 Host의 격리 Compose. DPU는 dpu-dma, sharded 16 Arm workers, busy-poll. wrk2만 r4 CPU 0–3에 배치했다.

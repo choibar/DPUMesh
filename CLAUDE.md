@@ -25,7 +25,8 @@ conventions: read it before writing code here):
 - `controller/`, `node/`, `dpu/` — the control plane: cluster controller, host daemon and DRA
   driver, the DPU's feed clients.
 - `apps/` — programs over `worker_api.h`, each its own meson project: `dma_bench/` (the DMA
-  benchmark pair), `dmesh-router-cpp/`, `hpack-h2-bench/`.
+  benchmark pair), `dmesh-router-cpp/`.
+- `legacy/` — old measurements, plans and benches, kept as records. Nothing builds or uses them.
 - `linkerd2-proxy/` — a git submodule (Rust), a fork whose `linkerd/doca` crate plugs the DMA path
   into Linkerd's outbound stack (cargo feature `doca`). The pointer follows the fork's `main`.
   Built and run on the DPU.

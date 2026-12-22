@@ -7,7 +7,7 @@ replica 부하 분산 구현 완료 또는 정상적인 replica scaling 결과�
 
 현재 `integrations/grpc/go`와 `libdpumesh.so.5`로 HotelReservation의 서비스 간 gRPC를
 sharded + busy-poll + dpu-dma 경로에 연결했다. 재현 방법은
-[통합 README](../integrations/deathstarbench/README.md), 반복별 데이터는
+[통합 README](../../integrations/deathstarbench/README.md), 반복별 데이터는
 [JSON](2026-09-29_deathstarbench-current-api.json) / [CSV](2026-09-29_deathstarbench-current-api.csv)에 있다.
 
 ## 구현

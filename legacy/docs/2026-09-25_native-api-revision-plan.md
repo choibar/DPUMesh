@@ -514,5 +514,5 @@ channel 재생성을 검증했다. 총 1,586 RPC, logical flow 104개와 DPA thr
 성능 비교는 수행하지 않았다. 명령·로그·검증 범위는
 [장비 검증 보고서](2026-09-25_channel-comch-grpc-validation.md)에 기록했다.
 
-관련 현행 문서: [API](../design/API.md), [host library](../design/HOST.md),
-[gRPC](../design/GRPC.md), [tests](../tests/README.md).
+관련 현행 문서: [API](../../design/API.md), [host library](../../design/HOST.md),
+[gRPC](../../design/GRPC.md), [tests](../../tests/README.md).

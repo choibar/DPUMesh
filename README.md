@@ -15,12 +15,14 @@ file does; it also holds the code conventions.
 | `controller/` | cluster | Signs the topology and the service targets. |
 | `node/` | host | The node's daemon, and `dra/`, the driver that gives each Pod a function of its own. |
 | `dpu/` | DPU | Receives the signed feeds. |
-| `apps/` | host, DPU | `dma_bench` (the DMA benchmark), `dmesh-router-cpp` (an HTTP/2 router without a mesh), `hpack-h2-bench`. |
+| `apps/` | host, DPU | `dma_bench` (the DMA benchmark), `dmesh-router-cpp` (an HTTP/2 router without a mesh). |
 | `examples/` | host | One working example per API. |
 | `tests/` | any | `make test`; needs no device. |
 | `bench/`, `integrations/deathstarbench/` | host, DPU | End-to-end benchmarks. |
 | `design/` | | [CODE.md](design/CODE.md), [HOST.md](design/HOST.md) (host library), [API.md](design/API.md), [GRPC.md](design/GRPC.md) |
-| `docs/`, `bench-results/`, `measurement/` | | Working notes and measurements. |
+| `docs/` | | How the control plane is connected and how the DPA serves a Pod. |
+| `measurement/` | | Measurements: data, figures, reports, scripts. `bench-results/` is where new runs write. |
+| `legacy/` | | Old measurements, plans and benches, kept as records. Nothing uses them. |
 
 ## Build
 

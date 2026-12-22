@@ -65,4 +65,4 @@ with the transport error instead.
 [jukebox03/microservices-demo](https://github.com/jukebox03/microservices-demo),
 branch `dpumesh`, runs every Online Boutique service over DPUMesh either
 through these adapters or unmodified under the preload shim; results are in
-[bench-results](../../bench-results/2026-09-29_online-boutique-e2e.md).
+[bench-results](../../legacy/bench-results/2026-09-29_online-boutique-e2e.md).

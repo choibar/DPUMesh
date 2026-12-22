@@ -67,7 +67,7 @@ events and DPU health separately; this option does not prove that every
 reconnect was caused by migration.
 
 Measured single-ARM-core results for 1–4 connections:
-[2026-09-25 benchmark report](../../../../../bench-results/2026-09-25_grpc-go-64b-1core.md).
+[2026-09-25 benchmark report](../../../../../legacy/bench-results/2026-09-25_grpc-go-64b-1core.md).
 
 ## Deterministic MUX overlap probe
 

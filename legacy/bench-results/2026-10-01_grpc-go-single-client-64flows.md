@@ -66,4 +66,4 @@ Host client command: `taskset -c 0-7 channel-bench -mode client -connections 64 
 
 [JSON](2026-10-01_grpc-go-single-client-64flows.json), [CSV](2026-10-01_grpc-go-single-client-64flows.csv), [worker CPU CSV](2026-10-01_grpc-go-single-client-64flows-worker-cpu.csv).
 
-[Raw archive](2026-10-01_grpc-go-single-client-64flows-raw.tar.gz), SHA-256: `4317bea84e61df11af1eba91fe2b378b4a543a3926ce8aa004c29a19813e4323`.
+[Raw archive](../../bench-results/2026-10-01_grpc-go-single-client-64flows-raw.tar.gz), SHA-256: `4317bea84e61df11af1eba91fe2b378b4a543a3926ce8aa004c29a19813e4323`.

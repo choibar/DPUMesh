@@ -31,7 +31,7 @@
 
 ```
 python3 overhead/export_2n.py ob <results>/twonode-ob-20261113-noc6 ../raw   # raw의 측정값과 그림의 입력
-python3 ../../../plot_figs_2n.py ../raw ../fig                                  # 그림, raw/fig_<그림>.csv(그린 값)
+python3 ../../../measurement/plot_figs_2n.py ../raw ../fig            # 그림, raw/fig_<그림>.csv(그린 값)
 python3 overhead/tables_2n.py <results>/twonode-ob-20261113-noc6 ../raw      # REPORT의 표
 python3 overhead/cap2n.py <results>/twonode-ob-20261113-noc6/layout/k1       # 배치 후보의 막힘 표
 ```

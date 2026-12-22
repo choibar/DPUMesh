@@ -42,4 +42,4 @@ Host 앱 29개 exit 0, proxy 정상 종료, DPA thread 할당/회수 **98/98**, 
 
 [JSON](2026-10-01_dsb-hotelreservation-8worker-peak.json), [CSV](2026-10-01_dsb-hotelreservation-8worker-peak.csv). Raw root: `/tmp/dsb-w8-peak-20261001`. Source와 바이너리 SHA-256, 실제 command, raw wrk 출력 및 CPU 계측 자료를 보존했다.
 
-[Raw archive](2026-10-01_dsb-hotelreservation-8worker-peak-raw.tar.gz), SHA-256: `6398c962145d91cb8f33c3b5ae233e2cbab5279ea9ce6e8ae6ebbd688a98e8cd`.
+[Raw archive](../../bench-results/2026-10-01_dsb-hotelreservation-8worker-peak-raw.tar.gz), SHA-256: `6398c962145d91cb8f33c3b5ae233e2cbab5279ea9ce6e8ae6ebbd688a98e8cd`.

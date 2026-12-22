@@ -117,4 +117,4 @@ DPU raw root `/tmp/dsb-current-peak-20261001-r2`. Host app source `/tmp/dsb-curr
 
 측정 구간에는 애플리케이션 flow 85개(backend 21개)가 유지됐다. 모든 측정이 끝난 뒤 shutdown 중 search backend 4개가 교체 생성되어 전체 DPA 할당/회수 기록은 **98/98**이었다(85 application + 9 readiness probes + 4 shutdown replacements). 이 4개는 성능 구간과 배치 통계에서 제외했다.
 
-[Raw archive](2026-10-01_dsb-hotelreservation-current-peak-raw.tar.gz), SHA-256: `20a02127a5409d96677d23778813de4115871079a1b6dc63600c5c33b21bd9aa`.
+[Raw archive](../../bench-results/2026-10-01_dsb-hotelreservation-current-peak-raw.tar.gz), SHA-256: `20a02127a5409d96677d23778813de4115871079a1b6dc63600c5c33b21bd9aa`.

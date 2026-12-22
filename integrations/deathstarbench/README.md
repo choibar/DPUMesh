@@ -59,7 +59,7 @@ The geo service serializes `KNearest` calls across server instances: the upstrea
 even during searches. Without this guard, concurrent RPCs can terminate geo
 with `concurrent map read and map write`. Both comparison modes use the guard.
 
-The [replica audit](../../bench-results/2026-09-29_deathstarbench-replica-audit.md)
+The [replica audit](../../legacy/bench-results/2026-09-29_deathstarbench-replica-audit.md)
 records the **previous** single-VIP backend registration defect. A schema 2 DSB
 run must provide `DSB_ROUTES_FILE`; launching without it selects the echo
 Forward mode, which is retained for isolated echo benchmarks.
@@ -208,7 +208,7 @@ a polling kernel scheduled indefinitely past the DPA watchdog limit. See
 and the hardware validation report for long-lived channel tests.
 
 Validated hardware results, resource counts, limitations and raw-log locations:
-[2026-09-29 integration report](../../bench-results/2026-09-29_deathstarbench-current-api.md).
+[2026-09-29 integration report](../../legacy/bench-results/2026-09-29_deathstarbench-current-api.md).
 This includes direct TCP, sharded DMA with 1/2/4 workers, a 185-second idle
 interval, and two 13-process replica runs using the same live DPU proxy.
 
@@ -251,7 +251,7 @@ from routing.
 
 
 Implementation and hardware evidence:
-[replica routing report](../../bench-results/2026-09-29_deathstarbench-replica-routing.md).
+[replica routing report](../../legacy/bench-results/2026-09-29_deathstarbench-replica-routing.md).
 The endpoint owner uses a bounded 128-request queue, including same-worker calls;
 client readiness inside that owner has a three-second limit. This does not add
 an HTTP/2 hop. Removal stops new dispatch and releases the cached client;
@@ -308,7 +308,7 @@ and replica counts. `--rate` is offered HTTP load, not a measured maximum.
 
 For the 25-process, 16-worker comparison above, the final measured placement
 uses `--frontend-workers 14,15,12,13`; search senders retain workers 6–9.
-See the [historical regression comparison and fix](../../bench-results/2026-09-29_dsb-hotelres-performance-fix.md)
+See the [historical regression comparison and fix](../../legacy/bench-results/2026-09-29_dsb-hotelres-performance-fix.md)
 for the exact topology, polling changes, repeated results, and CPU definitions.
 
 

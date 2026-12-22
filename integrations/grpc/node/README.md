@@ -25,7 +25,7 @@ transport hook, so a grpc-js client cannot use DPUMesh yet.
   are discarded.
 - Node's HTTP/2 runs over a non-`net.Socket` stream through its JavaScript
   stream wrapper, which costs CPU that a TCP socket does not; see the
-  [measurements](../../../bench-results/2026-09-29_online-boutique-e2e.md).
+  [measurements](../../../legacy/bench-results/2026-09-29_online-boutique-e2e.md).
 - The runtime opens on first use and closes on `exit` and on a SIGTERM that
   nothing else handles.
 - As with `net`, a listener, a pending connect and every referenced socket

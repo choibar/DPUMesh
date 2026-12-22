@@ -36,15 +36,15 @@ endforeach
 transport_link_args += '-Wl,--no-whole-archive'
 
 # libnghttp2: the testbed ships the runtime library but no -dev package, so
-# fall back to the headers vendored under hpack-h2-bench/c and link the
-# versioned SONAME directly (same approach as hpack-h2-bench/c/build.sh and
+# fall back to the headers vendored under vendor/ and link the
+# versioned SONAME directly (same approach as
 # linkerd/http/nghttp2/build.rs).
 nghttp2_dep = dependency('libnghttp2', required : false)
 nghttp2_link_args = []
 if nghttp2_dep.found()
   deps += nghttp2_dep
 else
-  vendored_headers = meson.project_source_root() / '..' / 'hpack-h2-bench' / 'c'
+  vendored_headers = meson.project_source_root() / 'vendor'
   nghttp2_so = ''
   foreach cand : ['/lib/aarch64-linux-gnu/libnghttp2.so.14',
                   '/usr/lib/aarch64-linux-gnu/libnghttp2.so.14',
@@ -58,7 +58,7 @@ else
     error('libnghttp2 not found: no pkg-config, no libnghttp2.so.14, or missing vendored headers')
   endif
   message('using vendored nghttp2 headers + ' + nghttp2_so)
-  inc_dirs += include_directories('../hpack-h2-bench/c')
+  inc_dirs += include_directories('vendor')
   nghttp2_link_args += nghttp2_so
 endif
 

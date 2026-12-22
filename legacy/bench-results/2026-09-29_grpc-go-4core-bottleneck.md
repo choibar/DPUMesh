@@ -53,9 +53,9 @@ DPU on-CPU profile:
 
 관련 코드:
 
-- [Driver busy-poll 및 yield](../linkerd2-proxy/linkerd/doca/src/driver.rs)
-- [h2 connection/stream 공유 상태와 lock](../linkerd2-proxy/vendor/h2/src/proto/streams/streams.rs)
-- [Host channel-wide mutex와 poller](../integrations/grpc/go/dmesh.go)
+- [Driver busy-poll 및 yield](../../linkerd2-proxy/linkerd/doca/src/driver.rs)
+- [h2 connection/stream 공유 상태와 lock](../../linkerd2-proxy/vendor/h2/src/proto/streams/streams.rs)
+- [Host channel-wide mutex와 poller](../../integrations/grpc/go/dmesh.go)
 
 이 증거는 HTTP/2 동기화가 비용과 대기의 일부임을 보여준다. **CPU가 비는 시간 전부 또는 최종 처리량 한계를 이 mutex 하나에 귀속할 근거는 아직 없다.**
 
