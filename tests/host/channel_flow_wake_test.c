@@ -27,6 +27,7 @@ struct fake_se {
     enum doca_ctx_states state;
     uint64_t *addr;
     int destroyed, stuck, remote_pub, cpu_sub;
+    uint64_t stopped_ms;
     doca_sync_event_task_wait_neq_completion_cb_t done, failed;
     struct fake_wait *pending;
 };
@@ -34,6 +35,7 @@ struct fake_se {
 static struct fake_se events[2 * SLOTS_N];
 static unsigned nevents, live_pes, live_events, waits_alloc, waits_freed;
 static unsigned fail_start_at; /* 1-based sync event whose start fails, 0: none */
+static uint64_t stop_ms;       /* how long a stop takes */
 static int faults;
 
 doca_error_t doca_pe_create(struct doca_pe **pe)
@@ -97,7 +99,7 @@ uint8_t doca_pe_progress(struct doca_pe *pe)
                        (union doca_data){0});
             return 1;
         }
-        if (!se->stuck)
+        if (!se->stuck && dmesh_monotonic_ms() - se->stopped_ms >= stop_ms)
             se->state = DOCA_CTX_STATE_IDLE;
         return 0;
     }
@@ -172,6 +174,7 @@ doca_error_t doca_ctx_stop(struct doca_ctx *ctx)
     struct fake_se *se = (struct fake_se *)ctx;
     if (se->state != DOCA_CTX_STATE_IDLE)
         se->state = DOCA_CTX_STATE_STOPPING;
+    se->stopped_ms = dmesh_monotonic_ms();
     return DOCA_ERROR_IN_PROGRESS;
 }
 doca_error_t doca_ctx_get_state(const struct doca_ctx *ctx, enum doca_ctx_states *state)
@@ -263,8 +266,10 @@ int main(void)
     assert(waits_alloc == 2 && pe->requests == 3);
 
     /* The stop flushes the pending wait and destroys each sync event before
-     * its engine. */
+     * its engine, however many calls the SDK's milliseconds take. */
+    stop_ms = 5;
     assert(stop_wakes(channel) == 0);
+    stop_ms = 0;
     assert(live_pes == 0 && live_events == 0 && waits_freed == waits_alloc && faults == 0);
     free(channel);
 

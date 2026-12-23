@@ -55,9 +55,11 @@ doca_error_t dmesh_region_create(struct doca_dev *device, size_t bytes, uint32_t
 /* Keeps the memory when the device still holds the registration. */
 doca_error_t dmesh_region_destroy(struct dmesh_region *region);
 
-/* Stops a context and progresses its engine until the context is idle. The
- * number of attempts is bounded, so a context that never settles gives
- * DOCA_ERROR_TIME_OUT and must be kept. */
+/* Progresses a context's engine until the context is in the wanted state, for a
+ * second at most. After DOCA_ERROR_TIME_OUT the context must be kept. */
+doca_error_t dmesh_context_await(struct doca_ctx *context, struct doca_pe *engine,
+                                 enum doca_ctx_states wanted);
+/* Stops a context and waits until it is idle. */
 doca_error_t dmesh_context_stop(struct doca_ctx *context, struct doca_pe *engine);
 
 #endif

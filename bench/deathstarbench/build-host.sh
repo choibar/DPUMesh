@@ -6,4 +6,4 @@ hotel=$(realpath "$2")
 make -C "$dpumesh" -j"${BUILD_JOBS:-4}" lib
 (cd "$dpumesh/integrations/grpc/go" && go test -race ./...)
 (cd "$hotel" && go test -race ./dmesh ./dialer ./services/geo && go build -a -o bin/ ./cmd/...)
-sha256sum "$dpumesh/build/lib/libdpumesh.so.5" "$hotel"/bin/*
+sha256sum "$dpumesh/build/lib/libdpumesh.so.6" "$hotel"/bin/*

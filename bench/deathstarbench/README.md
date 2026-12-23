@@ -3,7 +3,7 @@
 This integration targets DeathStarBench `hotelres-bench-patches` commit
 `312855ac450bcd35550a482517fd47e093a26ac4`. It patches the shared gRPC dialer,
 nine service listeners, and ten command lifecycles. It uses
-`integrations/grpc/go` / `libdpumesh.so.5`. Host and DPU must run matching
+`integrations/grpc/go` / `libdpumesh.so.6`. Host and DPU must run matching
 session-protocol builds.
 
 The host runs native Go processes. Frontend HTTP, databases, cache, Consul and
@@ -32,8 +32,7 @@ The Host's 32 flow slots also include outgoing connections. Topology budgets
 model all worker/replica pairs and balanced clients, and need additional review
 for skew and reconnects. No live flow migration or idle backend eviction is added.
 
-Session protocol v3 requires matching rebuilt Host and DPU binaries; the public
-Host ABI remains 5. First-use setup has a bounded wait and request admission is
+First-use setup has a bounded wait and request admission is
 bounded; connection creation is deduplicated per worker/replica. Listener
 registration currently follows service-channel initialization, and the Host
 must continue EQ progress while accepting connections.

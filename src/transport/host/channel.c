@@ -19,8 +19,7 @@ DOCA_LOG_REGISTER(CHANNEL);
 #endif
 /* The Comch client gets no event when the DPU's process exits; only a send to
  * it fails. So a session that sent nothing for this long sends a PING. */
-#define KEEPALIVE_MS     1000
-#define WAKE_START_LIMIT 100000 /* progress calls until a sync event runs */
+#define KEEPALIVE_MS 1000
 
 #define PAGE_BYTES         4096u
 #define RING_STRIDE        ((sizeof(struct dmesh_forward_ring) + PAGE_BYTES - 1) & ~(PAGE_BYTES - 1ul))
@@ -884,7 +883,6 @@ static doca_error_t start_wake(struct channel *channel, struct channel_flow *flo
 {
     struct flow_wake *wake = &flow->wake;
     struct doca_ctx *context;
-    enum doca_ctx_states state = DOCA_CTX_STATE_STARTING;
 
     wake->word =
         (uint64_t *)((uint8_t *)channel->session_page.base + DMESH_WAKE_WORD_OFFSET(flow->id));
@@ -904,13 +902,7 @@ static doca_error_t start_wake(struct channel *channel, struct channel_flow *flo
     doca_error_t result = doca_ctx_start(context);
     if (result != DOCA_ERROR_IN_PROGRESS)
         DOCA_TRY(result, "start flow wake event");
-    for (int i = 0; i < WAKE_START_LIMIT; ++i) {
-        DOCA_TRY(doca_ctx_get_state(context, &state), "get flow wake state");
-        if (state == DOCA_CTX_STATE_RUNNING)
-            return DOCA_SUCCESS;
-        (void)doca_pe_progress(wake->engine);
-    }
-    return DOCA_ERROR_TIME_OUT;
+    return dmesh_context_await(context, wake->engine, DOCA_CTX_STATE_RUNNING);
 }
 
 static doca_error_t stop_wake(struct flow_wake *wake)

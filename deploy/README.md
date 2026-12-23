@@ -32,7 +32,7 @@ sudo deploy/create-sfs.sh -p 1 -s 32 -o 100 -R
 Proxy and driver read the SFs once, when they start. Create them first.
 
 **3. Build.** On the DPU: `deploy/build-proxy.sh`. It needs the Rust version of
-`linkerd2-proxy/rust-toolchain` and, for the crates, the internet. On the host:
+`linkerd2-proxy/rust-toolchain.toml` and, for the crates, the internet. On the host:
 
 ```sh
 make lib examples

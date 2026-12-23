@@ -7,8 +7,8 @@
 
 DOCA_LOG_REGISTER(DOCA_UTIL);
 
-#define PAGE_BYTES          4096u
-#define STOP_PROGRESS_LIMIT 100000
+#define PAGE_BYTES       4096u
+#define STATE_TIMEOUT_MS 1000
 
 uint64_t dmesh_monotonic_ns(void)
 {
@@ -102,22 +102,32 @@ doca_error_t dmesh_region_destroy(struct dmesh_region *region)
     return DOCA_SUCCESS;
 }
 
+doca_error_t dmesh_context_await(struct doca_ctx *context, struct doca_pe *engine,
+                                 enum doca_ctx_states wanted)
+{
+    const uint64_t deadline = dmesh_monotonic_ms() + STATE_TIMEOUT_MS;
+    enum doca_ctx_states state;
+
+    for (;;) {
+        DOCA_TRY(doca_ctx_get_state(context, &state), "get context state");
+        if (state == wanted)
+            return DOCA_SUCCESS;
+        if (dmesh_monotonic_ms() >= deadline)
+            return DOCA_ERROR_TIME_OUT;
+        (void)doca_pe_progress(engine);
+    }
+}
+
 doca_error_t dmesh_context_stop(struct doca_ctx *context, struct doca_pe *engine)
 {
     enum doca_ctx_states state;
-    doca_error_t result = doca_ctx_get_state(context, &state);
 
-    if (result == DOCA_SUCCESS && state != DOCA_CTX_STATE_IDLE &&
-        state != DOCA_CTX_STATE_STOPPING) {
-        result = doca_ctx_stop(context);
-        if (result == DOCA_ERROR_IN_PROGRESS)
-            result = DOCA_SUCCESS;
+    DOCA_TRY(doca_ctx_get_state(context, &state), "get context state");
+    if (state != DOCA_CTX_STATE_IDLE && state != DOCA_CTX_STATE_STOPPING) {
+        const doca_error_t result = doca_ctx_stop(context);
+
+        if (result != DOCA_ERROR_IN_PROGRESS)
+            DOCA_TRY(result, "stop context");
     }
-    for (int i = 0; result == DOCA_SUCCESS && i < STOP_PROGRESS_LIMIT; ++i) {
-        result = doca_ctx_get_state(context, &state);
-        if (result == DOCA_SUCCESS && state == DOCA_CTX_STATE_IDLE)
-            return DOCA_SUCCESS;
-        (void)doca_pe_progress(engine);
-    }
-    return result == DOCA_SUCCESS ? DOCA_ERROR_TIME_OUT : result;
+    return dmesh_context_await(context, engine, DOCA_CTX_STATE_IDLE);
 }
