@@ -31,7 +31,7 @@ conventions: read it before writing code here):
   is a pair of C programs with its own meson project; the others drive the proxy and gRPC.
 - `legacy/` — old measurements, plans and benches, kept as records. Nothing builds or uses them.
 - `linkerd2-proxy/` — a git submodule (Rust), a fork whose `linkerd/doca` crate plugs the DMA path
-  into Linkerd's outbound stack (cargo feature `doca`). The pointer follows the fork's `main`.
+  into Linkerd's outbound stack (cargo feature `doca`). The pointer follows the fork's `dpumesh`.
   Built and run on the DPU.
 
 ## Build & run (DOCA C program)
