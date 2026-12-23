@@ -157,10 +157,12 @@ class EchoServer {
   }
 
   std::shared_ptr<::grpc::Channel> Connect(const std::shared_ptr<Link>& link) {
+    // Both ends exist before the server, which writes first, has its own.
+    auto client = MakeEndpoint(link, kClient);
     CHECK_TRUE(
         listener_->AcceptConnectedEndpoint(MakeEndpoint(link, kServer)).ok());
     auto channel = ::grpc::experimental::CreateChannelFromEndpoint(
-        MakeEndpoint(link, kClient), ::grpc::InsecureChannelCredentials(),
+        std::move(client), ::grpc::InsecureChannelCredentials(),
         ::grpc::ChannelArguments());
     CHECK_TRUE(channel != nullptr);
     return channel;

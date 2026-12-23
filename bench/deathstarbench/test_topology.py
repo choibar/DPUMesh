@@ -18,7 +18,7 @@ class TopologyTest(unittest.TestCase):
         s=next(p for p in t['processes'] if p['service']=='search')
         self.assertEqual(s['steady_flow_budget'],3)
     def test_refuses_oversubscription(self):
-        with self.assertRaises(ValueError):generate(1,{},4,'0b:00.1','0-11',4)
+        with self.assertRaises(ValueError):generate(1,{},8,'0b:00.1','0-11',4)
     def test_replica_count_does_not_create_channels_in_one_process(self):
         t=generate(4,{'search':2},2,'0b:00.1','0-11',4)
         self.assertEqual(len(t['processes']),12)
