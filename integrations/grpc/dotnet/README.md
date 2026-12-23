@@ -6,8 +6,8 @@ DPUMesh streams. It uses the [stream C ABI](../README.md) through P/Invoke.
 
 ```csharp
 // Server: with DPUMESH_ENABLE=1, Kestrel serves DPUMESH_PORT on the Pod IP (or
-// DPUMESH_SERVICE) over DPUMesh
-// (HTTP/2) instead of its configured addresses; otherwise nothing changes.
+// DPUMESH_SERVICE) over DPUMesh with HTTP/2 instead of its configured
+// addresses; otherwise nothing changes.
 webBuilder.UseDpumesh();
 
 // Client: "<host>:<port>" of the request URI is the service address.

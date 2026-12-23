@@ -191,14 +191,12 @@ python3 measurement/two_node/ob/scripts/k8sob/gen.py tcp \
 `--rates 1000 2000 3000 4000 5000 --run`을 추가한다.
 각 점의 warmup/main 길이는 YAML 설정을 따르며, 위 중단 조건은 유지한다.
 
-intra-node OB의 forward DMA를 Pod 세션별 DPA thread로 다중화하려면
-`--config measurement/two_node/ob/config_intra.yaml --dpa-mux 64`를 사용한다.
-`--dpa-mux`는 ARM worker 수가 아니라 DPU당 forward session-thread 용량이며,
-기본값은 64이며, 0은 기존 연결별 DPA thread 경로를 재현한다. 양수는 128 이하이고
-가장 많은 SF 앱을 배치한 노드의 앱 수 이상이어야 한다. 값은 `plan.json`과
-실제 runtime의 `DMESH_DPA_MUX`에 기록된다. 이전 17-Pod intra-node 진단에서 32를
-사용하면 실제 forward DPA thread는 16개였다(Redis 제외). 이 옵션은
-Pod의 비특권/SF 할당이나 15개 ARM worker 설정을 변경하지 않는다.
+forward DMA는 항상 Pod 세션마다 DPA thread 하나가 맡고, DPU proxy 하나가 최대
+128개 세션을 받는다. `--dpa-mux`(기본값 64)는 배치 검사에만 쓰인다: 0 또는 128 이하의
+양수이고, 양수는 가장 많은 SF 앱을 배치한 노드의 앱 수 이상이어야 한다. 값은
+`plan.json`과 runtime의 `DMESH_DPA_MUX`에 기록되지만 proxy는 이 변수를 읽지 않으므로,
+0을 줘도 연결별 DPA thread로 바뀌지 않는다. 17-Pod intra-node 진단에서 실제 forward
+DPA thread는 16개였다(Redis 제외).
 
 접속 모듈은 `remote(node, command, data=None, timeout=120, check=True) -> bytes`를 제공하며 node 이름은 `jet1`, `jet2`, `jet1dpu`, `jet2dpu`다.
 기본 `dpumesh/ssh_access.py`는 공개키 SSH와 원격 sudo 비밀번호 인증을 사용한다.
@@ -227,14 +225,14 @@ Pod IP가 생기기 전에도 할당된 claim을 게시하므로 DRA prepare가 
 실행 전에는 다음을 준비해야 한다. `--run`은 이 조건을 먼저 확인하며,
 준비되지 않았을 때 기존 PF 경로로 전환하지 않는다.
 
-- 두 Host에 실행 중인 `node/dra`와 `sf.dpumesh.io` DeviceClass.
+- 두 Host에 실행 중인 `control/host/dra`와 `sf.dpumesh.io` DeviceClass.
   DRA는 `--parent-pci 0000:0b:00.0`으로 제한하고, 각 paired DPU의
   `--dpu-address 192.168.100.2:4795`에 연결한다. 인증서는 기존
   `/etc/dpumesh/local-tls` DPU 인증서와 node client 인증서에 맞춰 설정한다.
   4795는 기존 host-agent가 쓰는 4791과 분리한 DRA control 포트다.
 - PF0에서 `plan.json`의 `sf_per_node`만큼 사용 가능한 host SF(Redis 제외).
   기본 YAML에서는 jet1 3개, jet2 7개가 필요하다.
-  [SF fixture](../../../sf-identity/README.md)의 준비 절차를 따르되 PF0용으로
+  [배포 문서](../../../../deploy/README.md)의 준비 절차를 따르되 PF0용으로
   필요한 pool 크기를 준비한다.
   SF pool은 proxy와 DRA driver 시작 전에 준비한다. 이 sweep은 SF 하드웨어 pool을 생성하거나 삭제하지 않는다.
 - 각 Host의 `/opt/dpumesh-sf/lib/`에 현재 `feature/peer/per-node`의 Host library,
@@ -318,7 +316,7 @@ rapids4에서 제어 스크립트 실행
 rapids4에 현재 checkout을 준비한다. 실행에 필요한 소스는 다음과 같다.
 
 - `measurement/two_node/ob/config_inter.yaml`, `config_inter_scale.yaml`, `config_intra.yaml`, `scripts/`
-- `bench/peer-e2e/run-dpu.sh`, `controller/*.py`
+- `deploy/run-proxy.sh`, `bench/peer-e2e/run-dpu.sh`, `bench/proxy-env.sh`, `control/controller/*.py`
 
 OB W15 런타임 환경은 `scripts/dpumesh/runtime.py`의 설정과 현재 실험 plan으로 구성한다.
 

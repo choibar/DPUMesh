@@ -4,15 +4,14 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cstdio>
 #include <cstring>
 #include <functional>
-#include <limits>
 #include <memory>
 #include <string>
 #include <utility>
 
 #include "absl/status/status.h"
-#include "dmesh_api_ops.h"
 #include "dmesh_runtime.h"
 #include "dmesh_stream_internal.h"
 #include "endpoint_transport.h"
@@ -32,11 +31,13 @@ int ErrnoOf(const absl::Status& status) {
       return EINVAL;
     case absl::StatusCode::kCancelled:
       return ECANCELED;
-    case absl::StatusCode::kDeadlineExceeded:
-      return ETIMEDOUT;
     default:
       return EIO;
   }
+}
+
+int ErrnoOf(const PostResult& result) {
+  return result.code == PostCode::kWouldBlock ? EAGAIN : ErrnoOf(result.status);
 }
 
 // Delivers one stream's reactor events to a binding's callbacks. The reactor
@@ -55,18 +56,15 @@ class CallbackSink final : public ConnectionSink {
   // already passed the check still completes.
   void Detach() { detached_.store(true, std::memory_order_release); }
 
-  ReceiveOutcome OnIncomingData(
-      size_t length, absl::FunctionRef<void(uint8_t*)> fill) override {
-    if (detached()) return ReceiveOutcome{absl::OkStatus(), false};
-    void* buffer = callbacks_.recv_alloc(ctx_, length);
+  ReceiveOutcome OnIncomingData(size_t length, FillBuffer fill) override {
+    if (detached()) return {};
+    void* const buffer = callbacks_.recv_alloc(ctx_, length);
     if (buffer == nullptr) {
-      return ReceiveOutcome{
-          absl::ResourceExhaustedError("binding refused a receive buffer"),
-          false};
+      return {absl::ResourceExhaustedError("binding refused a receive buffer")};
     }
     fill(static_cast<uint8_t*>(buffer));
     const int result = callbacks_.recv(ctx_, buffer, length);
-    return ReceiveOutcome{absl::OkStatus(), result == DMS_RECV_HOLD};
+    return {absl::OkStatus(), result == DMS_RECV_HOLD};
   }
 
   void OnWritable() override {
@@ -94,45 +92,37 @@ class CallbackSink final : public ConnectionSink {
 }  // namespace
 }  // namespace dpumesh::grpc
 
-using dpumesh::grpc::CallbackSink;
 using dpumesh::grpc::DmeshReactor;
 using dpumesh::grpc::DmeshRuntime;
+using dpumesh::grpc::ErrnoOf;
 using dpumesh::grpc::PostCode;
 using dpumesh::grpc::PostResult;
-using dpumesh::grpc::Reservation;
 
 struct dms_runtime {
   std::shared_ptr<DmeshRuntime> runtime;
-  size_t post_max;
 };
 
 struct dms_stream {
-  explicit dms_stream(DmeshReactor::ConnectedTransport connected, size_t max)
+  explicit dms_stream(DmeshReactor::ConnectedTransport connected)
       : transport(std::move(connected.transport)),
-        abort(std::move(connected.release)),
-        post_max(max) {}
+        abort(std::move(connected.abort)) {}
 
-  std::unique_ptr<dpumesh::grpc::EndpointTransport> transport;
-  std::function<void()> abort;
-  std::shared_ptr<CallbackSink> sink;
-  const size_t post_max;
+  const std::unique_ptr<dpumesh::grpc::EndpointTransport> transport;
+  const std::function<void()> abort;
+  // Set by dms_stream_bind().
+  std::shared_ptr<dpumesh::grpc::CallbackSink> sink;
 };
 
-namespace dpumesh::grpc {
-
-dms_runtime* OpenStreamRuntime(std::unique_ptr<DmeshApiOps> ops,
-                               std::string* error) {
+dms_runtime* dpumesh::grpc::OpenStreamRuntime(std::unique_ptr<DmeshApiOps> ops,
+                                              char* err, size_t err_len) {
   auto runtime = DmeshRuntime::Create(std::move(ops));
-  if (!runtime.ok()) {
-    if (error != nullptr) *error = runtime.status().ToString();
-    errno = ErrnoOf(runtime.status());
-    return nullptr;
+  if (runtime.ok()) return new dms_runtime{*std::move(runtime)};
+  if (err != nullptr) {
+    std::snprintf(err, err_len, "%s", runtime.status().ToString().c_str());
   }
-  const int post_max = (*runtime)->post_max();
-  return new dms_runtime{*std::move(runtime), static_cast<size_t>(post_max)};
+  errno = ErrnoOf(runtime.status());
+  return nullptr;
 }
-
-}  // namespace dpumesh::grpc
 
 extern "C" {
 
@@ -140,37 +130,33 @@ int dms_abi_version(void) { return DMS_ABI_VERSION; }
 
 void dms_runtime_close(dms_runtime* rt) { delete rt; }
 
-size_t dms_runtime_post_max(const dms_runtime* rt) { return rt->post_max; }
+size_t dms_runtime_post_max(const dms_runtime* rt) {
+  return static_cast<size_t>(rt->runtime->post_max());
+}
 
 void dms_connect(dms_runtime* rt, const char* service, dms_connect_fn done,
                  void* ctx) {
-  const size_t post_max = rt->post_max;
   rt->runtime->Connect(
       service != nullptr ? service : "",
-      [done, ctx, post_max](
-          absl::StatusOr<DmeshReactor::ConnectedTransport> result) mutable {
-        if (!result.ok()) {
-          const std::string message(result.status().message());
-          int err = dpumesh::grpc::ErrnoOf(result.status());
-          if (err == EPIPE) err = ECONNREFUSED;
-          done(ctx, nullptr, err, message.c_str());
+      [done, ctx](absl::StatusOr<DmeshReactor::ConnectedTransport> connected) {
+        if (connected.ok()) {
+          done(ctx, new dms_stream(*std::move(connected)), 0, nullptr);
           return;
         }
-        done(ctx, new dms_stream(*std::move(result), post_max), 0, nullptr);
+        const std::string message(connected.status().message());
+        const int err = ErrnoOf(connected.status());
+        done(ctx, nullptr, err == EPIPE ? ECONNREFUSED : err, message.c_str());
       });
 }
 
 int dms_listen(dms_runtime* rt, dms_accept_fn accept, void* ctx) {
   DmeshReactor::AcceptCallback callback;
   if (accept != nullptr) {
-    const size_t post_max = rt->post_max;
-    callback = [accept, ctx,
-                post_max](DmeshReactor::ConnectedTransport connected) {
-      accept(ctx, new dms_stream(std::move(connected), post_max));
+    callback = [accept, ctx](DmeshReactor::ConnectedTransport connected) {
+      accept(ctx, new dms_stream(std::move(connected)));
     };
   }
-  const absl::Status status = rt->runtime->SetAcceptCallback(callback);
-  return status.ok() ? 0 : -dpumesh::grpc::ErrnoOf(status);
+  return -ErrnoOf(rt->runtime->SetAcceptCallback(std::move(callback)));
 }
 
 int dms_stream_bind(dms_stream* s, const dms_stream_callbacks* cb, void* ctx) {
@@ -179,58 +165,41 @@ int dms_stream_bind(dms_stream* s, const dms_stream_callbacks* cb, void* ctx) {
       cb->writable == nullptr || cb->eof == nullptr || cb->error == nullptr) {
     return -EINVAL;
   }
-  s->sink = std::make_shared<CallbackSink>(*cb, ctx);
+  s->sink = std::make_shared<dpumesh::grpc::CallbackSink>(*cb, ctx);
   s->transport->BindSink(s->sink);
   return 0;
 }
 
 ssize_t dms_stream_write(dms_stream* s, const void* data, size_t len) {
   if (s->sink == nullptr) return -EINVAL;
-  len = std::min(len, static_cast<size_t>(std::numeric_limits<ssize_t>::max()));
-  const uint8_t* bytes = static_cast<const uint8_t*>(data);
-  size_t done = 0;
-  while (done < len) {
-    const size_t n = std::min(len - done, s->post_max);
+  const size_t post_max = s->transport->MaxPostSize();
+  size_t written = 0;
+  while (written < len) {
+    const uint8_t* const next = static_cast<const uint8_t*>(data) + written;
+    const size_t count = std::min(len - written, post_max);
     const PostResult result =
-        s->transport->Post(n, [bytes, done, n](Reservation reservation) {
-          std::memcpy(reservation.data, bytes + done, n);
+        s->transport->Post(count, [next, count](uint8_t* destination) {
+          std::memcpy(destination, next, count);
         });
-    switch (result.code) {
-      case PostCode::kAccepted:
-        done += n;
-        break;
-      case PostCode::kWouldBlock:
-        return done > 0 ? static_cast<ssize_t>(done) : -EAGAIN;
-      case PostCode::kClosed:
-        return done > 0 ? static_cast<ssize_t>(done) : -EPIPE;
-      case PostCode::kError:
-        return done > 0 ? static_cast<ssize_t>(done)
-                        : -dpumesh::grpc::ErrnoOf(result.status);
+    if (result.code != PostCode::kAccepted) {
+      if (written == 0) return -ErrnoOf(result);
+      break;
     }
+    written += count;
   }
-  return static_cast<ssize_t>(done);
+  return static_cast<ssize_t>(written);
 }
 
 ssize_t dms_stream_post(dms_stream* s, size_t len,
                         void (*fill)(void* ctx, void* dst, size_t len),
                         void* ctx) {
   if (s->sink == nullptr || fill == nullptr) return -EINVAL;
-  if (len == 0 || len > s->post_max) return -EMSGSIZE;
-  const PostResult result =
-      s->transport->Post(len, [fill, ctx, len](Reservation reservation) {
-        fill(ctx, reservation.data, len);
-      });
-  switch (result.code) {
-    case PostCode::kAccepted:
-      return static_cast<ssize_t>(len);
-    case PostCode::kWouldBlock:
-      return -EAGAIN;
-    case PostCode::kClosed:
-      return -EPIPE;
-    case PostCode::kError:
-      return -dpumesh::grpc::ErrnoOf(result.status);
-  }
-  return -EIO;
+  if (len == 0 || len > s->transport->MaxPostSize()) return -EMSGSIZE;
+  const PostResult result = s->transport->Post(
+      len,
+      [fill, ctx, len](uint8_t* destination) { fill(ctx, destination, len); });
+  return result.code == PostCode::kAccepted ? static_cast<ssize_t>(len)
+                                            : -ErrnoOf(result);
 }
 
 void dms_stream_resume(dms_stream* s) { s->transport->ResumeReceive(); }
@@ -243,7 +212,7 @@ void dms_stream_close(dms_stream* s) {
 
 void dms_stream_abort(dms_stream* s) {
   if (s->sink != nullptr) s->sink->Detach();
-  if (s->abort) s->abort();
+  s->abort();
   delete s;
 }
 

@@ -1,13 +1,11 @@
+// The reactor, the runtime and the gRPC bridges over a fake native channel.
 #include <errno.h>
+#include <stdlib.h>
 
-#include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
-#include <cstdlib>
-#include <iostream>
-#include <limits>
 #include <memory>
 #include <optional>
 #include <string>
@@ -15,13 +13,7 @@
 #include <utility>
 #include <vector>
 
-#include <grpc/event_engine/internal/memory_allocator_impl.h>
-#include <grpc/event_engine/memory_allocator.h>
-#include <grpc/event_engine/memory_request.h>
-#include <grpc/event_engine/slice.h>
-#include <grpc/event_engine/slice_buffer.h>
 #include <grpc/grpc.h>
-#include <grpc/slice.h>
 #include <grpc/impl/channel_arg_names.h>
 #include <grpcpp/security/credentials.h>
 
@@ -29,255 +21,132 @@
 #include "dmesh_endpoint.h"
 #include "dmesh_grpc_runtime.h"
 #include "dmesh_runtime.h"
+#include "endpoint_operations.h"
 #include "fake_dmesh_ops.h"
-#include "fake_endpoint_transport.h"
+#include "manual_executor.h"
+#include "test_support.h"
 
 namespace dpumesh::grpc::testing {
 namespace {
 
-using EventEngine = grpc_event_engine::experimental::EventEngine;
-using MemoryAllocator = grpc_event_engine::experimental::MemoryAllocator;
-using MemoryAllocatorImpl =
-    grpc_event_engine::experimental::internal::MemoryAllocatorImpl;
-using MemoryRequest = grpc_event_engine::experimental::MemoryRequest;
-using Slice = grpc_event_engine::experimental::Slice;
-using SliceBuffer = grpc_event_engine::experimental::SliceBuffer;
 using namespace std::chrono_literals;
 
-class TestMemoryAllocator final : public MemoryAllocatorImpl {
- public:
-  size_t Reserve(MemoryRequest request) override { return request.max(); }
-  grpc_slice MakeSlice(MemoryRequest request) override {
-    return grpc_slice_malloc(request.max());
-  }
-  void Release(size_t /*bytes*/) override {}
-  void Shutdown() override {}
-};
-
-struct TestFailure {
-  std::string message;
-};
-
-#define CHECK_TRUE(condition)                                               \
-  do {                                                                      \
-    if (!(condition)) {                                                     \
-      throw TestFailure{std::string("check failed: ") + #condition +       \
-                        " at line " + std::to_string(__LINE__)};            \
-    }                                                                       \
-  } while (false)
-
-#define CHECK_EQ(left, right)                                               \
-  do {                                                                      \
-    const auto& check_left = (left);                                        \
-    const auto& check_right = (right);                                      \
-    if (!(check_left == check_right)) {                                     \
-      throw TestFailure{std::string("check failed: ") + #left + " == " +  \
-                        #right + " at line " + std::to_string(__LINE__)};   \
-    }                                                                       \
-  } while (false)
-
-class AsyncStatus {
- public:
-  void Set(absl::Status value) {
-    state_->status = std::move(value);
-    state_->count.fetch_add(1, std::memory_order_release);
-  }
-
-  bool WaitForCount(size_t count,
-                    std::chrono::milliseconds timeout = 2s) {
-    const auto deadline = std::chrono::steady_clock::now() + timeout;
-    while (state_->count.load(std::memory_order_acquire) < count) {
-      if (std::chrono::steady_clock::now() >= deadline) return false;
-      std::this_thread::sleep_for(100us);
-    }
-    return true;
-  }
-
-  bool HasValue() const {
-    return state_->count.load(std::memory_order_acquire) != 0;
-  }
-
-  size_t Count() const {
-    return state_->count.load(std::memory_order_acquire);
-  }
-
-  absl::Status Get() const {
-    CHECK_TRUE(state_->count.load(std::memory_order_acquire) != 0);
-    return state_->status;
-  }
-
- private:
-  struct State {
-    absl::Status status;
-    std::atomic<size_t> count{0};
-  };
-
-  std::shared_ptr<State> state_ = std::make_shared<State>();
-};
-
-std::string Flatten(SliceBuffer& buffer) {
-  std::string output;
-  output.reserve(buffer.Length());
-  for (size_t i = 0; i < buffer.Count(); ++i) {
-    output.append(reinterpret_cast<const char*>(buffer[i].data()),
-                  buffer[i].size());
-  }
-  return output;
-}
-
-std::optional<std::string> StringChannelArgument(
-    const ::grpc::ChannelArguments& args, const char* key) {
-  const grpc_channel_args c_args = args.c_channel_args();
-  for (size_t i = 0; i < c_args.num_args; ++i) {
-    const grpc_arg& arg = c_args.args[i];
-    if (arg.type == GRPC_ARG_STRING && std::strcmp(arg.key, key) == 0) {
-      return std::string(arg.value.string);
-    }
-  }
-  return std::nullopt;
-}
-
-struct Fixture {
-  explicit Fixture(int post_max = 65536)
-      : state(std::make_shared<FakeDmeshState>()),
-        allocator_impl(std::make_shared<TestMemoryAllocator>()) {
-    state->SetPostMax(post_max);
+// A runtime whose callbacks the test runs itself.
+struct RuntimeFixture {
+  explicit RuntimeFixture(size_t reactor_count = 1, int post_max = 65536)
+      : dmesh(std::make_shared<FakeDmesh>(post_max)) {
+    DmeshRuntime::Options options;
+    options.reactor_count = reactor_count;
     auto created =
-        DmeshRuntime::Create(MakeFakeDmeshApiOps(state), UnownedExecutor(&callbacks));
+        DmeshRuntime::Create(FakeDmesh::Ops(dmesh), options, callbacks);
     CHECK_TRUE(created.ok());
     runtime = std::move(*created);
+  }
 
+  // Runs the callbacks once `count` of them are queued.
+  void RunCallbacks(size_t count = 1) {
+    CHECK_EVENTUALLY(callbacks->size() >= count);
+    callbacks->RunAll();
+  }
+
+  // The result arrives with the callbacks.
+  void Connect() {
     runtime->Connect(
         "greeter",
-        [this](absl::StatusOr<DmeshReactor::ConnectedTransport> result) {
-          if (result.ok()) {
-            connected.emplace(std::move(*result));
+        [this](absl::StatusOr<DmeshReactor::ConnectedTransport> connected) {
+          if (connected.ok()) {
+            connections.push_back(std::move(*connected));
           } else {
-            connect_error = result.status();
+            connect_errors.push_back(connected.status());
           }
         });
-    CHECK_TRUE(callbacks.WaitForSize(1, 2s));
-    const auto qps = state->ClientQps();
-    CHECK_EQ(qps.size(), size_t{1});
-    qp = qps.front();
-    callbacks.RunAll();
-    CHECK_TRUE(!connect_error.has_value());
-    CHECK_TRUE(connected.has_value());
-
-    endpoint = std::make_unique<DmeshEndpoint>(
-        std::move(connected->transport), UnownedExecutor(&callbacks),
-        MemoryAllocator(allocator_impl));
   }
 
-  ~Fixture() {
-    endpoint.reset();
-    state->WaitForDestroyCount(1, 2s);
-    runtime.reset();
+  void Accept() {
+    CHECK_TRUE(runtime
+                   ->SetAcceptCallback(
+                       [this](DmeshReactor::ConnectedTransport accepted) {
+                         connections.push_back(std::move(accepted));
+                       })
+                   .ok());
   }
 
-  ManualExecutor callbacks;
-  std::shared_ptr<FakeDmeshState> state;
-  std::shared_ptr<TestMemoryAllocator> allocator_impl;
+  // An endpoint over the only connection so far.
+  std::unique_ptr<DmeshEndpoint> MakeEndpoint() {
+    CHECK_TRUE(connect_errors.empty());
+    CHECK_EQ(connections.size(), size_t{1});
+    return std::make_unique<DmeshEndpoint>(std::move(connections[0].transport),
+                                           callbacks, MakeUnlimitedAllocator());
+  }
+
+  const std::shared_ptr<ManualExecutor> callbacks =
+      std::make_shared<ManualExecutor>();
+  const std::shared_ptr<FakeDmesh> dmesh;
   std::shared_ptr<DmeshRuntime> runtime;
-  std::optional<DmeshReactor::ConnectedTransport> connected;
-  std::optional<absl::Status> connect_error;
-  dmesh_qp_t* qp = nullptr;
-  std::unique_ptr<DmeshEndpoint> endpoint;
+  // Delivered to the test, dialed or accepted.
+  std::vector<DmeshReactor::ConnectedTransport> connections;
+  std::vector<absl::Status> connect_errors;
 };
 
-// The fixture's ManualExecutor carries connect delivery and deferred endpoint
-// callbacks, so a test pumps it until the observed condition holds. Write
-// pumps themselves run on their caller or on the reactor's TX_READY path.
-template <typename Predicate>
-bool PumpUntil(ManualExecutor* executor, Predicate predicate,
-               std::chrono::milliseconds timeout = 2s) {
-  const auto deadline = std::chrono::steady_clock::now() + timeout;
-  for (;;) {
-    executor->RunAll();
-    if (predicate()) return true;
-    if (std::chrono::steady_clock::now() >= deadline) return false;
-    std::this_thread::sleep_for(100us);
+// One dialed connection behind a gRPC endpoint.
+struct Fixture : RuntimeFixture {
+  explicit Fixture(int post_max = 65536) : RuntimeFixture(1, post_max) {
+    Connect();
+    RunCallbacks();
+    endpoint = MakeEndpoint();
+    CHECK_EQ(dmesh->Dials().size(), size_t{1});
+    qp = dmesh->Dials().front().qp;
   }
-}
+
+  // The reactor destroyed the QP, and not while its events were in use.
+  void CheckDestroyed() {
+    CHECK_EVENTUALLY(dmesh->counts().destroys == 1);
+    CHECK_EQ(dmesh->counts().mid_batch_destroys, size_t{0});
+  }
+
+  std::unique_ptr<DmeshEndpoint> endpoint;
+  dmesh_qp_t* qp = nullptr;
+};
 
 void TestTxCopiesAndSplitsAcrossPosts() {
   Fixture fixture(3);
-  SliceBuffer data;
-  data.Append(Slice::FromCopiedString("abcdefg"));
-  AsyncStatus status;
-  CHECK_TRUE(fixture.endpoint->Write(
-      [status](absl::Status value) mutable { status.Set(std::move(value)); },
-      &data,
-      EventEngine::Endpoint::WriteArgs()));
-
-  CHECK_TRUE(fixture.state->WaitForPostCount(fixture.qp, 3, 2s));
-  CHECK_TRUE(!status.HasValue());
-  CHECK_EQ(data.Length(), size_t{0});
-
-  const auto posts = fixture.state->Posts(fixture.qp);
-  CHECK_EQ(posts.size(), size_t{3});
-  CHECK_EQ(std::string(posts[0].begin(), posts[0].end()), std::string("abc"));
-  CHECK_EQ(std::string(posts[1].begin(), posts[1].end()), std::string("def"));
-  CHECK_EQ(std::string(posts[2].begin(), posts[2].end()), std::string("g"));
-  CHECK_EQ(fixture.state->poll_thread_violation_count(), size_t{0});
+  WriteOperation write(fixture.endpoint.get(), {"abcdefg"});
+  CHECK_TRUE(write.synchronous);
+  CHECK_EQ(write.result.calls(), 0);
+  CHECK_EQ(write.buffer.Length(), size_t{0});
+  CHECK_EQ(fixture.dmesh->Posts(fixture.qp),
+           (std::vector<std::string>{"abc", "def", "g"}));
+  CHECK_EQ(fixture.dmesh->counts().foreign_polls, size_t{0});
 }
 
 void TestTxEagainRetriesFromEvent() {
   Fixture fixture;
-  fixture.state->FailNextAlloc(fixture.qp, EAGAIN);
+  fixture.dmesh->SetAllocError(fixture.qp, EAGAIN);
+  WriteOperation write(fixture.endpoint.get(), {"retry"});
+  CHECK_TRUE(!write.synchronous);
 
-  SliceBuffer data;
-  data.Append(Slice::FromCopiedString("retry"));
-  AsyncStatus status;
-  CHECK_TRUE(!fixture.endpoint->Write(
-      [status](absl::Status value) mutable { status.Set(std::move(value)); },
-      &data, EventEngine::Endpoint::WriteArgs()));
-
-  fixture.callbacks.RunAll();
-  CHECK_TRUE(fixture.state->WaitForAllocCallCount(fixture.qp, 1, 2s));
   std::this_thread::sleep_for(5ms);
-  fixture.callbacks.RunAll();
-  CHECK_EQ(fixture.state->alloc_calls(fixture.qp), size_t{1});
-  CHECK_EQ(fixture.state->Posts(fixture.qp).size(), size_t{0});
+  fixture.callbacks->RunAll();
+  CHECK_EQ(fixture.dmesh->AllocCalls(fixture.qp), size_t{1});
+  CHECK_TRUE(fixture.dmesh->Posts(fixture.qp).empty());
 
-  fixture.state->InjectTxReady(fixture.qp);
-  CHECK_TRUE(status.WaitForCount(1));
-  CHECK_TRUE(status.Get().ok());
-  CHECK_EQ(status.Count(), size_t{1});
-  CHECK_EQ(fixture.state->Posts(fixture.qp).size(), size_t{1});
-  CHECK_TRUE(fixture.state->alloc_calls(fixture.qp) >= size_t{2});
-}
-
-void TestWriteBoundaryLeavesPhysicalBatchingToLibrary() {
-  Fixture fixture;
-
-  SliceBuffer data;
-  data.Append(Slice::FromCopiedString("tail"));
-  AsyncStatus status;
-  CHECK_TRUE(fixture.endpoint->Write(
-      [status](absl::Status value) mutable { status.Set(std::move(value)); },
-      &data,
-      EventEngine::Endpoint::WriteArgs()));
-
-  CHECK_TRUE(fixture.state->WaitForPostCount(fixture.qp, 1, 2s));
-  CHECK_EQ(fixture.state->flush_calls(fixture.qp), size_t{0});
-  CHECK_TRUE(!status.HasValue());  // synchronous completion withholds callback
-  CHECK_EQ(data.Length(), size_t{0});
+  fixture.dmesh->SetAllocError(fixture.qp, 0);
+  fixture.dmesh->InjectEvent(fixture.qp, DMESH_EVENT_TX_READY);
+  CHECK_EVENTUALLY(write.result.calls() == 1);
+  CHECK_TRUE(write.result.status().ok());
+  CHECK_EQ(fixture.dmesh->Posts(fixture.qp),
+           (std::vector<std::string>{"retry"}));
+  CHECK_EQ(fixture.dmesh->AllocCalls(fixture.qp), size_t{2});
 }
 
 void TestAsyncTxErrorFailsAndClosesEndpoint() {
   Fixture fixture;
-  SliceBuffer read;
-  AsyncStatus status;
-  CHECK_TRUE(!fixture.endpoint->Read(
-      [status](absl::Status value) mutable { status.Set(std::move(value)); },
-      &read,
-      EventEngine::Endpoint::ReadArgs()));
-  fixture.state->InjectTxError(fixture.qp);
-  CHECK_TRUE(PumpUntil(&fixture.callbacks,
-                       [&status] { return status.HasValue(); }));
-  CHECK_EQ(status.Get().code(), absl::StatusCode::kUnavailable);
-  CHECK_TRUE(fixture.state->WaitForDestroyCount(1, 2s));
+  ReadOperation read(fixture.endpoint.get());
+  CHECK_TRUE(!read.synchronous);
+  fixture.dmesh->InjectEvent(fixture.qp, DMESH_EVENT_TX_ERROR);
+  fixture.RunCallbacks();
+  CHECK_EQ(read.result.code(), absl::StatusCode::kUnavailable);
+  fixture.CheckDestroyed();
 }
 
 void TestReceiveAboveHighWaterHoldsCreditUntilRead() {
@@ -285,844 +154,500 @@ void TestReceiveAboveHighWaterHoldsCreditUntilRead() {
   const std::string chunk(64 * 1024, 'r');
   const size_t below_mark = kReceiveHighWaterBytes / chunk.size();
 
-  /* Below the high-water mark every receive returns its credit. Each chunk is
-   * awaited on its own because the credit decision covers a whole coalesced
-   * run: chunks that arrive together share one decision. */
+  // Below the high-water mark every receive returns its credit. Each chunk is
+  // awaited on its own: chunks that arrive together share one credit decision.
   for (size_t i = 0; i < below_mark; ++i) {
-    fixture.state->InjectReceive(fixture.qp, chunk);
-    CHECK_TRUE(fixture.state->WaitForReleaseCount(i + 1, 2s));
+    fixture.dmesh->InjectReceive(fixture.qp, chunk);
+    CHECK_EVENTUALLY(fixture.dmesh->counts().releases == i + 1);
   }
 
-  /* These take the queue past the mark, so the reactor keeps their credit
-   * instead of returning it. */
+  // Past the mark the reactor keeps the credit.
   const size_t receives = below_mark + 4;
   for (size_t i = below_mark; i < receives; ++i) {
-    fixture.state->InjectReceive(fixture.qp, chunk);
+    fixture.dmesh->InjectReceive(fixture.qp, chunk);
   }
   std::this_thread::sleep_for(50ms);
-  CHECK_EQ(fixture.state->release_count(), below_mark);
+  CHECK_EQ(fixture.dmesh->counts().releases, below_mark);
 
-  SliceBuffer buffer;
-  bool called = false;
-  CHECK_TRUE(fixture.endpoint->Read(
-      [&called](absl::Status) { called = true; }, &buffer,
-      EventEngine::Endpoint::ReadArgs()));
-  CHECK_TRUE(!called);
-  CHECK_EQ(buffer.Length(), chunk.size() * receives);
-  CHECK_TRUE(fixture.state->WaitForReleaseCount(receives, 2s));
-}
-
-// A write the transport accepts in full finishes inside Write(), which returns
-// true and withholds the callback.
-void TestWriteCompletesSynchronously() {
-  Fixture fixture;
-
-  SliceBuffer data;
-  data.Append(Slice::FromCopiedString("inline"));
-  bool called = false;
-  CHECK_TRUE(fixture.endpoint->Write(
-      [&called](absl::Status) { called = true; }, &data,
-      EventEngine::Endpoint::WriteArgs()));
-  CHECK_TRUE(!called);
-  CHECK_TRUE(fixture.state->WaitForPostCount(fixture.qp, 1, 2s));
-  CHECK_EQ(fixture.state->Posts(fixture.qp).size(), size_t{1});
+  ReadOperation read(fixture.endpoint.get());
+  CHECK_TRUE(read.synchronous);
+  CHECK_EQ(read.result.calls(), 0);
+  CHECK_EQ(read.buffer.Length(), chunk.size() * receives);
+  CHECK_EVENTUALLY(fixture.dmesh->counts().releases == receives);
 }
 
 void TestRxCopiesBeforeReleasingCredit() {
   Fixture fixture;
-  SliceBuffer buffer;
-  AsyncStatus status;
-  CHECK_TRUE(!fixture.endpoint->Read(
-      [status](absl::Status value) mutable { status.Set(std::move(value)); },
-      &buffer,
-      EventEngine::Endpoint::ReadArgs()));
+  ReadOperation read(fixture.endpoint.get());
+  CHECK_TRUE(!read.synchronous);
 
-  fixture.state->InjectReceive(fixture.qp, "incoming bytes");
-  CHECK_TRUE(fixture.state->WaitForReleaseCount(1, 2s));
-  CHECK_TRUE(status.WaitForCount(1));
-  CHECK_TRUE(status.Get().ok());
-  CHECK_EQ(Flatten(buffer), std::string("incoming bytes"));
-  CHECK_EQ(fixture.callbacks.Size(), size_t{0});
-  CHECK_EQ(fixture.state->release_count(), size_t{1});
+  fixture.dmesh->InjectReceive(fixture.qp, "incoming bytes");
+  CHECK_EVENTUALLY(fixture.dmesh->counts().releases == 1);
+  CHECK_EVENTUALLY(read.result.calls() == 1);
+  CHECK_TRUE(read.result.status().ok());
+  CHECK_EQ(read.bytes(), "incoming bytes");
+  CHECK_EQ(fixture.callbacks->size(), size_t{0});
 }
 
 void TestPrebindDataAndFinAreReplayedInOrder() {
-  ManualExecutor callbacks;
-  auto state = std::make_shared<FakeDmeshState>();
-  auto allocator_impl = std::make_shared<TestMemoryAllocator>();
-  auto created = DmeshRuntime::Create(MakeFakeDmeshApiOps(state), UnownedExecutor(&callbacks));
-  CHECK_TRUE(created.ok());
-  auto runtime = std::move(*created);
+  RuntimeFixture fixture;
+  fixture.Connect();
+  CHECK_EVENTUALLY(fixture.callbacks->size() == 1);
+  dmesh_qp_t* const qp = fixture.dmesh->Dials().front().qp;
+  fixture.dmesh->InjectReceive(qp, "early data");
+  fixture.dmesh->InjectEvent(qp, DMESH_EVENT_RECV_FIN);
+  CHECK_EVENTUALLY(fixture.dmesh->counts().releases == 1);
 
-  std::optional<DmeshReactor::ConnectedTransport> connected;
-  std::optional<absl::Status> connect_error;
-  runtime->Connect(
-      "greeter",
-      [&connected, &connect_error](
-          absl::StatusOr<DmeshReactor::ConnectedTransport> result) {
-        if (result.ok()) {
-          connected.emplace(std::move(*result));
-        } else {
-          connect_error = result.status();
-        }
-      });
-  CHECK_TRUE(callbacks.WaitForSize(1, 2s));
-  const auto qps = state->ClientQps();
-  CHECK_EQ(qps.size(), size_t{1});
-  dmesh_qp_t* qp = qps.front();
+  fixture.RunCallbacks();
+  auto endpoint = fixture.MakeEndpoint();
 
-  state->InjectReceive(qp, "early data");
-  state->InjectFin(qp);
-  CHECK_TRUE(state->WaitForReleaseCount(1, 2s));
-
-  callbacks.RunAll();
-  CHECK_TRUE(!connect_error.has_value());
-  CHECK_TRUE(connected.has_value());
-  auto endpoint = std::make_unique<DmeshEndpoint>(
-      std::move(connected->transport), UnownedExecutor(&callbacks),
-      MemoryAllocator(allocator_impl));
-
-  SliceBuffer data_buffer;
-  AsyncStatus data_status;
-  const bool synchronous = endpoint->Read(
-      [data_status](absl::Status value) mutable {
-        data_status.Set(std::move(value));
-      },
-      &data_buffer, EventEngine::Endpoint::ReadArgs());
-  if (!synchronous) {
-    CHECK_TRUE(data_status.WaitForCount(1));
-    CHECK_TRUE(data_status.Get().ok());
+  ReadOperation data(endpoint.get());
+  if (!data.synchronous) {
+    CHECK_EVENTUALLY(data.result.calls() == 1);
+    CHECK_TRUE(data.result.status().ok());
   }
-  CHECK_EQ(Flatten(data_buffer), std::string("early data"));
+  CHECK_EQ(data.bytes(), "early data");
 
-  SliceBuffer eof_buffer;
-  AsyncStatus eof_status;
-  CHECK_TRUE(!endpoint->Read(
-      [eof_status](absl::Status value) mutable {
-        eof_status.Set(std::move(value));
-      },
-      &eof_buffer, EventEngine::Endpoint::ReadArgs()));
-  CHECK_TRUE(callbacks.WaitForSize(1, 2s));
-  callbacks.RunAll();
-  CHECK_EQ(eof_status.Get().code(), absl::StatusCode::kUnavailable);
+  ReadOperation eof(endpoint.get());
+  CHECK_TRUE(!eof.synchronous);
+  fixture.RunCallbacks();
+  CHECK_EQ(eof.result.code(), absl::StatusCode::kUnavailable);
 
   endpoint.reset();
-  CHECK_TRUE(state->WaitForDestroyCount(1, 2s));
-  runtime.reset();
+  CHECK_EVENTUALLY(fixture.dmesh->counts().destroys == 1);
 }
 
 void TestPrebindReceiveQueueIsBounded() {
-  ManualExecutor callbacks;
-  auto state = std::make_shared<FakeDmeshState>();
-  auto created =
-      DmeshRuntime::Create(MakeFakeDmeshApiOps(state), UnownedExecutor(&callbacks));
-  CHECK_TRUE(created.ok());
-  auto runtime = std::move(*created);
+  RuntimeFixture fixture;
+  fixture.Connect();
+  // The connect callback stays queued, so no endpoint binds.
+  CHECK_EVENTUALLY(fixture.callbacks->size() == 1);
+  dmesh_qp_t* const qp = fixture.dmesh->Dials().front().qp;
 
-  runtime->Connect(
-      "greeter",
-      [](absl::StatusOr<DmeshReactor::ConnectedTransport>) {});
-  CHECK_TRUE(callbacks.WaitForSize(1, 2s));
-  const auto qps = state->ClientQps();
-  CHECK_EQ(qps.size(), size_t{1});
-
-  /* Leave the connect callback queued, so no Endpoint binds. */
   const std::string chunk(64 * 1024, 'p');
   const size_t receives = kReceiveHighWaterBytes / chunk.size() + 1;
   for (size_t i = 0; i < receives; ++i) {
-    state->InjectReceive(qps.front(), chunk);
+    fixture.dmesh->InjectReceive(qp, chunk);
   }
-  CHECK_TRUE(state->WaitForDestroyCount(1, 2s));
-  CHECK_TRUE(state->WaitForReleaseCount(receives, 2s));
-
-  callbacks.RunAll();
-  runtime.reset();
+  CHECK_EVENTUALLY(fixture.dmesh->counts().destroys == 1);
+  CHECK_EVENTUALLY(fixture.dmesh->counts().releases == receives);
+  fixture.RunCallbacks();
 }
 
 void TestReceiveRetentionOverflowFailsClosed() {
   Fixture fixture;
   const std::string chunk(64 * 1024, 'b');
   const size_t to_high_water = kReceiveHighWaterBytes / chunk.size();
-  /* The fake keeps injecting despite held native credits, one past the 128 the
-   * adapter holds. This models a broken or excessively deep lower transport and
-   * verifies bounded adapter memory. */
+  // One receive past the 128 the reactor retains above the mark, as from a
+  // transport that ignores the credit it was not given back.
   for (size_t i = 0; i < to_high_water + 129; ++i) {
-    fixture.state->InjectReceive(fixture.qp, chunk);
+    fixture.dmesh->InjectReceive(fixture.qp, chunk);
   }
-  CHECK_TRUE(fixture.state->WaitForDestroyCount(1, 2s));
+  fixture.CheckDestroyed();
   CHECK_TRUE(fixture.runtime->stats().receive_credit_hold_dropped > 0);
 }
 
 void TestBatchedRxPreservesByteOrder() {
   Fixture fixture;
-  fixture.state->InjectReceiveBatch(
-      fixture.qp, {"first", "-second", "-tail"});
+  fixture.dmesh->InjectReceives(fixture.qp, {"first", "-second", "-tail"});
+  CHECK_EVENTUALLY(fixture.dmesh->counts().releases == 3);
 
-  CHECK_TRUE(fixture.state->WaitForReleaseCount(3, 2s));
-  CHECK_EQ(fixture.state->mid_batch_destroy_count(), size_t{0});
-
-  SliceBuffer data_buffer;
-  bool data_callback_called = false;
-  CHECK_TRUE(fixture.endpoint->Read(
-      [&data_callback_called](absl::Status) { data_callback_called = true; },
-      &data_buffer, EventEngine::Endpoint::ReadArgs()));
-  CHECK_TRUE(!data_callback_called);
-  CHECK_EQ(Flatten(data_buffer), std::string("first-second-tail"));
+  ReadOperation read(fixture.endpoint.get());
+  CHECK_TRUE(read.synchronous);
+  CHECK_EQ(read.result.calls(), 0);
+  CHECK_EQ(read.bytes(), "first-second-tail");
 }
 
 void TestRemoteFinFailsPendingReadThenCloseIsDeferred() {
   Fixture fixture;
-  SliceBuffer buffer;
-  AsyncStatus status;
-  CHECK_TRUE(!fixture.endpoint->Read(
-      [status](absl::Status value) mutable { status.Set(std::move(value)); },
-      &buffer,
-      EventEngine::Endpoint::ReadArgs()));
+  ReadOperation read(fixture.endpoint.get());
+  CHECK_TRUE(!read.synchronous);
 
-  fixture.state->InjectFin(fixture.qp);
-  CHECK_TRUE(fixture.callbacks.WaitForSize(1, 2s));
-  fixture.callbacks.RunAll();
-  CHECK_EQ(status.Get().code(), absl::StatusCode::kUnavailable);
-  CHECK_EQ(fixture.state->destroy_count(), size_t{0});
+  fixture.dmesh->InjectEvent(fixture.qp, DMESH_EVENT_RECV_FIN);
+  fixture.RunCallbacks();
+  CHECK_EQ(read.result.code(), absl::StatusCode::kUnavailable);
+  CHECK_EQ(fixture.dmesh->counts().destroys, size_t{0});
 
   fixture.endpoint.reset();
-  CHECK_TRUE(fixture.state->WaitForDestroyCount(1, 2s));
-  CHECK_EQ(fixture.state->mid_batch_destroy_count(), size_t{0});
+  fixture.CheckDestroyed();
 }
 
 void TestPostFailureFailsEndpointAndClosesQp() {
   Fixture fixture;
-  fixture.state->FailNextPost(fixture.qp, EBADMSG);
-
-  SliceBuffer data;
-  data.Append(Slice::FromCopiedString("will fail"));
-  AsyncStatus status;
-  CHECK_TRUE(!fixture.endpoint->Write(
-      [status](absl::Status value) mutable { status.Set(std::move(value)); },
-      &data,
-      EventEngine::Endpoint::WriteArgs()));
-
-  CHECK_EQ(status.Get().code(), absl::StatusCode::kUnavailable);
-  CHECK_TRUE(fixture.state->WaitForDestroyCount(1, 2s));
-  CHECK_EQ(fixture.state->mid_batch_destroy_count(), size_t{0});
+  fixture.dmesh->FailNextPost(fixture.qp, EBADMSG);
+  WriteOperation write(fixture.endpoint.get(), {"will fail"});
+  CHECK_TRUE(!write.synchronous);
+  CHECK_EQ(write.result.code(), absl::StatusCode::kUnavailable);
+  fixture.CheckDestroyed();
 }
 
 void TestCloseCancelsPermanentlyBlockedWrite() {
   Fixture fixture;
-  fixture.state->SetAllocError(fixture.qp, EAGAIN);
-
-  SliceBuffer data;
-  data.Append(Slice::FromCopiedString("blocked"));
-  AsyncStatus status;
-  CHECK_TRUE(!fixture.endpoint->Write(
-      [status](absl::Status value) mutable { status.Set(std::move(value)); },
-      &data, EventEngine::Endpoint::WriteArgs()));
-  fixture.callbacks.RunAll();
-  CHECK_TRUE(fixture.state->WaitForAllocCallCount(fixture.qp, 1, 2s));
+  fixture.dmesh->SetAllocError(fixture.qp, EAGAIN);
+  WriteOperation write(fixture.endpoint.get(), {"blocked"});
+  CHECK_TRUE(!write.synchronous);
 
   fixture.endpoint.reset();
-  fixture.callbacks.RunAll();
-  CHECK_EQ(status.Count(), size_t{1});
-  CHECK_EQ(status.Get().code(), absl::StatusCode::kCancelled);
-  CHECK_TRUE(fixture.state->WaitForDestroyCount(1, 2s));
-  const size_t calls_after_close = fixture.state->alloc_calls(fixture.qp);
+  fixture.callbacks->RunAll();
+  CHECK_EQ(write.result.calls(), 1);
+  CHECK_EQ(write.result.code(), absl::StatusCode::kCancelled);
+  fixture.CheckDestroyed();
   std::this_thread::sleep_for(5ms);
-  CHECK_EQ(fixture.state->alloc_calls(fixture.qp), calls_after_close);
+  CHECK_EQ(fixture.dmesh->AllocCalls(fixture.qp), size_t{1});
 }
 
 void TestPeerFinFailsParkedWrite() {
   Fixture fixture;
-  fixture.state->SetAllocError(fixture.qp, EAGAIN);
+  fixture.dmesh->SetAllocError(fixture.qp, EAGAIN);
+  WriteOperation write(fixture.endpoint.get(), {"parked"});
+  CHECK_TRUE(!write.synchronous);
 
-  SliceBuffer data;
-  data.Append(Slice::FromCopiedString("parked"));
-  AsyncStatus write_status;
-  CHECK_TRUE(!fixture.endpoint->Write(
-      [write_status](absl::Status value) mutable {
-        write_status.Set(std::move(value));
-      },
-      &data, EventEngine::Endpoint::WriteArgs()));
-  fixture.callbacks.RunAll();
-  CHECK_TRUE(fixture.state->WaitForAllocCallCount(fixture.qp, 1, 2s));
-
-  fixture.state->InjectFin(fixture.qp);
-  CHECK_TRUE(PumpUntil(&fixture.callbacks,
-                       [&write_status] { return write_status.HasValue(); }));
-  CHECK_EQ(write_status.Get().code(), absl::StatusCode::kUnavailable);
-  CHECK_TRUE(fixture.state->WaitForDestroyCount(1, 2s));
-  CHECK_EQ(fixture.state->mid_batch_destroy_count(), size_t{0});
+  fixture.dmesh->InjectEvent(fixture.qp, DMESH_EVENT_RECV_FIN);
+  fixture.RunCallbacks();
+  CHECK_EQ(write.result.code(), absl::StatusCode::kUnavailable);
+  fixture.CheckDestroyed();
 }
 
 void TestAllocBackpressureAfterPeerFinFailsWrite() {
   Fixture fixture;
+  ReadOperation eof(fixture.endpoint.get());
+  CHECK_TRUE(!eof.synchronous);
+  fixture.dmesh->InjectEvent(fixture.qp, DMESH_EVENT_RECV_FIN);
+  fixture.RunCallbacks();
+  CHECK_EQ(eof.result.code(), absl::StatusCode::kUnavailable);
 
-  SliceBuffer eof_buffer;
-  AsyncStatus eof_status;
-  CHECK_TRUE(!fixture.endpoint->Read(
-      [eof_status](absl::Status value) mutable {
-        eof_status.Set(std::move(value));
-      },
-      &eof_buffer, EventEngine::Endpoint::ReadArgs()));
-  fixture.state->InjectFin(fixture.qp);
-  CHECK_TRUE(fixture.callbacks.WaitForSize(1, 2s));
-  fixture.callbacks.RunAll();
-  CHECK_EQ(eof_status.Get().code(), absl::StatusCode::kUnavailable);
-
-  fixture.state->SetAllocError(fixture.qp, EAGAIN);
-  SliceBuffer data;
-  data.Append(Slice::FromCopiedString("after fin"));
-  AsyncStatus write_status;
-  CHECK_TRUE(!fixture.endpoint->Write(
-      [write_status](absl::Status value) mutable {
-        write_status.Set(std::move(value));
-      },
-      &data, EventEngine::Endpoint::WriteArgs()));
-  CHECK_TRUE(PumpUntil(&fixture.callbacks,
-                       [&write_status] { return write_status.HasValue(); }));
-  CHECK_EQ(write_status.Get().code(), absl::StatusCode::kUnavailable);
-  CHECK_TRUE(fixture.state->WaitForDestroyCount(1, 2s));
+  fixture.dmesh->SetAllocError(fixture.qp, EAGAIN);
+  WriteOperation write(fixture.endpoint.get(), {"after fin"});
+  CHECK_TRUE(!write.synchronous);
+  fixture.callbacks->RunAll();
+  CHECK_EQ(write.result.calls(), 1);
+  CHECK_EQ(write.result.code(), absl::StatusCode::kUnavailable);
+  fixture.CheckDestroyed();
 }
 
-void TestLargeWriteCompletesAcrossPumpYields() {
+void TestLargeWriteCompletesAcrossPumpPasses() {
   Fixture fixture(3);
   const std::string payload(60, 'x');
-  SliceBuffer data;
-  data.Append(Slice::FromCopiedString(payload));
-  AsyncStatus status;
-  CHECK_TRUE(fixture.endpoint->Write(
-      [status](absl::Status value) mutable { status.Set(std::move(value)); },
-      &data,
-      EventEngine::Endpoint::WriteArgs()));
-
-  CHECK_EQ(fixture.state->Posts(fixture.qp).size(), size_t{20});
-  CHECK_TRUE(!status.HasValue());
-
-  std::string sent;
-  for (const auto& post : fixture.state->Posts(fixture.qp)) {
-    sent.append(post.begin(), post.end());
-  }
-  CHECK_EQ(sent, payload);
+  WriteOperation write(fixture.endpoint.get(), {payload});
+  CHECK_TRUE(write.synchronous);
+  CHECK_EQ(write.result.calls(), 0);
+  CHECK_EQ(fixture.dmesh->Posts(fixture.qp),
+           (std::vector<std::string>(20, "xxx")));
 }
 
 void TestQpPollFailureFailsAndClosesConnection() {
   Fixture fixture;
-  SliceBuffer buffer;
-  AsyncStatus status;
-  CHECK_TRUE(!fixture.endpoint->Read(
-      [status](absl::Status value) mutable { status.Set(std::move(value)); },
-      &buffer,
-      EventEngine::Endpoint::ReadArgs()));
-
-  fixture.state->FailNextPoll(fixture.qp, EIO);
-  CHECK_TRUE(fixture.callbacks.WaitForSize(1, 2s));
-  fixture.callbacks.RunAll();
-  CHECK_EQ(status.Get().code(), absl::StatusCode::kUnavailable);
-  CHECK_TRUE(fixture.state->WaitForDestroyCount(1, 2s));
-  CHECK_EQ(fixture.state->mid_batch_destroy_count(), size_t{0});
+  ReadOperation read(fixture.endpoint.get());
+  CHECK_TRUE(!read.synchronous);
+  fixture.dmesh->FailNextPoll(fixture.qp, EIO);
+  fixture.RunCallbacks();
+  CHECK_EQ(read.result.code(), absl::StatusCode::kUnavailable);
+  fixture.CheckDestroyed();
 }
 
 // Created without Options, a runtime takes its reactor count from
 // DPUMESH_REACTORS and rejects a value outside 1..kMaxReactors.
 void TestReactorCountFollowsEnvironment() {
-  const char* saved = std::getenv("DPUMESH_REACTORS");
-  const std::optional<std::string> restore =
-      saved != nullptr ? std::optional<std::string>(saved) : std::nullopt;
-  auto count = [](const char* value) -> absl::StatusOr<size_t> {
-    if (value != nullptr) {
-      setenv("DPUMESH_REACTORS", value, 1);
-    } else {
-      unsetenv("DPUMESH_REACTORS");
-    }
+  const auto reactor_count = []() -> absl::StatusOr<size_t> {
     auto created =
-        DmeshRuntime::Create(MakeFakeDmeshApiOps(std::make_shared<FakeDmeshState>()));
+        DmeshRuntime::Create(FakeDmesh::Ops(std::make_shared<FakeDmesh>()));
     if (!created.ok()) return created.status();
     return (*created)->reactor_count();
   };
-  const auto unset = count(nullptr);
-  const auto three = count("3");
-  const bool zero_rejected = !count("0").ok();
-  const bool too_many_rejected = !count("65").ok();
-  const bool garbage_rejected = !count("2x").ok();
-  if (restore.has_value()) {
-    setenv("DPUMESH_REACTORS", restore->c_str(), 1);
-  } else {
+  const auto with = [&reactor_count](const char* value) {
+    setenv("DPUMESH_REACTORS", value, 1);
+    const auto count = reactor_count();
     unsetenv("DPUMESH_REACTORS");
-  }
-  CHECK_TRUE(unset.ok());
-  CHECK_EQ(*unset, size_t{1});
-  CHECK_TRUE(three.ok());
-  CHECK_EQ(*three, size_t{3});
-  CHECK_TRUE(zero_rejected);
-  CHECK_TRUE(too_many_rejected);
-  CHECK_TRUE(garbage_rejected);
+    return count;
+  };
+  unsetenv("DPUMESH_REACTORS");
+  CHECK_EQ(reactor_count().value(), size_t{1});
+  CHECK_EQ(with("3").value(), size_t{3});
+  CHECK_TRUE(!with("0").ok());
+  CHECK_TRUE(!with("65").ok());
+  CHECK_TRUE(!with("2x").ok());
 }
 
 void TestUnknownServiceMapsToUnavailable() {
-  ManualExecutor callbacks;
-  auto state = std::make_shared<FakeDmeshState>();
-  state->FailNextCreateQp(ENOENT);
-  auto created = DmeshRuntime::Create(MakeFakeDmeshApiOps(state), UnownedExecutor(&callbacks));
-  CHECK_TRUE(created.ok());
-  auto runtime = std::move(*created);
-
-  std::optional<absl::Status> status;
-  runtime->Connect(
-      "missing",
-      [&status](absl::StatusOr<DmeshReactor::ConnectedTransport> result) {
-        if (!result.ok()) status = result.status();
-      });
-  CHECK_TRUE(callbacks.WaitForSize(1, 2s));
-  callbacks.RunAll();
-  CHECK_TRUE(status.has_value());
-  CHECK_EQ(status->code(), absl::StatusCode::kUnavailable);
-  runtime.reset();
+  RuntimeFixture fixture;
+  fixture.dmesh->FailNextCreateQp(ENOENT);
+  fixture.Connect();
+  fixture.RunCallbacks();
+  CHECK_TRUE(fixture.connections.empty());
+  CHECK_EQ(fixture.connect_errors.size(), size_t{1});
+  CHECK_EQ(fixture.connect_errors[0].code(), absl::StatusCode::kUnavailable);
 }
 
 // With no accept callback an inbound stream is destroyed unpolled, which
 // returns the credit of its first receive.
 void TestUnownedConnectionIsDestroyedAndItsReceiveReclaimed() {
-  ManualExecutor callbacks;
-  auto state = std::make_shared<FakeDmeshState>();
-  auto created = DmeshRuntime::Create(MakeFakeDmeshApiOps(state), UnownedExecutor(&callbacks));
-  CHECK_TRUE(created.ok());
-  auto runtime = std::move(*created);
-
-  dmesh_qp_t* server_qp =
-      state->InjectConnectionRequest("first request");
-  CHECK_TRUE(server_qp != nullptr);
-  CHECK_TRUE(state->WaitForReleaseCount(1, 2s));
-  CHECK_TRUE(state->WaitForDestroyCount(1, 2s));
-  CHECK_EQ(state->mid_batch_destroy_count(), size_t{0});
-  CHECK_EQ(state->poll_thread_violation_count(), size_t{0});
-  runtime.reset();
+  RuntimeFixture fixture;
+  fixture.dmesh->InjectConnection("first request");
+  CHECK_EVENTUALLY(fixture.dmesh->counts().destroys == 1);
+  CHECK_EQ(fixture.dmesh->counts().releases, size_t{1});
+  CHECK_EQ(fixture.dmesh->counts().mid_batch_destroys, size_t{0});
+  CHECK_EQ(fixture.dmesh->counts().foreign_polls, size_t{0});
 }
 
 void TestInboundConnectionIsAcceptedAndBecomesEndpointTransport() {
-  ManualExecutor callbacks;
-  auto state = std::make_shared<FakeDmeshState>();
-  auto created = DmeshRuntime::Create(MakeFakeDmeshApiOps(state), UnownedExecutor(&callbacks));
-  CHECK_TRUE(created.ok());
-  auto runtime = std::move(*created);
+  RuntimeFixture fixture;
+  fixture.Accept();
+  dmesh_qp_t* const qp = fixture.dmesh->InjectConnection("client preface");
+  fixture.RunCallbacks();
+  CHECK_EVENTUALLY(fixture.dmesh->counts().releases == 1);
+  auto endpoint = fixture.MakeEndpoint();
 
-  std::optional<DmeshReactor::ConnectedTransport> accepted;
-  CHECK_TRUE(runtime
-                 ->SetAcceptCallback(
-                     [&accepted](DmeshReactor::ConnectedTransport transport) {
-                       accepted.emplace(std::move(transport));
-                     })
-                 .ok());
-
-  dmesh_qp_t* server_qp =
-      state->InjectConnectionRequest("gRPC client preface");
-  CHECK_TRUE(server_qp != nullptr);
-  CHECK_TRUE(callbacks.WaitForSize(1, 2s));
-  callbacks.RunAll();
-  CHECK_TRUE(accepted.has_value());
-  CHECK_TRUE(state->WaitForReleaseCount(1, 2s));
-
-  auto allocator = std::make_shared<TestMemoryAllocator>();
-  auto endpoint = std::make_unique<DmeshEndpoint>(
-      std::move(accepted->transport), UnownedExecutor(&callbacks),
-      MemoryAllocator(allocator));
-
-  SliceBuffer received;
-  AsyncStatus read_status;
-  const bool read_sync = endpoint->Read(
-      [read_status](absl::Status status) mutable {
-        read_status.Set(std::move(status));
-      },
-      &received, EventEngine::Endpoint::ReadArgs());
-  if (!read_sync) {
-    CHECK_TRUE(read_status.WaitForCount(1));
-    CHECK_TRUE(read_status.Get().ok());
+  ReadOperation read(endpoint.get());
+  if (!read.synchronous) {
+    CHECK_EVENTUALLY(read.result.calls() == 1);
+    CHECK_TRUE(read.result.status().ok());
   }
-  CHECK_EQ(Flatten(received), std::string("gRPC client preface"));
+  CHECK_EQ(read.bytes(), "client preface");
 
-  SliceBuffer response;
-  response.Append(Slice::FromCopiedString("gRPC server settings"));
-  AsyncStatus write_status;
-  CHECK_TRUE(endpoint->Write(
-      [write_status](absl::Status status) mutable {
-        write_status.Set(std::move(status));
-      },
-      &response, EventEngine::Endpoint::WriteArgs()));
-  CHECK_TRUE(state->WaitForPostCount(server_qp, 1, 2s));
-  CHECK_TRUE(!write_status.HasValue());
-  const auto posts = state->Posts(server_qp);
-  CHECK_EQ(posts.size(), size_t{1});
-  CHECK_EQ(std::string(posts[0].begin(), posts[0].end()),
-           std::string("gRPC server settings"));
+  WriteOperation write(endpoint.get(), {"server settings"});
+  CHECK_TRUE(write.synchronous);
+  CHECK_EQ(write.result.calls(), 0);
+  CHECK_EQ(fixture.dmesh->Posts(qp),
+           (std::vector<std::string>{"server settings"}));
 
   endpoint.reset();
-  CHECK_TRUE(state->WaitForDestroyCount(1, 2s));
-  runtime.reset();
+  CHECK_EVENTUALLY(fixture.dmesh->counts().destroys == 1);
+}
+
+// The fake channel, like the native one, refuses to go while a QP is live.
+void TestRuntimeDestroysQpsBeforeChannel() {
+  RuntimeFixture fixture;
+  fixture.Connect();
+  fixture.RunCallbacks();
+  CHECK_EQ(fixture.connections.size(), size_t{1});
+  fixture.runtime.reset();
+  CHECK_EQ(fixture.dmesh->counts().destroys, size_t{1});
+  CHECK_EQ(fixture.dmesh->counts().channel_destroys, size_t{1});
+}
+
+// The connections, on two reactors, end with their runtime and channel.
+void CheckOnSeparateReactors(RuntimeFixture* fixture, dmesh_qp_t* first,
+                             dmesh_qp_t* second) {
+  FakeDmesh& dmesh = *fixture->dmesh;
+  CHECK_EVENTUALLY(dmesh.PollThread(first) != std::thread::id());
+  CHECK_EVENTUALLY(dmesh.PollThread(second) != std::thread::id());
+  CHECK_TRUE(dmesh.PollThread(first) != dmesh.PollThread(second));
+
+  fixture->connections.clear();
+  CHECK_EVENTUALLY(dmesh.counts().destroys == 2);
+  fixture->runtime.reset();
+  CHECK_EQ(dmesh.counts().channel_destroys, size_t{1});
+  CHECK_EQ(dmesh.counts().foreign_polls, size_t{0});
+}
+
+void TestRuntimeRoundRobinsAcrossReactors() {
+  RuntimeFixture fixture(2);
+  fixture.Connect();
+  fixture.Connect();
+  fixture.RunCallbacks(2);
+  CHECK_EQ(fixture.connections.size(), size_t{2});
+  const auto dials = fixture.dmesh->Dials();
+  CHECK_EQ(dials.size(), size_t{2});
+  CheckOnSeparateReactors(&fixture, dials[0].qp, dials[1].qp);
+}
+
+// The first reactor accepts; the streams it accepts are spread like dials.
+void TestRuntimeRoundRobinsInboundAcrossReactors() {
+  RuntimeFixture fixture(2);
+  fixture.Accept();
+  dmesh_qp_t* const first = fixture.dmesh->InjectConnection("one");
+  dmesh_qp_t* const second = fixture.dmesh->InjectConnection("two");
+  fixture.RunCallbacks(2);
+  CHECK_EQ(fixture.connections.size(), size_t{2});
+  CheckOnSeparateReactors(&fixture, first, second);
+}
+
+void TestConcurrentConnects() {
+  constexpr size_t kConnections = 16;
+  RuntimeFixture fixture(4);
+  std::vector<std::thread> callers;
+  for (size_t i = 0; i < kConnections; ++i) {
+    callers.emplace_back([&fixture] { fixture.Connect(); });
+  }
+  for (std::thread& caller : callers) caller.join();
+
+  fixture.RunCallbacks(kConnections);
+  CHECK_TRUE(fixture.connect_errors.empty());
+  CHECK_EQ(fixture.connections.size(), kConnections);
+  CHECK_EQ(fixture.dmesh->Dials().size(), kConnections);
+
+  fixture.connections.clear();
+  CHECK_EVENTUALLY(fixture.dmesh->counts().destroys == kConnections);
+  fixture.runtime.reset();
+  CHECK_EQ(fixture.dmesh->counts().channel_destroys, size_t{1});
+  CHECK_EQ(fixture.dmesh->counts().foreign_polls, size_t{0});
 }
 
 class CapturingPassiveListener final
     : public ::grpc::experimental::PassiveListener {
  public:
+  using Endpoint = grpc_event_engine::experimental::EventEngine::Endpoint;
+
   absl::Status AcceptConnectedEndpoint(
-      std::unique_ptr<EventEngine::Endpoint> value) override {
-    endpoint = std::move(value);
+      std::unique_ptr<Endpoint> accepted) override {
+    endpoint = std::move(accepted);
     return absl::OkStatus();
   }
-
   absl::Status AcceptConnectedFd(int /*fd*/) override {
     return absl::UnimplementedError("fd injection is not used");
   }
 
-  std::unique_ptr<EventEngine::Endpoint> endpoint;
+  std::unique_ptr<Endpoint> endpoint;
 };
 
 void TestGrpcServerBridgeInjectsAcceptedEndpoint() {
-  ManualExecutor callbacks;
-  auto state = std::make_shared<FakeDmeshState>();
-  auto created = DmeshRuntime::Create(MakeFakeDmeshApiOps(state), UnownedExecutor(&callbacks));
-  CHECK_TRUE(created.ok());
-  auto runtime = std::move(*created);
+  RuntimeFixture fixture;
   CapturingPassiveListener listener;
   std::optional<absl::Status> accept_error;
-
   auto attachment = AttachDmeshGrpcServer(
-      runtime, &listener,
-      [] {
-        return MemoryAllocator(std::make_shared<TestMemoryAllocator>());
-      },
+      fixture.runtime, &listener, MakeUnlimitedAllocator,
       [&accept_error](const absl::Status& status) { accept_error = status; });
   CHECK_TRUE(attachment.ok());
 
-  dmesh_qp_t* server_qp = state->InjectConnectionRequest("preface");
-  CHECK_TRUE(server_qp != nullptr);
-  CHECK_TRUE(callbacks.WaitForSize(1, 2s));
-  callbacks.RunAll();
+  fixture.dmesh->InjectConnection("preface");
+  fixture.RunCallbacks();
   CHECK_TRUE(!accept_error.has_value());
   CHECK_TRUE(listener.endpoint != nullptr);
 
   listener.endpoint.reset();
-  CHECK_TRUE(state->WaitForDestroyCount(1, 2s));
+  CHECK_EVENTUALLY(fixture.dmesh->counts().destroys == 1);
   (*attachment)->Detach();
-  runtime.reset();
 }
 
-// Public gRPC Channel destruction may retire its Endpoint after the last public
-// handle is gone. These lifecycle tests therefore exercise the runtime's owned
-// default executor; an UnownedExecutor backed by a test stack frame would not
-// satisfy its contract across gRPC's deferred teardown.
+// gRPC channels over a runtime with its own callback thread: gRPC may drop an
+// endpoint long after the test dropped the channel.
+struct GrpcFixture {
+  GrpcFixture() {
+    auto created = DmeshRuntime::Create(FakeDmesh::Ops(dmesh));
+    CHECK_TRUE(created.ok());
+    runtime = std::move(*created);
+  }
+
+  std::shared_ptr<::grpc::Channel> CreateChannel(
+      const ::grpc::ChannelArguments& args = {}) {
+    auto channel = CreateDmeshChannel(
+        runtime, "greeter", ::grpc::InsecureChannelCredentials(), args);
+    CHECK_TRUE(channel.ok());
+    CHECK_TRUE(*channel != nullptr);
+    return std::move(*channel);
+  }
+
+  // Waits for the `count`-th dial and gRPC's preface on it.
+  dmesh_qp_t* WaitForDial(size_t count) {
+    CHECK_EVENTUALLY(dmesh->Dials().size() == count);
+    const FakeDmesh::Dial dial = dmesh->Dials().back();
+    CHECK_EQ(dial.target, "greeter");
+    CHECK_EVENTUALLY(!dmesh->Posts(dial.qp).empty());
+    return dial.qp;
+  }
+
+  // `count` client connections ended, each by a prompt reset.
+  void CheckAborted(size_t count) {
+    CHECK_EVENTUALLY(dmesh->counts().destroys == count);
+    CHECK_EQ(dmesh->counts().aborts, count);
+    CHECK_EQ(runtime->stats().receive_credit_hold_dropped, uint64_t{0});
+    CHECK_EQ(runtime->stats().drain_budget_exhausted, uint64_t{0});
+  }
+
+  const std::shared_ptr<FakeDmesh> dmesh = std::make_shared<FakeDmesh>();
+  std::shared_ptr<DmeshRuntime> runtime;
+};
+
 void TestGrpcClientBridgeBuildsChannelFromNativeConnect() {
-  auto state = std::make_shared<FakeDmeshState>();
-  auto created = DmeshRuntime::Create(MakeFakeDmeshApiOps(state));
-  CHECK_TRUE(created.ok());
-  auto runtime = std::move(*created);
-  auto channel_result = CreateDmeshChannel(
-      runtime, "greeter",
-      ::grpc::InsecureChannelCredentials(), ::grpc::ChannelArguments());
-  CHECK_TRUE(channel_result.ok());
-  std::shared_ptr<::grpc::Channel> channel = std::move(*channel_result);
-  CHECK_TRUE(channel != nullptr);
-  CHECK_EQ(state->ClientQps().size(), size_t{0});
+  GrpcFixture fixture;
+  std::shared_ptr<::grpc::Channel> channel = fixture.CreateChannel();
+  CHECK_TRUE(fixture.dmesh->Dials().empty());
+  (void)channel->GetState(/*try_to_connect=*/true);
+  fixture.WaitForDial(1);
 
-  (void)channel->GetState(true);
-  CHECK_TRUE(state->WaitForClientQpCount(1, 2s));
-  dmesh_qp_t* qp = state->ClientQps().front();
-  CHECK_TRUE(state->WaitForPostCount(qp, 1, 2s));
-
-  // Copies share the DPUmesh channel owner. The native QP remains live until
-  // the final public reference is released, then closes independently of
-  // gRPC's deferred internal Endpoint cleanup.
-  std::shared_ptr<::grpc::Channel> channel_copy = channel;
+  // The native QP lives until the final public reference is released, then
+  // closes independently of gRPC's deferred endpoint cleanup.
+  std::shared_ptr<::grpc::Channel> copy = channel;
   channel.reset();
-  CHECK_EQ(state->destroy_count(), size_t{0});
-  channel_copy.reset();
-  CHECK_TRUE(state->WaitForDestroyCount(1, 2s));
-  CHECK_EQ(state->abort_count(), size_t{1});
-  runtime.reset();
+  CHECK_EQ(fixture.dmesh->counts().destroys, size_t{0});
+  copy.reset();
+  fixture.CheckAborted(1);
+}
+
+std::string AuthorityOf(const ::grpc::ChannelArguments& args) {
+  const grpc_channel_args c_args = args.c_channel_args();
+  for (size_t i = 0; i < c_args.num_args; ++i) {
+    const grpc_arg& arg = c_args.args[i];
+    if (std::strcmp(arg.key, GRPC_ARG_DEFAULT_AUTHORITY) == 0) {
+      CHECK_EQ(arg.type, GRPC_ARG_STRING);
+      return arg.value.string;
+    }
+  }
+  return "";
 }
 
 void TestGrpcAuthorityIsDefaultedButNeverOverwritten() {
   ::grpc::ChannelArguments defaulted;
   internal::SetDefaultAuthorityIfAbsent("greeter", &defaulted);
-  CHECK_EQ(StringChannelArgument(defaulted, GRPC_ARG_DEFAULT_AUTHORITY),
-           std::optional<std::string>("greeter"));
+  CHECK_EQ(AuthorityOf(defaulted), "greeter");
 
   ::grpc::ChannelArguments explicit_authority;
-  explicit_authority.SetString(GRPC_ARG_DEFAULT_AUTHORITY,
-                               "api.example.test");
+  explicit_authority.SetString(GRPC_ARG_DEFAULT_AUTHORITY, "api.example.test");
   internal::SetDefaultAuthorityIfAbsent("greeter", &explicit_authority);
-  CHECK_EQ(StringChannelArgument(explicit_authority,
-                                 GRPC_ARG_DEFAULT_AUTHORITY),
-           std::optional<std::string>("api.example.test"));
+  CHECK_EQ(AuthorityOf(explicit_authority), "api.example.test");
 }
 
 void TestGrpcClientReconnectCreatesFreshTargetedQp() {
-  auto state = std::make_shared<FakeDmeshState>();
-  auto created = DmeshRuntime::Create(MakeFakeDmeshApiOps(state));
-  CHECK_TRUE(created.ok());
-  auto runtime = std::move(*created);
-
+  GrpcFixture fixture;
   ::grpc::ChannelArguments args;
   args.SetInt(GRPC_ARG_INITIAL_RECONNECT_BACKOFF_MS, 10);
   args.SetInt(GRPC_ARG_MIN_RECONNECT_BACKOFF_MS, 10);
   args.SetInt(GRPC_ARG_MAX_RECONNECT_BACKOFF_MS, 10);
-  auto channel_result = CreateDmeshChannel(
-      runtime, "greeter", ::grpc::InsecureChannelCredentials(), args);
-  CHECK_TRUE(channel_result.ok());
-  std::shared_ptr<::grpc::Channel> channel = std::move(*channel_result);
-  CHECK_TRUE(channel != nullptr);
+  std::shared_ptr<::grpc::Channel> channel = fixture.CreateChannel(args);
+  (void)channel->GetState(/*try_to_connect=*/true);
 
-  (void)channel->GetState(true);
-  CHECK_TRUE(state->WaitForClientQpCount(1, 2s));
-  dmesh_qp_t* first = state->ClientQps().front();
-  const auto first_ready_deadline = std::chrono::steady_clock::now() + 2s;
-  while (std::chrono::steady_clock::now() < first_ready_deadline &&
-         !state->WaitForPostCount(first, 1, 10ms)) {
-    std::this_thread::sleep_for(1ms);
-  }
-  CHECK_TRUE(state->WaitForPostCount(first, 1, 100ms));
-
-  state->InjectFin(first);
-  const auto deadline = std::chrono::steady_clock::now() + 3s;
-  while (std::chrono::steady_clock::now() < deadline &&
-         !state->WaitForClientQpCount(2, 10ms)) {
-    std::this_thread::sleep_for(1ms);
-  }
-  CHECK_TRUE(state->WaitForClientQpCount(2, 100ms));
-  dmesh_qp_t* second = state->ClientQps().back();
-  CHECK_TRUE(state->WaitForPostCount(second, 1, 2s));
-  const auto targets = state->ClientTargets();
-  CHECK_EQ(targets.size(), size_t{2});
-  CHECK_EQ(targets[0], std::string("greeter"));
-  CHECK_EQ(targets[1], std::string("greeter"));
+  dmesh_qp_t* const first = fixture.WaitForDial(1);
+  fixture.dmesh->InjectEvent(first, DMESH_EVENT_RECV_FIN);
+  fixture.WaitForDial(2);
 
   channel.reset();
-  CHECK_TRUE(state->WaitForDestroyCount(2, 2s));
-  // The first Endpoint was abandoned after remote EOF and the second by the
-  // public Channel: both client-side terminal paths are prompt resets.
-  CHECK_EQ(state->abort_count(), size_t{2});
-  runtime.reset();
+  fixture.CheckAborted(2);
 }
 
 void TestGrpcChannelChurnKeepsOneRuntime() {
-  auto state = std::make_shared<FakeDmeshState>();
-  auto created = DmeshRuntime::Create(MakeFakeDmeshApiOps(state));
-  CHECK_TRUE(created.ok());
-  auto runtime = std::move(*created);
-
   constexpr size_t kCycles = 10;
-  for (size_t cycle = 0; cycle < kCycles; ++cycle) {
-    auto channel_result = CreateDmeshChannel(
-        runtime, "greeter", ::grpc::InsecureChannelCredentials(),
-        ::grpc::ChannelArguments());
-    CHECK_TRUE(channel_result.ok());
-    std::shared_ptr<::grpc::Channel> channel = std::move(*channel_result);
-    (void)channel->GetState(true);
-    CHECK_TRUE(state->WaitForClientQpCount(cycle + 1, 2s));
-    dmesh_qp_t* qp = state->ClientQps().back();
-    CHECK_TRUE(state->WaitForPostCount(qp, 1, 2s));
-
+  GrpcFixture fixture;
+  for (size_t cycle = 1; cycle <= kCycles; ++cycle) {
+    std::shared_ptr<::grpc::Channel> channel = fixture.CreateChannel();
+    (void)channel->GetState(/*try_to_connect=*/true);
+    fixture.WaitForDial(cycle);
     channel.reset();
-    CHECK_TRUE(state->WaitForDestroyCount(cycle + 1, 2s));
-    CHECK_EQ(state->abort_count(), cycle + 1);
-    CHECK_EQ(runtime->stats().receive_credit_hold_dropped, uint64_t{0});
-    CHECK_EQ(runtime->stats().drain_budget_exhausted, uint64_t{0});
+    fixture.CheckAborted(cycle);
   }
-
-  CHECK_EQ(state->destroy_count(), kCycles);
-
-  const auto targets = state->ClientTargets();
-  CHECK_EQ(targets.size(), kCycles);
-  for (const auto& target : targets) CHECK_EQ(target, std::string("greeter"));
-  runtime.reset();
-  CHECK_TRUE(state->WaitForChannelDestroyCount(1, 45s));
-  CHECK_EQ(state->channel_destroy_count(), size_t{1});
+  // gRPC drops the channels, and with them the runtime, on its own schedule.
+  fixture.runtime.reset();
+  CHECK_TRUE(WaitFor(
+      [&] { return fixture.dmesh->counts().channel_destroys == 1; }, 45s));
 }
 
 void TestConcurrentGrpcChannelsSameServiceCloseIndependently() {
-  auto state = std::make_shared<FakeDmeshState>();
-  auto created = DmeshRuntime::Create(MakeFakeDmeshApiOps(state));
-  CHECK_TRUE(created.ok());
-  auto runtime = std::move(*created);
-
   constexpr size_t kChannels = 4;
+  GrpcFixture fixture;
   std::vector<std::shared_ptr<::grpc::Channel>> channels;
-  channels.reserve(kChannels);
-  for (size_t i = 0; i < kChannels; ++i) {
-    auto channel_result = CreateDmeshChannel(
-        runtime, "greeter", ::grpc::InsecureChannelCredentials(),
-        ::grpc::ChannelArguments());
-    CHECK_TRUE(channel_result.ok());
-    channels.push_back(std::move(*channel_result));
-    (void)channels.back()->GetState(true);
+  for (size_t i = 1; i <= kChannels; ++i) {
+    channels.push_back(fixture.CreateChannel());
+    (void)channels.back()->GetState(/*try_to_connect=*/true);
   }
-  CHECK_TRUE(state->WaitForClientQpCount(kChannels, 2s));
-  const auto qps = state->ClientQps();
-  CHECK_EQ(qps.size(), kChannels);
-  for (dmesh_qp_t* qp : qps) {
-    CHECK_TRUE(state->WaitForPostCount(qp, 1, 2s));
+  CHECK_EVENTUALLY(fixture.dmesh->Dials().size() == kChannels);
+  for (const FakeDmesh::Dial& dial : fixture.dmesh->Dials()) {
+    CHECK_EVENTUALLY(!fixture.dmesh->Posts(dial.qp).empty());
   }
 
   channels[1].reset();
-  CHECK_TRUE(state->WaitForDestroyCount(1, 2s));
-  CHECK_EQ(state->abort_count(), size_t{1});
-  for (size_t i = 0; i < channels.size(); ++i) {
-    if (i != 1) CHECK_TRUE(channels[i] != nullptr);
-  }
-
+  fixture.CheckAborted(1);
   channels.clear();
-  CHECK_TRUE(state->WaitForDestroyCount(kChannels, 2s));
-  CHECK_EQ(state->abort_count(), kChannels);
-  CHECK_EQ(state->destroy_count(), kChannels);
-  CHECK_EQ(runtime->stats().receive_credit_hold_dropped, uint64_t{0});
-  CHECK_EQ(runtime->stats().drain_budget_exhausted, uint64_t{0});
-  runtime.reset();
+  fixture.CheckAborted(kChannels);
 }
-
-// The fake channel, like the native one, refuses to go while a QP is live.
-void TestRuntimeDestroysQpsBeforeChannel() {
-  ManualExecutor callbacks;
-  auto state = std::make_shared<FakeDmeshState>();
-  auto created = DmeshRuntime::Create(MakeFakeDmeshApiOps(state), UnownedExecutor(&callbacks));
-  CHECK_TRUE(created.ok());
-  auto runtime = std::move(*created);
-  std::optional<DmeshReactor::ConnectedTransport> connected;
-  runtime->Connect(
-      "greeter",
-      [&connected](absl::StatusOr<DmeshReactor::ConnectedTransport> result) {
-        if (result.ok()) connected.emplace(std::move(*result));
-      });
-  CHECK_TRUE(callbacks.WaitForSize(1, 2s));
-  callbacks.RunAll();
-  CHECK_TRUE(connected.has_value());
-  runtime.reset();
-  CHECK_EQ(state->destroy_count(), size_t{1});
-  CHECK_EQ(state->channel_destroy_count(), size_t{1});
-}
-
-void TestRuntimeRoundRobinsAcrossReactors() {
-  ManualExecutor callbacks;
-  auto state = std::make_shared<FakeDmeshState>();
-  DmeshRuntime::Options options;
-  options.reactor_count = 2;
-  auto created = DmeshRuntime::Create(MakeFakeDmeshApiOps(state), UnownedExecutor(&callbacks),
-                                      options);
-  CHECK_TRUE(created.ok());
-  auto runtime = std::move(*created);
-
-  std::vector<DmeshReactor::ConnectedTransport> transports;
-  std::vector<absl::Status> errors;
-  for (int i = 0; i < 2; ++i) {
-    runtime->Connect(
-        "greeter",
-        [&transports, &errors](
-            absl::StatusOr<DmeshReactor::ConnectedTransport> result) {
-          if (result.ok()) {
-            transports.push_back(std::move(*result));
-          } else {
-            errors.push_back(result.status());
-          }
-        });
-  }
-
-  CHECK_TRUE(callbacks.WaitForSize(2, 2s));
-  callbacks.RunAll();
-  CHECK_TRUE(errors.empty());
-  CHECK_EQ(transports.size(), size_t{2});
-  const auto qps = state->ClientQps();
-  CHECK_EQ(qps.size(), size_t{2});
-  std::thread::id first, second;
-  CHECK_TRUE(state->WaitForPollThread(qps[0], 2s, &first));
-  CHECK_TRUE(state->WaitForPollThread(qps[1], 2s, &second));
-  CHECK_TRUE(first != second);
-
-  transports.clear();
-  CHECK_TRUE(state->WaitForDestroyCount(2, 2s));
-  runtime.reset();
-  CHECK_EQ(state->channel_destroy_count(), size_t{1});
-  CHECK_EQ(state->poll_thread_violation_count(), size_t{0});
-}
-
-// The first reactor accepts; the streams it accepts are spread like dials.
-void TestRuntimeRoundRobinsInboundAcrossReactors() {
-  ManualExecutor callbacks;
-  auto state = std::make_shared<FakeDmeshState>();
-  DmeshRuntime::Options options;
-  options.reactor_count = 2;
-  auto created = DmeshRuntime::Create(MakeFakeDmeshApiOps(state),
-                                      UnownedExecutor(&callbacks), options);
-  CHECK_TRUE(created.ok());
-  auto runtime = std::move(*created);
-
-  std::vector<DmeshReactor::ConnectedTransport> accepted;
-  CHECK_TRUE(runtime
-                 ->SetAcceptCallback(
-                     [&accepted](DmeshReactor::ConnectedTransport transport) {
-                       accepted.push_back(std::move(transport));
-                     })
-                 .ok());
-  dmesh_qp_t* first_qp = state->InjectConnectionRequest("one");
-  dmesh_qp_t* second_qp = state->InjectConnectionRequest("two");
-  CHECK_TRUE(callbacks.WaitForSize(2, 2s));
-  callbacks.RunAll();
-  CHECK_EQ(accepted.size(), size_t{2});
-  std::thread::id first, second;
-  CHECK_TRUE(state->WaitForPollThread(first_qp, 2s, &first));
-  CHECK_TRUE(state->WaitForPollThread(second_qp, 2s, &second));
-  CHECK_TRUE(first != second);
-
-  accepted.clear();
-  CHECK_TRUE(state->WaitForDestroyCount(2, 2s));
-  runtime.reset();
-  CHECK_EQ(state->channel_destroy_count(), size_t{1});
-  CHECK_EQ(state->poll_thread_violation_count(), size_t{0});
-}
-
-void TestConcurrentConnectUsesMpscCommandQueues() {
-  ManualExecutor callbacks;
-  auto state = std::make_shared<FakeDmeshState>();
-  DmeshRuntime::Options options;
-  options.reactor_count = 4;
-  auto created = DmeshRuntime::Create(MakeFakeDmeshApiOps(state), UnownedExecutor(&callbacks),
-                                      options);
-  CHECK_TRUE(created.ok());
-  auto runtime = std::move(*created);
-
-  constexpr int kConnections = 16;
-  std::vector<DmeshReactor::ConnectedTransport> transports;
-  std::vector<absl::Status> errors;
-  std::vector<std::thread> callers;
-  callers.reserve(kConnections);
-  for (int i = 0; i < kConnections; ++i) {
-    callers.emplace_back([&runtime, &transports, &errors] {
-      runtime->Connect(
-          "greeter",
-          [&transports, &errors](
-              absl::StatusOr<DmeshReactor::ConnectedTransport> result) {
-            if (result.ok()) {
-              transports.push_back(std::move(*result));
-            } else {
-              errors.push_back(result.status());
-            }
-          });
-    });
-  }
-  for (auto& caller : callers) caller.join();
-
-  CHECK_TRUE(callbacks.WaitForSize(kConnections, 2s));
-  callbacks.RunAll();
-  CHECK_TRUE(errors.empty());
-  CHECK_EQ(transports.size(), size_t{kConnections});
-  CHECK_EQ(state->ClientQps().size(), size_t{kConnections});
-
-  transports.clear();
-  CHECK_TRUE(state->WaitForDestroyCount(kConnections, 2s));
-  runtime.reset();
-  CHECK_EQ(state->channel_destroy_count(), size_t{1});
-  CHECK_EQ(state->poll_thread_violation_count(), size_t{0});
-}
-
-struct TestCase {
-  const char* name;
-  void (*run)();
-};
 
 }  // namespace
 }  // namespace dpumesh::grpc::testing
@@ -1130,15 +655,10 @@ struct TestCase {
 int main() {
   using namespace dpumesh::grpc::testing;
   grpc_init();
-  const TestCase tests[] = {
-      {"TX copies and splits across posts",
-       TestTxCopiesAndSplitsAcrossPosts},
-      {"TX EAGAIN retries from event",
-       TestTxEagainRetriesFromEvent},
+  const int status = RunTests({
+      {"TX copies and splits across posts", TestTxCopiesAndSplitsAcrossPosts},
+      {"TX EAGAIN retries from event", TestTxEagainRetriesFromEvent},
       {"RX copies before releasing credit", TestRxCopiesBeforeReleasingCredit},
-      {"write completes synchronously", TestWriteCompletesSynchronously},
-      {"write boundary leaves physical batching to library",
-       TestWriteBoundaryLeavesPhysicalBatchingToLibrary},
       {"async TX error fails and closes endpoint",
        TestAsyncTxErrorFailsAndClosesEndpoint},
       {"receive above high water holds credit until read",
@@ -1154,12 +674,11 @@ int main() {
       {"post failure closes endpoint", TestPostFailureFailsEndpointAndClosesQp},
       {"close cancels permanently blocked write",
        TestCloseCancelsPermanentlyBlockedWrite},
-      {"peer FIN fails a parked write",
-       TestPeerFinFailsParkedWrite},
+      {"peer FIN fails a parked write", TestPeerFinFailsParkedWrite},
       {"alloc backpressure after peer FIN fails write",
        TestAllocBackpressureAfterPeerFinFailsWrite},
-      {"large write completes across pump yields",
-       TestLargeWriteCompletesAcrossPumpYields},
+      {"large write completes across pump passes",
+       TestLargeWriteCompletesAcrossPumpPasses},
       {"QP poll failure closes connection",
        TestQpPollFailureFailsAndClosesConnection},
       {"reactor count follows DPUMESH_REACTORS",
@@ -1170,6 +689,12 @@ int main() {
        TestUnownedConnectionIsDestroyedAndItsReceiveReclaimed},
       {"inbound connection becomes endpoint transport",
        TestInboundConnectionIsAcceptedAndBecomesEndpointTransport},
+      {"runtime destroys QPs before channel",
+       TestRuntimeDestroysQpsBeforeChannel},
+      {"runtime round-robins reactors", TestRuntimeRoundRobinsAcrossReactors},
+      {"runtime round-robins inbound streams",
+       TestRuntimeRoundRobinsInboundAcrossReactors},
+      {"concurrent connects", TestConcurrentConnects},
       {"gRPC server bridge injects accepted endpoint",
        TestGrpcServerBridgeInjectsAcceptedEndpoint},
       {"gRPC client bridge builds channel",
@@ -1182,25 +707,7 @@ int main() {
        TestGrpcChannelChurnKeepsOneRuntime},
       {"concurrent same-service gRPC channels close independently",
        TestConcurrentGrpcChannelsSameServiceCloseIndependently},
-      {"runtime destroys QPs before channel",
-       TestRuntimeDestroysQpsBeforeChannel},
-      {"runtime round-robins reactors", TestRuntimeRoundRobinsAcrossReactors},
-      {"runtime round-robins inbound streams",
-       TestRuntimeRoundRobinsInboundAcrossReactors},
-      {"concurrent connect uses MPSC queues",
-       TestConcurrentConnectUsesMpscCommandQueues},
-  };
-
-  int failures = 0;
-  for (const auto& test : tests) {
-    try {
-      test.run();
-      std::cout << "PASS: " << test.name << '\n';
-    } catch (const TestFailure& failure) {
-      ++failures;
-      std::cerr << "FAIL: " << test.name << ": " << failure.message << '\n';
-    }
-  }
+  });
   grpc_shutdown_blocking();
-  return failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
+  return status;
 }

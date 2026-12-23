@@ -17,13 +17,12 @@ func TestMuxProbeHoldsOneRPCAndVerifiesIndependentDestination(t *testing.T) {
 	gate := filepath.Join(t.TempDir(), "release")
 	serve := func(m muxConfig, signal chan struct{}) dialer {
 		listener := bufconn.Listen(1024 * 1024)
-		server := grpc.NewServer(grpc.ForceServerCodec(rawCodec{}), grpc.UnaryInterceptor(func(ctx context.Context, req any, info *grpc.UnaryServerInfo, next grpc.UnaryHandler) (any, error) {
+		server := newServer(grpc.UnaryInterceptor(func(ctx context.Context, req any, info *grpc.UnaryServerInfo, next grpc.UnaryHandler) (any, error) {
 			if signal != nil {
 				close(signal)
 			}
 			return m.intercept(ctx, req, info, next)
 		}))
-		server.RegisterService(&service, echoServer{})
 		go server.Serve(listener)
 		t.Cleanup(func() { server.Stop(); listener.Close() })
 		return func(ctx context.Context) (net.Conn, error) { return listener.DialContext(ctx) }

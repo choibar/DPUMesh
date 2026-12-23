@@ -4,6 +4,7 @@ import (
 	"context"
 	"net"
 	"net/url"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -101,10 +102,10 @@ func TestDialRejectsMalformedAddress(t *testing.T) {
 	}
 }
 
-func TestDialAddressStripsStreamPrefix(t *testing.T) {
+func TestStreamTargetStripsPrefix(t *testing.T) {
 	for in, want := range map[string]string{"10.0.0.1:80": "10.0.0.1:80", "conn/3/10.0.0.1:80": "10.0.0.1:80"} {
-		if got, err := dialAddress(in); err != nil || got != want {
-			t.Errorf("dialAddress(%q) = %q, %v; want %q", in, got, err, want)
+		if got, err := streamTarget(in); err != nil || got != want {
+			t.Errorf("streamTarget(%q) = %q, %v; want %q", in, got, err, want)
 		}
 	}
 }
@@ -143,7 +144,7 @@ func (f *fakeCC) addrs() []string {
 func build(t *testing.T, target string) (*fakeCC, resolver.Resolver) {
 	t.Helper()
 	cc := &fakeCC{}
-	r, err := scaleBuilder{}.Build(resolver.Target{URL: *mustURL(t, "dmesh:///"+target)}, cc, resolver.BuildOptions{})
+	r, err := scaleBuilder{Scheme}.Build(resolver.Target{URL: *mustURL(t, "dmesh:///"+target)}, cc, resolver.BuildOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -159,18 +160,6 @@ func mustURL(t *testing.T, s string) *url.URL {
 	return u
 }
 
-func equal(a, b []string) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := range a {
-		if a[i] != b[i] {
-			return false
-		}
-	}
-	return true
-}
-
 // Every ClientConn of a target follows its SCALE, one built later starts at
 // the current count, an older SCALE changes nothing, and a closed resolver no
 // longer counts.
@@ -180,7 +169,7 @@ func TestScaleAppliesToEveryClientOfTarget(t *testing.T) {
 	b, rb := build(t, target)
 	other, ro := build(t, "10.9.0.2:8080")
 	defer ro.Close()
-	if got := a.addrs(); !equal(got, []string{target}) {
+	if got := a.addrs(); !slices.Equal(got, []string{target}) {
 		t.Fatalf("initial addresses %v", got)
 	}
 	if n := applyScale(target, 3, 10); n != 2 {
@@ -188,32 +177,55 @@ func TestScaleAppliesToEveryClientOfTarget(t *testing.T) {
 	}
 	want := []string{target, "conn/1/" + target, "conn/2/" + target}
 	for _, cc := range []*fakeCC{a, b} {
-		if got := cc.addrs(); !equal(got, want) {
+		if got := cc.addrs(); !slices.Equal(got, want) {
 			t.Fatalf("after SCALE 3: %v, want %v", got, want)
 		}
 	}
-	if got := other.addrs(); !equal(got, []string{"10.9.0.2:8080"}) {
+	if got := other.addrs(); !slices.Equal(got, []string{"10.9.0.2:8080"}) {
 		t.Fatalf("another target changed: %v", got)
 	}
 	if n := applyScale(target, 1, 9); n != 2 {
 		t.Fatalf("stale SCALE reported %d clients", n)
 	}
-	if got := a.addrs(); !equal(got, want) {
+	if got := a.addrs(); !slices.Equal(got, want) {
 		t.Fatalf("stale SCALE applied: %v", got)
 	}
 	late, rl := build(t, target)
 	defer rl.Close()
-	if got := late.addrs(); !equal(got, want) {
+	if got := late.addrs(); !slices.Equal(got, want) {
 		t.Fatalf("late client starts at %v, want %v", got, want)
 	}
 	rb.Close()
 	if n := applyScale(target, 1, 11); n != 2 {
 		t.Fatalf("after one close applied to %d clients, want 2", n)
 	}
-	if got := a.addrs(); !equal(got, []string{target}) {
+	if got := a.addrs(); !slices.Equal(got, []string{target}) {
 		t.Fatalf("after SCALE 1: %v", got)
 	}
 	ra.Close()
+}
+
+// A static target scales each listed VIP on its own and marks its streams with
+// the VIP, which vipPicker groups them by.
+func TestStaticTargetScalesEachVIP(t *testing.T) {
+	cc := &fakeCC{}
+	target := resolver.Target{URL: *mustURL(t, "static:///10.9.1.1:80,10.9.1.2:80,10.9.1.1:80")}
+	r, err := scaleBuilder{staticScheme}.Build(target, cc, resolver.BuildOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	if n := applyScale("10.9.1.2:80", 2, 1); n != 1 {
+		t.Fatalf("applied to %d clients, want 1", n)
+	}
+	if got, want := cc.addrs(), []string{"10.9.1.1:80", "10.9.1.2:80", "conn/1/10.9.1.2:80"}; !slices.Equal(got, want) {
+		t.Fatalf("addresses %v, want %v", got, want)
+	}
+	for _, address := range cc.states[len(cc.states)-1].Addresses {
+		if vip, _ := streamTarget(address.Addr); address.ServerName != vip {
+			t.Fatalf("address %s is marked with VIP %q", address.Addr, address.ServerName)
+		}
+	}
 }
 
 // Over a real gRPC client: SCALE 2 opens a second connection and round_robin
@@ -221,10 +233,10 @@ func TestScaleAppliesToEveryClientOfTarget(t *testing.T) {
 func TestScaleSpreadsRPCsOverStreams(t *testing.T) {
 	addr, peers := healthServer(t)
 	cc, err := grpc.NewClient("dmesh:///"+addr,
-		grpc.WithResolvers(scaleBuilder{}),
+		grpc.WithResolvers(scaleBuilder{Scheme}),
 		grpc.WithTransportCredentials(insecure.NewCredentials()),
 		grpc.WithContextDialer(func(ctx context.Context, a string) (net.Conn, error) {
-			a, err := dialAddress(a)
+			a, err := streamTarget(a)
 			if err != nil {
 				return nil, err
 			}

@@ -34,7 +34,7 @@ class ChannelHoldTest {
     CountDownLatch closed = new CountDownLatch(1);
 
     Channel listener = new ServerBootstrap()
-        .group(DpumeshGrpc.group())
+        .group(DpumeshGrpc.SharedGroup.INSTANCE)
         .channel(DpumeshServerChannel.class)
         .childOption(ChannelOption.AUTO_READ, false)
         .childHandler(new ChannelInitializer<Channel>() {
@@ -67,7 +67,7 @@ class ChannelHoldTest {
         .bind(new DpumeshAddress("raw.test:1")).sync().channel();
     try {
       Channel client = new Bootstrap()
-          .group(DpumeshGrpc.group())
+          .group(DpumeshGrpc.SharedGroup.INSTANCE)
           .channel(DpumeshChannel.class)
           .handler(new ChannelInboundHandlerAdapter())
           .connect(new DpumeshAddress("raw.test:1")).sync().channel();

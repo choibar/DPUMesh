@@ -14,7 +14,6 @@ internal sealed class NativeStream : IDuplexPipe, IAsyncDisposable
     // endpoint does, so a slow reader stops the peer instead of queueing.
     private const long PauseThreshold = 1024 * 1024;
     private const long ResumeThreshold = 512 * 1024;
-    private const int EPIPE = 32;
 
     private static readonly unsafe Native.Callbacks* s_callbacks = CreateCallbacks();
 
@@ -27,14 +26,14 @@ internal sealed class NativeStream : IDuplexPipe, IAsyncDisposable
         readerScheduler: PipeScheduler.ThreadPool, writerScheduler: PipeScheduler.ThreadPool,
         useSynchronizationContext: false));
 
-    // Guards the input writer, which the reactor thread and flush
-    // continuations share. Held from recv_alloc until recv on the reactor
-    // thread, while the native side fills the pinned memory.
-    private readonly object _rxLock = new();
-    private MemoryHandle _rxPin;
-    private unsafe void* _scratch;
-    private bool _flushPending;
-    private bool _inputDone;
+    // Guards the input writer and the fields below, which the reactor thread
+    // and flush continuations share. Held from recv_alloc until recv on the
+    // reactor thread, while the native side fills the pinned memory.
+    private readonly object _inputLock = new();
+    private MemoryHandle _receivePin;
+    private unsafe void* _discarded; // where bytes nobody reads land
+    private bool _flushPending; // the reader is behind; credit is withheld
+    private bool _inputCompleted;
 
     // Guards the native handle: every call on it, and its close.
     private readonly object _handleLock = new();
@@ -49,12 +48,12 @@ internal sealed class NativeStream : IDuplexPipe, IAsyncDisposable
     {
         _handle = handle;
         var self = GCHandle.Alloc(this);
-        var rc = Native.StreamBind(handle, s_callbacks, GCHandle.ToIntPtr(self));
-        if (rc != 0)
+        var result = Native.StreamBind(handle, s_callbacks, GCHandle.ToIntPtr(self));
+        if (result != 0)
         {
             self.Free();
             Native.StreamAbort(handle);
-            throw new IOException($"dms_stream_bind failed: errno {-rc}");
+            throw new IOException($"dms_stream_bind failed: errno {-result}");
         }
         _pump = Task.Run(PumpAsync);
     }
@@ -104,38 +103,39 @@ internal sealed class NativeStream : IDuplexPipe, IAsyncDisposable
         }
         await reader.CompleteAsync(error).ConfigureAwait(false);
         CloseNative(abort: error != null);
-        lock (_rxLock) CompleteInput(error);
+        lock (_inputLock) CompleteInput(error);
     }
 
     private async ValueTask WriteAsync(ReadOnlyMemory<byte> data)
     {
         while (!data.IsEmpty)
         {
-            var n = WriteSome(data.Span);
-            if (n > 0)
+            var written = WriteSome(data.Span);
+            if (written > 0)
             {
-                data = data.Slice((int)n);
+                data = data.Slice((int)written);
                 continue;
             }
-            if (n != -Native.EAGAIN)
+            if (written != -Native.EAGAIN)
             {
                 throw Volatile.Read(ref _failure)
-                    ?? new IOException($"DPUMesh write failed: errno {-n}");
+                    ?? new IOException($"DPUMesh write failed: errno {-written}");
             }
-            // Each EAGAIN arms one TX_READY; a stale wake only retries.
+            // One writable event follows; a stale one only retries.
             await _writable.WaitAsync().ConfigureAwait(false);
             if (Volatile.Read(ref _failure) is { } failure) throw failure;
         }
     }
 
-    private unsafe nint WriteSome(ReadOnlySpan<byte> span)
+    // Returns the count accepted, or a negative errno value.
+    private unsafe nint WriteSome(ReadOnlySpan<byte> data)
     {
         lock (_handleLock)
         {
-            if (_handle == IntPtr.Zero) return -EPIPE;
-            fixed (byte* p = span)
+            if (_handle == IntPtr.Zero) return -Native.EPIPE;
+            fixed (byte* bytes = data)
             {
-                return Native.StreamWrite(_handle, p, (nuint)span.Length);
+                return Native.StreamWrite(_handle, bytes, (nuint)data.Length);
             }
         }
     }
@@ -144,11 +144,10 @@ internal sealed class NativeStream : IDuplexPipe, IAsyncDisposable
     {
         lock (_handleLock)
         {
-            var handle = _handle;
-            if (handle == IntPtr.Zero) return;
+            if (_handle == IntPtr.Zero) return;
+            if (abort) Native.StreamAbort(_handle);
+            else Native.StreamClose(_handle);
             _handle = IntPtr.Zero;
-            if (abort) Native.StreamAbort(handle);
-            else Native.StreamClose(handle);
         }
         _closed.Cancel();
     }
@@ -156,20 +155,20 @@ internal sealed class NativeStream : IDuplexPipe, IAsyncDisposable
     private void Fail(Exception error)
     {
         Interlocked.CompareExchange(ref _failure, error, null);
-        lock (_rxLock) CompleteInput(error);
+        lock (_inputLock) CompleteInput(error);
         _writable.Release();
         _output.Reader.CancelPendingRead();
     }
 
-    // Requires _rxLock.
+    // Requires _inputLock.
     private void CompleteInput(Exception? error)
     {
-        if (_inputDone) return;
-        _inputDone = true;
+        if (_inputCompleted) return;
+        _inputCompleted = true;
         _input.Writer.Complete(error);
     }
 
-    // Requires _rxLock. Publishes the bytes advanced while a flush was held.
+    // Requires _inputLock. The credit withheld meanwhile returns in OnFlushed.
     private void AwaitFlush(ValueTask<FlushResult> flush)
     {
         _flushPending = true;
@@ -180,10 +179,11 @@ internal sealed class NativeStream : IDuplexPipe, IAsyncDisposable
 
     private void OnFlushed()
     {
-        lock (_rxLock)
+        lock (_inputLock)
         {
-            if (!_inputDone)
+            if (!_inputCompleted)
             {
+                // Publishes the bytes that arrived during the last flush.
                 var flush = _input.Writer.FlushAsync();
                 if (!flush.IsCompleted)
                 {
@@ -200,59 +200,58 @@ internal sealed class NativeStream : IDuplexPipe, IAsyncDisposable
         }
     }
 
-    private static NativeStream From(IntPtr ctx) => (NativeStream)GCHandle.FromIntPtr(ctx).Target!;
+    private static NativeStream StreamOf(IntPtr ctx) => (NativeStream)GCHandle.FromIntPtr(ctx).Target!;
 
     private static unsafe Native.Callbacks* CreateCallbacks()
     {
-        var cb = (Native.Callbacks*)NativeMemory.Alloc((nuint)sizeof(Native.Callbacks));
-        cb->RecvAlloc = &OnRecvAlloc;
-        cb->Recv = &OnRecv;
-        cb->Writable = &OnWritable;
-        cb->Eof = &OnEof;
-        cb->Error = &OnError;
-        cb->Released = &OnReleased;
-        return cb;
+        var callbacks = (Native.Callbacks*)NativeMemory.Alloc((nuint)sizeof(Native.Callbacks));
+        callbacks->RecvAlloc = &OnRecvAlloc;
+        callbacks->Recv = &OnRecv;
+        callbacks->Writable = &OnWritable;
+        callbacks->Eof = &OnEof;
+        callbacks->Error = &OnError;
+        callbacks->Released = &OnReleased;
+        return callbacks;
     }
 
     [UnmanagedCallersOnly]
-    private static unsafe IntPtr OnRecvAlloc(IntPtr ctx, nuint len)
+    private static unsafe IntPtr OnRecvAlloc(IntPtr ctx, nuint length)
     {
-        var self = From(ctx);
-        Monitor.Enter(self._rxLock);
+        var self = StreamOf(ctx);
+        Monitor.Enter(self._inputLock);
         try
         {
-            if (self._inputDone)
+            if (self._inputCompleted)
             {
-                // Nobody reads any more; the bytes are dropped in OnRecv.
-                self._scratch = NativeMemory.Alloc(len);
-                return (IntPtr)self._scratch;
+                self._discarded = NativeMemory.Alloc(length);
+                return (IntPtr)self._discarded;
             }
-            var memory = self._input.Writer.GetMemory(checked((int)len));
-            self._rxPin = memory.Pin();
-            return (IntPtr)self._rxPin.Pointer;
+            var memory = self._input.Writer.GetMemory((int)length);
+            self._receivePin = memory.Pin();
+            return (IntPtr)self._receivePin.Pointer;
         }
         catch
         {
-            Monitor.Exit(self._rxLock);
+            Monitor.Exit(self._inputLock);
             return IntPtr.Zero;
         }
     }
 
     [UnmanagedCallersOnly]
-    private static unsafe int OnRecv(IntPtr ctx, IntPtr buf, nuint len)
+    private static unsafe int OnRecv(IntPtr ctx, IntPtr buffer, nuint length)
     {
-        var self = From(ctx);
+        var self = StreamOf(ctx);
         try
         {
-            if (self._scratch != null)
+            if (self._discarded != null)
             {
-                NativeMemory.Free(self._scratch);
-                self._scratch = null;
+                NativeMemory.Free(self._discarded);
+                self._discarded = null;
                 return Native.RecvOk;
             }
-            self._rxPin.Dispose();
+            self._receivePin.Dispose();
             var writer = self._input.Writer;
-            writer.Advance((int)len);
+            writer.Advance((int)length);
             if (self._flushPending) return Native.RecvHold;
             var flush = writer.FlushAsync();
             if (flush.IsCompleted)
@@ -269,14 +268,14 @@ internal sealed class NativeStream : IDuplexPipe, IAsyncDisposable
         }
         finally
         {
-            Monitor.Exit(self._rxLock);
+            Monitor.Exit(self._inputLock);
         }
     }
 
     [UnmanagedCallersOnly]
     private static void OnWritable(IntPtr ctx)
     {
-        try { From(ctx)._writable.Release(); } catch { }
+        try { StreamOf(ctx)._writable.Release(); } catch { }
     }
 
     [UnmanagedCallersOnly]
@@ -284,8 +283,8 @@ internal sealed class NativeStream : IDuplexPipe, IAsyncDisposable
     {
         try
         {
-            var self = From(ctx);
-            lock (self._rxLock) self.CompleteInput(null);
+            var self = StreamOf(ctx);
+            lock (self._inputLock) self.CompleteInput(null);
         }
         catch { }
     }
@@ -296,7 +295,7 @@ internal sealed class NativeStream : IDuplexPipe, IAsyncDisposable
         try
         {
             var text = Marshal.PtrToStringUTF8(message);
-            From(ctx).Fail(new IOException($"DPUMesh stream failed: {text} (errno {err})"));
+            StreamOf(ctx).Fail(new IOException($"DPUMesh stream failed: {text} (errno {err})"));
         }
         catch { }
     }

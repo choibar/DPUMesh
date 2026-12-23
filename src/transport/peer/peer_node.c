@@ -6,7 +6,7 @@
 #include "peer_p2c.h"
 #include "peer_node_carrier.h"
 #include "peer_write_imm_dpa.h"
-#include "../common/dpa_runtime.h"
+#include "../dpu/dpa_runtime.h"
 
 #include <arpa/inet.h>
 #include <doca_dev.h>
@@ -59,7 +59,7 @@ int peer_node_remote(uint32_t ip, uint16_t port)
     const struct dmesh_topology_tables *t = peer_authority_tables(v);
     int result = 0;
     for (size_t i = 0; t && i < t->pod_count; ++i) {
-        if (htonl(t->pods[i].ip_be) != ip || !strcmp(t->pods[i].node_name, route_node->name)) continue;
+        if (htonl(t->pods[i].ip) != ip || !strcmp(t->pods[i].node_name, route_node->name)) continue;
         result = -1;
         for (size_t e = 0; e < t->endpoint_count; ++e)
             if (t->endpoints[e].pod == i && t->services[t->endpoints[e].service].port == port) {
@@ -78,8 +78,8 @@ int peer_node_managed(uint32_t ip)
     struct peer_authority_view *v=route_node?peer_authority_acquire(route_node->authority):NULL;
     const struct dmesh_topology_tables *t=peer_authority_tables(v);
     int result=0;
-    for(size_t i=0;t && i<t->pod_count;i++) result |= htonl(t->pods[i].ip_be)==ip;
-    for(size_t i=0;t && i<t->service_count;i++) result |= htonl(t->services[i].cluster_ip_be)==ip;
+    for(size_t i=0;t && i<t->pod_count;i++) result |= htonl(t->pods[i].ip)==ip;
+    for(size_t i=0;t && i<t->service_count;i++) result |= htonl(t->services[i].cluster_ip)==ip;
     peer_authority_release(v);
     pthread_mutex_unlock(&route_lock);
     return result;

@@ -6,7 +6,6 @@ import (
 	"errors"
 	"log"
 	"net"
-	"strconv"
 	"sync"
 	"time"
 )
@@ -19,8 +18,8 @@ import (
 // the server's first bytes already here.
 
 const (
-	spareSetup = 2 * time.Second  // dial + first server bytes
-	spareTTL   = 10 * time.Second // an untaken spare is closed after this
+	spareSetupTimeout = 2 * time.Second  // each of the dial and the server's first bytes
+	spareLifetime     = 10 * time.Second // an untaken spare is closed after this
 )
 
 var http2Preface = []byte("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n")
@@ -34,16 +33,16 @@ type spare struct {
 // swallows the preface the application writes again, which the spare sent.
 type spareConn struct {
 	net.Conn
-	mu     sync.Mutex
-	prefix []byte
-	skip   []byte
+	mu            sync.Mutex
+	unreadPrefix  []byte
+	unsentPreface []byte // what the application has still to repeat
 }
 
 func (s *spareConn) Read(p []byte) (int, error) {
 	s.mu.Lock()
-	if len(s.prefix) != 0 {
-		n := copy(p, s.prefix)
-		s.prefix = s.prefix[n:]
+	if len(s.unreadPrefix) != 0 {
+		n := copy(p, s.unreadPrefix)
+		s.unreadPrefix = s.unreadPrefix[n:]
 		s.mu.Unlock()
 		return n, nil
 	}
@@ -53,95 +52,99 @@ func (s *spareConn) Read(p []byte) (int, error) {
 
 func (s *spareConn) Write(p []byte) (int, error) {
 	s.mu.Lock()
-	if len(s.skip) == 0 {
+	if len(s.unsentPreface) == 0 {
 		s.mu.Unlock()
 		return s.Conn.Write(p)
 	}
-	k := min(len(s.skip), len(p))
-	if !bytes.Equal(p[:k], s.skip[:k]) {
+	swallowed := min(len(s.unsentPreface), len(p))
+	if !bytes.Equal(p[:swallowed], s.unsentPreface[:swallowed]) {
 		s.mu.Unlock()
 		return 0, errors.New("dmesh: spare stream used without the HTTP/2 client preface")
 	}
-	s.skip = s.skip[k:]
+	s.unsentPreface = s.unsentPreface[swallowed:]
 	s.mu.Unlock()
-	if k == len(p) {
-		return k, nil
+	if swallowed == len(p) {
+		return swallowed, nil
 	}
-	n, err := s.Conn.Write(p[k:])
-	return k + n, err
+	n, err := s.Conn.Write(p[swallowed:])
+	return swallowed + n, err
 }
 
 // prepareSpare runs on its own goroutine for one PREPARE.
 func (t *transport) prepareSpare(target string) {
 	start := time.Now()
-	host, p, err := net.SplitHostPort(target)
-	port, perr := strconv.Atoi(p)
-	if err != nil || perr != nil {
-		log.Printf("DMESH_SPARE bad target %q", target)
-		return
-	}
-	local := &net.TCPAddr{IP: net.ParseIP(envOr("DPUMESH_POD_IP", ""))}
-	remote := &net.TCPAddr{IP: net.ParseIP(host), Port: port}
-	ctx, cancel := context.WithTimeout(context.Background(), spareSetup)
-	c, err := t.dial(ctx, target, local, remote)
-	cancel()
+	c, prefix, err := t.openSpare(target)
 	if err != nil {
-		log.Printf("DMESH_SPARE dial %s: %v", target, err)
-		return
-	}
-	buf := make([]byte, 4096)
-	n := 0
-	if _, err = c.Write(http2Preface); err == nil {
-		_ = c.SetReadDeadline(time.Now().Add(spareSetup))
-		n, err = c.Read(buf)
-		_ = c.SetReadDeadline(time.Time{})
-	}
-	if err != nil || n == 0 {
 		log.Printf("DMESH_SPARE prepare %s: %v", target, err)
-		_ = c.Close()
 		return
 	}
-	sc := &spareConn{Conn: c, prefix: buf[:n], skip: http2Preface}
-	t.mu.Lock()
-	if old := t.spares[target]; old != nil {
-		old.expiry.Stop()
-		go old.conn.Close()
-	}
-	s := &spare{conn: sc}
-	s.expiry = time.AfterFunc(spareTTL, func() {
-		t.mu.Lock()
-		owned := t.spares[target] == s
-		if owned {
-			delete(t.spares, target)
-		}
-		t.mu.Unlock()
-		if owned {
-			log.Printf("DMESH_SPARE expired target=%s", target)
-			_ = sc.Close()
-		}
-	})
-	t.spares[target] = s
-	t.mu.Unlock()
+	t.addSpare(target, &spareConn{Conn: c, unreadPrefix: prefix, unsentPreface: http2Preface})
 	// Registered first: the GOAWAY this triggers makes gRPC redial at once.
-	if err := c.answer(t.n.spareReady); err != nil {
+	if err := c.answer(t.native.spareReady); err != nil {
 		log.Printf("DMESH_SPARE ready %s: %v", target, err)
 	}
 	log.Printf("DMESH_SPARE ready target=%s setup_us=%d unix_ns=%d", target,
 		time.Since(start).Microseconds(), time.Now().UnixNano())
 }
 
-// takeSpare returns the prepared stream to target, if any.
-func (t *transport) takeSpare(target string) net.Conn {
+// openSpare dials target, sends the HTTP/2 client preface and returns the
+// stream with the server's first bytes.
+func (t *transport) openSpare(target string) (c *Conn, prefix []byte, err error) {
+	ctx, cancel := context.WithTimeout(context.Background(), spareSetupTimeout)
+	defer cancel()
+	c, err = t.dial(ctx, target)
+	if err != nil {
+		return nil, nil, err
+	}
+	n := 0
+	prefix = make([]byte, 4096)
+	if _, err = c.Write(http2Preface); err == nil {
+		_ = c.SetReadDeadline(time.Now().Add(spareSetupTimeout))
+		n, err = c.Read(prefix)
+		_ = c.SetReadDeadline(time.Time{})
+	}
+	if err != nil {
+		_ = c.Close()
+		return nil, nil, err
+	}
+	return c, prefix[:n], nil
+}
+
+func (t *transport) addSpare(target string, conn *spareConn) {
 	t.mu.Lock()
-	s := t.spares[target]
-	if s != nil {
+	defer t.mu.Unlock()
+	if replaced := t.spares[target]; replaced != nil {
+		replaced.expiry.Stop()
+		go replaced.conn.Close()
+	}
+	added := &spare{conn: conn}
+	added.expiry = time.AfterFunc(spareLifetime, func() { t.expireSpare(target, added) })
+	t.spares[target] = added
+}
+
+func (t *transport) expireSpare(target string, expired *spare) {
+	t.mu.Lock()
+	untaken := t.spares[target] == expired
+	if untaken {
 		delete(t.spares, target)
 	}
 	t.mu.Unlock()
-	if s == nil {
+	if untaken {
+		log.Printf("DMESH_SPARE expired target=%s", target)
+		_ = expired.conn.Close()
+	}
+}
+
+// takeSpare returns the prepared stream to target, or nil.
+func (t *transport) takeSpare(target string) net.Conn {
+	t.mu.Lock()
+	taken := t.spares[target]
+	delete(t.spares, target)
+	t.mu.Unlock()
+	if taken == nil {
 		return nil
 	}
-	s.expiry.Stop()
+	taken.expiry.Stop()
 	log.Printf("DMESH_SPARE taken target=%s unix_ns=%d", target, time.Now().UnixNano())
-	return s.conn
+	return taken.conn
 }

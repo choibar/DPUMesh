@@ -13,8 +13,6 @@ import io.netty.util.concurrent.DefaultThreadFactory;
  * needs no code change; the builders can also be used directly.
  */
 public final class DpumeshGrpc {
-  private static volatile EventLoopGroup group;
-
   private DpumeshGrpc() {}
 
   /** True when DPUMESH_ENABLE is "1". */
@@ -26,8 +24,8 @@ public final class DpumeshGrpc {
   public static NettyServerBuilder serverBuilder() {
     return NettyServerBuilder.forAddress(new DpumeshAddress(servedTarget()))
         .channelType(DpumeshServerChannel.class)
-        .bossEventLoopGroup(group())
-        .workerEventLoopGroup(group());
+        .bossEventLoopGroup(SharedGroup.INSTANCE)
+        .workerEventLoopGroup(SharedGroup.INSTANCE);
   }
 
   // The server channel's label only: the native library serves the target it
@@ -47,22 +45,17 @@ public final class DpumeshGrpc {
   public static NettyChannelBuilder channelBuilder(String target) {
     return NettyChannelBuilder.forAddress(new DpumeshAddress(target))
         .channelType(DpumeshChannel.class)
-        .eventLoopGroup(group())
+        .eventLoopGroup(SharedGroup.INSTANCE)
         .usePlaintext();
   }
 
   // DPUMesh channels use their event loop only to run their events, so one
-  // small shared group serves every server and client in the process.
-  @SuppressWarnings("deprecation")
-  static EventLoopGroup group() {
-    EventLoopGroup current = group;
-    if (current != null) return current;
-    synchronized (DpumeshGrpc.class) {
-      if (group == null) {
-        int threads = Math.max(2, Math.min(4, Runtime.getRuntime().availableProcessors()));
-        group = new NioEventLoopGroup(threads, new DefaultThreadFactory("dpumesh-grpc", true));
-      }
-      return group;
-    }
+  // small group serves every server and client in the process. It starts on
+  // first use.
+  static final class SharedGroup {
+    static final EventLoopGroup INSTANCE =
+        new NioEventLoopGroup(
+            Math.max(2, Math.min(4, Runtime.getRuntime().availableProcessors())),
+            new DefaultThreadFactory("dpumesh-grpc", true));
   }
 }

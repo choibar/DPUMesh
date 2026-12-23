@@ -6,9 +6,6 @@
  * the fast path — the RDMA carrier is — so it is written for clarity, copying
  * each message once on the way out and once on the way in. */
 
-#ifndef _GNU_SOURCE
-#define _GNU_SOURCE
-#endif
 #include "peer_config.h"
 #include "peer_carrier.h"
 

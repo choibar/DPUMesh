@@ -3,17 +3,17 @@
 #include <algorithm>
 #include <cstdlib>
 #include <cstring>
-#include <deque>
 #include <mutex>
 #include <optional>
 #include <utility>
+#include <vector>
 
+#include <grpc/event_engine/internal/memory_allocator_impl.h>
 #include <grpc/event_engine/memory_request.h>
 #include <grpc/event_engine/slice.h>
 #include <grpc/event_engine/slice_buffer.h>
 #include <grpc/slice.h>
 
-#include "absl/status/status.h"
 #include "absl/strings/str_cat.h"
 
 namespace dpumesh::grpc {
@@ -21,572 +21,402 @@ namespace {
 
 using Callback = absl::AnyInvocable<void(absl::Status)>;
 using EventEngine = grpc_event_engine::experimental::EventEngine;
+using MemoryAllocator = grpc_event_engine::experimental::MemoryAllocator;
 using MemoryRequest = grpc_event_engine::experimental::MemoryRequest;
 using Slice = grpc_event_engine::experimental::Slice;
 using SliceBuffer = grpc_event_engine::experimental::SliceBuffer;
 
-// Posts one pump pass issues under the endpoint lock before dropping it;
-// RunPumpLoop re-enters on the same thread for the remainder.
-constexpr size_t kReservationBudget = 16;
+// Posts one pass over a write issues before it lets the reactor take the
+// endpoint lock.
+constexpr int kPostsPerPass = 16;
 
-struct Completion {
+struct PendingRead {
   Callback callback;
-  absl::Status status;
+  SliceBuffer* buffer;
 };
 
-void ScheduleCompletion(const std::shared_ptr<Executor>& executor,
-                        Completion completion) {
-  executor->RunCompletion(std::move(completion.callback),
-                          std::move(completion.status));
-}
+// A write under way: the cursor stands at its first unposted byte.
+struct PendingWrite {
+  PendingWrite(Callback callback, SliceBuffer* data)
+      : callback(std::move(callback)), data(data), unposted(data->Length()) {}
 
-}  // namespace
-
-class DmeshEndpointState final
-    : public std::enable_shared_from_this<DmeshEndpointState> {
- public:
-  struct PendingRead {
-    Callback callback;
-    SliceBuffer* buffer;
-  };
-
-  struct PendingWrite {
-    Callback callback;
-    SliceBuffer* data;
-    size_t slice_index = 0;
-    size_t slice_offset = 0;
-  };
-
-  enum class Life {
-    kOpen,
-    kRemoteEof,
-    kFailed,
-    kClosing,
-  };
-
-  DmeshEndpointState(std::unique_ptr<EndpointTransport> transport,
-                     std::shared_ptr<Executor> callback_executor,
-                     grpc_event_engine::experimental::MemoryAllocator allocator)
-      : transport(std::move(transport)),
-        callback_executor(std::move(callback_executor)),
-        allocator(std::move(allocator)) {}
-
-  // allocator is declared before receive_queue so queued slices are destroyed
-  // first (members are destroyed in reverse declaration order).
-  std::mutex mu;
-  std::unique_ptr<EndpointTransport> transport;
-  // Carries callbacks that this endpoint deliberately defers: immediate
-  // terminal failures observed by Read/Write, pending operations failed by
-  // EOF/transport error, and cancellation during destruction.
-  const std::shared_ptr<Executor> callback_executor;
-  grpc_event_engine::experimental::MemoryAllocator allocator;
-  std::deque<Slice> receive_queue;
-  size_t queued_bytes = 0;
-  std::optional<PendingRead> pending_read;
-  std::optional<PendingWrite> pending_write;
-  Life life = Life::kOpen;
-  absl::Status failure = absl::OkStatus();
-  bool write_pump_scheduled = false;
-  // True while the pending write waits for DMESH_EVENT_TX_READY. A peer FIN
-  // must fail such a write: the capacity it waits for was backed by the
-  // departed peer's credits, so the event can never fire.
-  bool write_parked = false;
-  bool receive_paused = false;
-  bool transport_closed = false;
-};
-
-namespace {
-
-void CloseTransport(const std::shared_ptr<DmeshEndpointState>& state) {
-  bool close = false;
-  {
-    std::lock_guard<std::mutex> lock(state->mu);
-    if (!state->transport_closed) {
-      state->transport_closed = true;
-      close = true;
-    }
-  }
-  if (close) state->transport->Close();
-}
-
-std::optional<Completion> TakeReadFailureLocked(
-    DmeshEndpointState* state, const absl::Status& status) {
-  if (!state->pending_read.has_value()) return std::nullopt;
-  Completion completion{std::move(state->pending_read->callback), status};
-  state->pending_read.reset();
-  return completion;
-}
-
-std::optional<Completion> TakeWriteFailureLocked(
-    DmeshEndpointState* state, const absl::Status& status) {
-  if (!state->pending_write.has_value()) return std::nullopt;
-  state->pending_write->data->Clear();
-  Completion completion{std::move(state->pending_write->callback), status};
-  state->pending_write.reset();
-  state->write_pump_scheduled = false;
-  state->write_parked = false;
-  return completion;
-}
-
-void ScheduleIfPresent(const std::shared_ptr<Executor>& executor,
-                       std::optional<Completion> completion) {
-  if (completion.has_value()) {
-    ScheduleCompletion(executor, std::move(*completion));
-  }
-}
-
-// Runs a completion the transport raised on the thread that raised it.
-void DeliverIfPresent(std::optional<Completion> completion) {
-  if (!completion.has_value()) return;
-  Completion done = std::move(*completion);
-  done.callback(std::move(done.status));
-}
-
-// Advance the cursor past slices the pump has already consumed.
-void SkipConsumedSlices(DmeshEndpointState::PendingWrite* write) {
-  while (write->slice_index < write->data->Count() &&
-         write->slice_offset == (*write->data)[write->slice_index].size()) {
-    ++write->slice_index;
-    write->slice_offset = 0;
-  }
-}
-
-// Bytes one post carries: everything left in the logical Write, spanning
-// consecutive slices, capped by the largest post the transport accepts.
-size_t ReservationLength(const DmeshEndpointState::PendingWrite& write,
-                         size_t max_post_size) {
-  size_t length = 0;
-  size_t offset = write.slice_offset;
-  for (size_t index = write.slice_index;
-       index < write.data->Count() && length < max_post_size; ++index) {
-    length += (*write.data)[index].size() - offset;
-    offset = 0;
-  }
-  return std::min(length, max_post_size);
-}
-
-// Copy `length` bytes from the cursor into the reservation and advance the
-// cursor past exactly those bytes.
-void FillReservation(DmeshEndpointState::PendingWrite* write,
-                     const Reservation& reservation) {
-  size_t filled = 0;
-  while (filled < reservation.length) {
-    const Slice& slice = (*write->data)[write->slice_index];
-    const size_t take =
-        std::min(reservation.length - filled, slice.size() - write->slice_offset);
-    std::memcpy(reservation.data + filled, slice.data() + write->slice_offset,
-                take);
-    filled += take;
-    write->slice_offset += take;
-    if (write->slice_offset == slice.size()) {
-      ++write->slice_index;
-      write->slice_offset = 0;
-    }
-  }
-}
-
-struct PumpOutcome {
-  // The pending write finished cleanly and its callback was withheld, so the
-  // caller reports a synchronous Write() instead of completing it later.
-  bool completed_ok = false;
-  // The pump stopped on its reservation budget and has more to send.
-  bool yielded = false;
-};
-
-// `withhold_ok` serves a caller inside Endpoint::Write(), which reports a
-// clean finish by returning true rather than by invoking the callback.
-PumpOutcome PumpWrite(const std::shared_ptr<DmeshEndpointState>& state,
-                      bool withhold_ok = false) {
-  std::optional<Completion> write_completion;
-  std::optional<Completion> read_completion;
-  bool close_transport = false;
-  bool reschedule = false;
-
-  {
-    std::lock_guard<std::mutex> lock(state->mu);
-    state->write_pump_scheduled = false;
-    if (!state->pending_write.has_value()) return PumpOutcome{};
-
-    if (state->life == DmeshEndpointState::Life::kFailed ||
-        state->life == DmeshEndpointState::Life::kClosing) {
-      const absl::Status status =
-          state->life == DmeshEndpointState::Life::kClosing
-              ? absl::CancelledError("DPUmesh endpoint is closing")
-              : state->failure;
-      write_completion = TakeWriteFailureLocked(state.get(), status);
-    } else {
-      auto& write = *state->pending_write;
-      const size_t max_post_size = state->transport->MaxPostSize();
-      if (max_post_size == 0) {
-        state->life = DmeshEndpointState::Life::kFailed;
-        state->failure =
-            absl::InternalError("DPUmesh transport reported max post size 0");
-        write_completion =
-            TakeWriteFailureLocked(state.get(), state->failure);
-        read_completion = TakeReadFailureLocked(state.get(), state->failure);
-        close_transport = true;
-      } else {
-        size_t reservations = 0;
-        for (;;) {
-          SkipConsumedSlices(&write);
-          if (write.slice_index == write.data->Count()) break;
-          if (reservations == kReservationBudget) {
-            state->write_pump_scheduled = true;
-            reschedule = true;
-            break;
-          }
-
-          PostResult result = state->transport->Post(
-              ReservationLength(write, max_post_size),
-              [&write](Reservation reservation) {
-                FillReservation(&write, reservation);
-              });
-
-          if (result.code == PostCode::kAccepted) {
-            ++reservations;
-            continue;
-          } else if (result.code == PostCode::kWouldBlock) {
-            /* Parked: the transport's TX_READY event resumes the pump. */
-            state->write_parked = true;
-            return PumpOutcome{};
-          } else if (result.status.ok()) {
-            result.status = result.code == PostCode::kClosed
-                                ? absl::UnavailableError(
-                                      "DPUmesh transport is closed")
-                                : absl::InternalError(
-                                      "DPUmesh transport post failed");
-          }
-          state->life = DmeshEndpointState::Life::kFailed;
-          state->failure = std::move(result.status);
-          write_completion =
-              TakeWriteFailureLocked(state.get(), state->failure);
-          read_completion = TakeReadFailureLocked(state.get(), state->failure);
-          close_transport = true;
-          break;
-        }
-
-        if (!write_completion.has_value() && !reschedule &&
-            state->pending_write.has_value() &&
-            write.slice_index == write.data->Count()) {
-          absl::Status flush_status = state->transport->Flush();
-          if (flush_status.ok()) {
-            write.data->Clear();
-            write_completion = Completion{std::move(write.callback),
-                                          absl::OkStatus()};
-            state->pending_write.reset();
-            state->write_parked = false;
-          } else {
-            state->life = DmeshEndpointState::Life::kFailed;
-            state->failure = std::move(flush_status);
-            write_completion =
-                TakeWriteFailureLocked(state.get(), state->failure);
-            read_completion =
-                TakeReadFailureLocked(state.get(), state->failure);
-            close_transport = true;
-          }
-        }
+  // Copies the next `length` bytes to `destination`.
+  void CopyNext(uint8_t* destination, size_t length) {
+    unposted -= length;
+    while (length > 0) {
+      const Slice& slice = (*data)[slice_index];
+      const size_t count = std::min(length, slice.size() - slice_offset);
+      std::memcpy(destination, slice.data() + slice_offset, count);
+      destination += count;
+      length -= count;
+      slice_offset += count;
+      if (slice_offset == slice.size()) {
+        ++slice_index;
+        slice_offset = 0;
       }
     }
   }
 
-  if (close_transport) CloseTransport(state);
-  DeliverIfPresent(std::move(read_completion));
+  Callback callback;
+  SliceBuffer* data;
+  size_t unposted;
+  size_t slice_index = 0;
+  size_t slice_offset = 0;
+};
 
-  PumpOutcome outcome;
-  outcome.yielded = reschedule;
-  if (withhold_ok && write_completion.has_value() &&
-      write_completion->status.ok()) {
-    outcome.completed_ok = true;
-  } else {
-    DeliverIfPresent(std::move(write_completion));
-  }
-  return outcome;
-}
+// The callbacks one event completes, run after the endpoint lock is released.
+struct Completions {
+  Callback on_read;
+  Callback on_write;
+  absl::Status status;
 
-// Drives the pump on the calling thread until it stops yielding.
-PumpOutcome RunPumpLoop(const std::shared_ptr<DmeshEndpointState>& state,
-                        bool withhold_ok) {
-  for (;;) {
-    const PumpOutcome outcome = PumpWrite(state, withhold_ok);
-    if (!outcome.yielded) return outcome;
+  void Run() {
+    if (on_read) on_read(status);
+    if (on_write) on_write(status);
   }
-}
 
-// Requires state->mu. Completes a pending read or queues the slice; returns
-// true when the queue is above its high-water mark.
-bool QueueReceiveLocked(DmeshEndpointState* state, Slice slice,
-                        std::optional<Completion>* completion) {
-  if (state->pending_read.has_value()) {
-    state->pending_read->buffer->Append(std::move(slice));
-    *completion = Completion{std::move(state->pending_read->callback),
-                             absl::OkStatus()};
-    state->pending_read.reset();
-    return false;
+  void RunOn(Executor* executor) {
+    for (Callback* callback : {&on_read, &on_write}) {
+      if (!*callback) continue;
+      executor->Run(
+          [callback = std::move(*callback), status = status]() mutable {
+            callback(std::move(status));
+          });
+    }
   }
-  state->queued_bytes += slice.size();
-  state->receive_queue.push_back(std::move(slice));
-  if (state->queued_bytes > kReceiveHighWaterBytes) {
-    state->receive_paused = true;
-    return true;
+};
+
+class UnlimitedAllocator final
+    : public grpc_event_engine::experimental::internal::MemoryAllocatorImpl {
+ public:
+  size_t Reserve(MemoryRequest request) override { return request.max(); }
+  grpc_slice MakeSlice(MemoryRequest request) override {
+    return grpc_slice_malloc(request.max());
   }
-  return false;
-}
+  void Release(size_t /*bytes*/) override {}
+  void Shutdown() override {}
+};
 
 }  // namespace
 
-DmeshEndpointDriver::DmeshEndpointDriver(
-    std::shared_ptr<DmeshEndpointState> state)
-    : state_(std::move(state)) {}
+MemoryAllocator MakeUnlimitedAllocator() {
+  return MemoryAllocator(std::make_shared<UnlimitedAllocator>());
+}
 
-ReceiveOutcome DmeshEndpointDriver::OnIncomingData(
-    size_t length, absl::FunctionRef<void(uint8_t*)> fill) {
-  if (length == 0) return ReceiveOutcome{absl::OkStatus(), false};
-
-  std::optional<Completion> completion;
-  std::optional<Completion> write_completion;
-  ReceiveOutcome outcome{absl::OkStatus(), false};
-  bool close_transport = false;
-
-  {
-    std::lock_guard<std::mutex> lock(state_->mu);
-    if (state_->life != DmeshEndpointState::Life::kOpen) {
-      return ReceiveOutcome{
-          absl::FailedPreconditionError(
-              "received DPUmesh data after endpoint input closed"),
-          false};
-    }
-
-    grpc_slice raw = state_->allocator.MakeSlice(MemoryRequest(length));
-    const size_t allocated_length = GRPC_SLICE_LENGTH(raw);
-    if (allocated_length != length) {
-      grpc_slice_unref(raw);
-      state_->life = DmeshEndpointState::Life::kFailed;
-      state_->failure = absl::ResourceExhaustedError(absl::StrCat(
-          "gRPC allocator returned ", allocated_length,
-          " bytes for a ", length, " byte DPUmesh receive"));
-      completion = TakeReadFailureLocked(state_.get(), state_->failure);
-      write_completion =
-          TakeWriteFailureLocked(state_.get(), state_->failure);
-      outcome.status = state_->failure;
-      close_transport = true;
-    } else {
-      fill(GRPC_SLICE_START_PTR(raw));
-      outcome.hold_credit = QueueReceiveLocked(state_.get(), Slice(raw), &completion);
+// The endpoint's state, which is also its connection's sink. The endpoint is
+// the only owner; the reactor locks its weak reference for each event, so an
+// event under way keeps the state valid while the endpoint goes. A completion
+// may destroy the endpoint, so no member is touched once one has run.
+class DmeshEndpoint::State final : public ConnectionSink {
+ public:
+  State(std::unique_ptr<EndpointTransport> transport,
+        std::shared_ptr<Executor> callback_executor, MemoryAllocator allocator)
+      : transport_(std::move(transport)),
+        callback_executor_(std::move(callback_executor)),
+        allocator_(std::move(allocator)) {
+    if (transport_ == nullptr || callback_executor_ == nullptr ||
+        !allocator_.IsValid()) {
+      std::abort();
     }
   }
 
-  if (close_transport) CloseTransport(state_);
-  DeliverIfPresent(std::move(completion));
-  DeliverIfPresent(std::move(write_completion));
+  void Bind(std::weak_ptr<ConnectionSink> self) {
+    transport_->BindSink(std::move(self));
+  }
+
+  bool Read(Callback on_read, SliceBuffer* buffer);
+  bool Write(Callback on_writable, SliceBuffer* data);
+
+  using ConnectionSink::OnIncomingData;
+  // Copies the bytes into one gRPC slice.
+  ReceiveOutcome OnIncomingData(size_t length, FillBuffer fill) override;
+  // Adopts the buffer as a gRPC slice, without a copy.
+  ReceiveOutcome OnIncomingBuffer(uint8_t* data, size_t length,
+                                  void (*release)(void*), void* arg) override;
+  void OnWritable() override;
+  void OnRemoteEof() override;
+  void OnTransportError(absl::Status status) override;
+
+ private:
+  enum class Life {
+    kOpen,
+    // The peer finished sending; writes continue.
+    kPeerClosed,
+    // Terminal: the transport is closed and nothing is pending.
+    kFailed,
+  };
+
+  // The outcome of a receive the endpoint refuses because its input closed.
+  static ReceiveOutcome InputClosed() {
+    return {absl::FailedPreconditionError(
+        "received DPUmesh data after endpoint input closed")};
+  }
+
+  void RunLater(Callback callback, absl::Status status) {
+    Completions{std::move(callback), {}, std::move(status)}.RunOn(
+        callback_executor_.get());
+  }
+
+  // Posts the pending write until it finishes, blocks or fails. Returns the
+  // callback of a finished write; a failure has run its completions.
+  Callback PumpWrite();
+
+  // The methods below require mu_.
+  Completions FailLocked(absl::Status status);
+  Callback TakeReadLocked();
+  PostResult PostPassLocked();
+  ReceiveOutcome DeliverLocked(Slice slice, Completions* completions);
+
+  std::mutex mu_;
+  const std::unique_ptr<EndpointTransport> transport_;
+  const std::shared_ptr<Executor> callback_executor_;
+  // Outlives receive_queue_, whose slices it made.
+  MemoryAllocator allocator_;
+  std::vector<Slice> receive_queue_;
+  size_t queued_bytes_ = 0;
+  std::optional<PendingRead> pending_read_;
+  std::optional<PendingWrite> pending_write_;
+  // The pending write waits for OnWritable.
+  bool write_parked_ = false;
+  Life life_ = Life::kOpen;
+  // Why reads end, once life_ is not kOpen, and writes, once it is kFailed.
+  absl::Status end_status_;
+};
+
+Completions DmeshEndpoint::State::FailLocked(absl::Status status) {
+  life_ = Life::kFailed;
+  end_status_ = std::move(status);
+  Completions completions{TakeReadLocked(), {}, end_status_};
+  if (pending_write_.has_value()) {
+    pending_write_->data->Clear();
+    completions.on_write = std::move(pending_write_->callback);
+    pending_write_.reset();
+    write_parked_ = false;
+  }
+  return completions;
+}
+
+Callback DmeshEndpoint::State::TakeReadLocked() {
+  if (!pending_read_.has_value()) return {};
+  Callback callback = std::move(pending_read_->callback);
+  pending_read_.reset();
+  return callback;
+}
+
+// Posts at most kPostsPerPass times. The result is that of the last post.
+PostResult DmeshEndpoint::State::PostPassLocked() {
+  const size_t max_post_size = transport_->MaxPostSize();
+  if (max_post_size == 0) {
+    return PostResult::Failed(
+        absl::InternalError("DPUmesh transport reported max post size 0"));
+  }
+  PendingWrite& write = *pending_write_;
+  PostResult result = PostResult::Accepted();
+  for (int posts = 0; posts < kPostsPerPass && write.unposted > 0; ++posts) {
+    const size_t length = std::min(write.unposted, max_post_size);
+    result = transport_->Post(length, [&write, length](uint8_t* destination) {
+      write.CopyNext(destination, length);
+    });
+    if (result.code != PostCode::kAccepted) break;
+  }
+  return result;
+}
+
+Callback DmeshEndpoint::State::PumpWrite() {
+  Completions failure;
+  for (;;) {
+    std::lock_guard<std::mutex> lock(mu_);
+    // An event between two passes may have failed the endpoint.
+    if (!pending_write_.has_value()) return {};
+    PostResult result = PostPassLocked();
+    if (result.code == PostCode::kWouldBlock) {
+      write_parked_ = true;
+      return {};
+    }
+    if (result.code == PostCode::kFailed) {
+      failure = FailLocked(std::move(result.status));
+      break;
+    }
+    if (pending_write_->unposted == 0) {
+      pending_write_->data->Clear();
+      Callback callback = std::move(pending_write_->callback);
+      pending_write_.reset();
+      return callback;
+    }
+  }
+  transport_->Close();
+  failure.Run();
+  return {};
+}
+
+// Completes the pending read with `slice` or queues it.
+ReceiveOutcome DmeshEndpoint::State::DeliverLocked(Slice slice,
+                                                   Completions* completions) {
+  if (pending_read_.has_value()) {
+    pending_read_->buffer->Append(std::move(slice));
+    completions->on_read = TakeReadLocked();
+    return {};
+  }
+  queued_bytes_ += slice.size();
+  receive_queue_.push_back(std::move(slice));
+  return {absl::OkStatus(), queued_bytes_ > kReceiveHighWaterBytes};
+}
+
+ReceiveOutcome DmeshEndpoint::State::OnIncomingData(size_t length,
+                                                    FillBuffer fill) {
+  Completions completions;
+  ReceiveOutcome outcome;
+  {
+    std::lock_guard<std::mutex> lock(mu_);
+    if (life_ != Life::kOpen) return InputClosed();
+    grpc_slice slice = allocator_.MakeSlice(MemoryRequest(length));
+    const size_t allocated = GRPC_SLICE_LENGTH(slice);
+    if (allocated == length) {
+      fill(GRPC_SLICE_START_PTR(slice));
+      outcome = DeliverLocked(Slice(slice), &completions);
+    } else {
+      grpc_slice_unref(slice);
+      outcome.status = absl::ResourceExhaustedError(
+          absl::StrCat("gRPC allocator returned ", allocated, " bytes for a ",
+                       length, " byte DPUmesh receive"));
+      completions = FailLocked(outcome.status);
+    }
+  }
+  if (!outcome.status.ok()) transport_->Close();
+  completions.Run();
   return outcome;
 }
 
-ReceiveOutcome DmeshEndpointDriver::OnIncomingBuffer(uint8_t* data,
-                                                     size_t length,
-                                                     void (*release)(void*),
-                                                     void* arg) {
-  if (length == 0) {
-    release(arg);
-    return ReceiveOutcome{absl::OkStatus(), false};
-  }
+ReceiveOutcome DmeshEndpoint::State::OnIncomingBuffer(uint8_t* data,
+                                                      size_t length,
+                                                      void (*release)(void*),
+                                                      void* arg) {
   Slice slice(grpc_slice_new_with_user_data(data, length, release, arg));
-  std::optional<Completion> completion;
-  ReceiveOutcome outcome{absl::OkStatus(), false};
+  Completions completions;
+  ReceiveOutcome outcome;
   {
-    std::lock_guard<std::mutex> lock(state_->mu);
-    if (state_->life != DmeshEndpointState::Life::kOpen) {
-      return ReceiveOutcome{
-          absl::FailedPreconditionError(
-              "received DPUmesh data after endpoint input closed"),
-          false};
-    }
-    outcome.hold_credit = QueueReceiveLocked(state_.get(), std::move(slice), &completion);
+    std::lock_guard<std::mutex> lock(mu_);
+    if (life_ != Life::kOpen) return InputClosed();
+    outcome = DeliverLocked(std::move(slice), &completions);
   }
-  DeliverIfPresent(std::move(completion));
+  completions.Run();
   return outcome;
 }
 
-
-void DmeshEndpointDriver::OnWritable() {
-  bool schedule = false;
+void DmeshEndpoint::State::OnWritable() {
   {
-    std::lock_guard<std::mutex> lock(state_->mu);
-    if (state_->pending_write.has_value() &&
-        !state_->write_pump_scheduled &&
-        state_->life != DmeshEndpointState::Life::kFailed &&
-        state_->life != DmeshEndpointState::Life::kClosing) {
-      state_->write_pump_scheduled = true;
-      state_->write_parked = false;
-      schedule = true;
-    }
+    std::lock_guard<std::mutex> lock(mu_);
+    if (!write_parked_) return;
+    write_parked_ = false;
   }
-  if (schedule) RunPumpLoop(state_, /*withhold_ok=*/false);
+  if (Callback done = PumpWrite()) done(absl::OkStatus());
 }
 
-void DmeshEndpointDriver::OnRemoteEof() {
-  std::optional<Completion> read_completion;
-  std::optional<Completion> write_completion;
-  bool close_transport = false;
+void DmeshEndpoint::State::OnRemoteEof() {
+  Completions completions;
+  bool failed = false;
   {
-    std::lock_guard<std::mutex> lock(state_->mu);
-    if (state_->life != DmeshEndpointState::Life::kOpen) return;
-    read_completion = TakeReadFailureLocked(
-        state_.get(), absl::UnavailableError("DPUmesh peer closed"));
-    /* A parked write waits for capacity backed by the departed peer's credits,
-     * which no TX_READY will resume, so it is failed here. */
-    if (state_->write_parked && state_->pending_write.has_value()) {
-      state_->life = DmeshEndpointState::Life::kFailed;
-      state_->failure = absl::UnavailableError(
-          "DPUmesh peer closed while transmit was blocked");
-      write_completion = TakeWriteFailureLocked(state_.get(), state_->failure);
-      close_transport = true;
+    std::lock_guard<std::mutex> lock(mu_);
+    if (life_ != Life::kOpen) return;
+    if (write_parked_) {
+      // The capacity the write waits for was backed by the departed peer's
+      // credits, so no OnWritable will come.
+      completions = FailLocked(absl::UnavailableError(
+          "DPUmesh peer closed while transmit was blocked"));
+      failed = true;
     } else {
-      state_->life = DmeshEndpointState::Life::kRemoteEof;
+      life_ = Life::kPeerClosed;
+      end_status_ = absl::UnavailableError("DPUmesh peer closed");
+      completions = {TakeReadLocked(), {}, end_status_};
     }
   }
-  if (close_transport) CloseTransport(state_);
-  ScheduleIfPresent(state_->callback_executor, std::move(read_completion));
-  ScheduleIfPresent(state_->callback_executor, std::move(write_completion));
+  if (failed) transport_->Close();
+  completions.RunOn(callback_executor_.get());
 }
 
-void DmeshEndpointDriver::OnTransportError(absl::Status status) {
-  if (status.ok()) {
-    status = absl::UnknownError("DPUmesh transport failed without a status");
-  }
-
-  std::optional<Completion> read_completion;
-  std::optional<Completion> write_completion;
+void DmeshEndpoint::State::OnTransportError(absl::Status status) {
+  Completions completions;
   {
-    std::lock_guard<std::mutex> lock(state_->mu);
-    if (state_->life == DmeshEndpointState::Life::kFailed ||
-        state_->life == DmeshEndpointState::Life::kClosing) {
-      return;
-    }
-    state_->life = DmeshEndpointState::Life::kFailed;
-    state_->failure = std::move(status);
-    read_completion = TakeReadFailureLocked(state_.get(), state_->failure);
-    write_completion = TakeWriteFailureLocked(state_.get(), state_->failure);
+    std::lock_guard<std::mutex> lock(mu_);
+    if (life_ == Life::kFailed) return;
+    completions = FailLocked(std::move(status));
   }
-  CloseTransport(state_);
-  ScheduleIfPresent(state_->callback_executor, std::move(read_completion));
-  ScheduleIfPresent(state_->callback_executor, std::move(write_completion));
+  transport_->Close();
+  completions.RunOn(callback_executor_.get());
 }
 
-DmeshEndpoint::DmeshEndpoint(
-    std::unique_ptr<EndpointTransport> transport,
-    std::shared_ptr<Executor> callback_executor, MemoryAllocator allocator,
-    EventEngine::ResolvedAddress peer_address,
-    EventEngine::ResolvedAddress local_address)
-    : state_(std::make_shared<DmeshEndpointState>(
-          std::move(transport), std::move(callback_executor),
-          std::move(allocator))),
-      driver_(std::make_shared<DmeshEndpointDriver>(state_)),
+bool DmeshEndpoint::State::Read(Callback on_read, SliceBuffer* buffer) {
+  bool resume_receive = false;
+  absl::Status status;
+  {
+    std::lock_guard<std::mutex> lock(mu_);
+    if (pending_read_.has_value()) std::abort();
+    if (!receive_queue_.empty()) {
+      for (Slice& slice : receive_queue_) buffer->Append(std::move(slice));
+      receive_queue_.clear();
+      resume_receive = queued_bytes_ > kReceiveHighWaterBytes;
+      queued_bytes_ = 0;
+    } else if (life_ == Life::kOpen) {
+      pending_read_.emplace(PendingRead{std::move(on_read), buffer});
+      return false;
+    } else {
+      status = end_status_;
+    }
+  }
+  if (!status.ok()) {
+    RunLater(std::move(on_read), std::move(status));
+    return false;
+  }
+  if (resume_receive) transport_->ResumeReceive();
+  return true;
+}
+
+bool DmeshEndpoint::State::Write(Callback on_writable, SliceBuffer* data) {
+  if (data->Length() == 0) return true;
+  absl::Status status;
+  {
+    std::lock_guard<std::mutex> lock(mu_);
+    if (pending_write_.has_value()) std::abort();
+    if (life_ == Life::kFailed) {
+      data->Clear();
+      status = end_status_;
+    } else {
+      pending_write_.emplace(std::move(on_writable), data);
+    }
+  }
+  if (!status.ok()) {
+    RunLater(std::move(on_writable), std::move(status));
+    return false;
+  }
+  // A write that finishes here is reported by the result, not by its callback.
+  return PumpWrite() != nullptr;
+}
+
+DmeshEndpoint::DmeshEndpoint(std::unique_ptr<EndpointTransport> transport,
+                             std::shared_ptr<Executor> callback_executor,
+                             MemoryAllocator allocator,
+                             EventEngine::ResolvedAddress peer_address,
+                             EventEngine::ResolvedAddress local_address)
+    : state_(std::make_shared<State>(std::move(transport),
+                                     std::move(callback_executor),
+                                     std::move(allocator))),
       peer_address_(peer_address),
       local_address_(local_address) {
-  if (state_->transport == nullptr ||
-      state_->callback_executor == nullptr || !state_->allocator.IsValid()) {
-    std::abort();
-  }
-  state_->transport->BindSink(driver_);
+  state_->Bind(state_);
 }
 
 DmeshEndpoint::~DmeshEndpoint() {
-  std::optional<Completion> read_completion;
-  std::optional<Completion> write_completion;
-  {
-    std::lock_guard<std::mutex> lock(state_->mu);
-    if (state_->life != DmeshEndpointState::Life::kClosing) {
-      state_->life = DmeshEndpointState::Life::kClosing;
-      const absl::Status status =
-          absl::CancelledError("DPUmesh endpoint destroyed");
-      read_completion = TakeReadFailureLocked(state_.get(), status);
-      write_completion = TakeWriteFailureLocked(state_.get(), status);
-    }
-  }
-  CloseTransport(state_);
-  ScheduleIfPresent(state_->callback_executor, std::move(read_completion));
-  ScheduleIfPresent(state_->callback_executor, std::move(write_completion));
+  state_->OnTransportError(absl::CancelledError("DPUmesh endpoint destroyed"));
 }
 
 bool DmeshEndpoint::Read(Callback on_read, SliceBuffer* buffer,
                          ReadArgs /*args*/) {
-  std::optional<Completion> completion;
-  bool resume_receive = false;
-  bool queue_consumed = false;
-  {
-    std::lock_guard<std::mutex> lock(state_->mu);
-    if (state_->pending_read.has_value()) std::abort();
-
-    if (!state_->receive_queue.empty()) {
-      while (!state_->receive_queue.empty()) {
-        buffer->Append(std::move(state_->receive_queue.front()));
-        state_->receive_queue.pop_front();
-      }
-      state_->queued_bytes = 0;
-      resume_receive = std::exchange(state_->receive_paused, false);
-      queue_consumed = true;
-    } else if (state_->life == DmeshEndpointState::Life::kOpen) {
-      state_->pending_read.emplace(
-          DmeshEndpointState::PendingRead{std::move(on_read), buffer});
-    } else {
-      absl::Status status;
-      switch (state_->life) {
-        case DmeshEndpointState::Life::kRemoteEof:
-          status = absl::UnavailableError("DPUmesh peer closed");
-          break;
-        case DmeshEndpointState::Life::kFailed:
-          status = state_->failure;
-          break;
-        case DmeshEndpointState::Life::kClosing:
-          status = absl::CancelledError("DPUmesh endpoint is closing");
-          break;
-        case DmeshEndpointState::Life::kOpen:
-          std::abort();
-      }
-      completion = Completion{std::move(on_read), std::move(status)};
-    }
-  }
-  if (resume_receive) state_->transport->ResumeReceive();
-  if (queue_consumed) return true;
-  ScheduleIfPresent(state_->callback_executor, std::move(completion));
-  return false;
+  return state_->Read(std::move(on_read), buffer);
 }
 
 bool DmeshEndpoint::Write(Callback on_writable, SliceBuffer* data,
                           WriteArgs /*args*/) {
-  if (data->Length() == 0) return true;
-
-  bool schedule = false;
-  std::optional<Completion> immediate_failure;
-  {
-    std::lock_guard<std::mutex> lock(state_->mu);
-    if (state_->pending_write.has_value()) std::abort();
-
-    if (state_->life == DmeshEndpointState::Life::kFailed ||
-        state_->life == DmeshEndpointState::Life::kClosing) {
-      const absl::Status status =
-          state_->life == DmeshEndpointState::Life::kFailed
-              ? state_->failure
-              : absl::CancelledError("DPUmesh endpoint is closing");
-      data->Clear();
-      immediate_failure =
-          Completion{std::move(on_writable), std::move(status)};
-    } else {
-      state_->pending_write.emplace(DmeshEndpointState::PendingWrite{
-          std::move(on_writable), data, 0, 0});
-      state_->write_pump_scheduled = true;
-      schedule = true;
-    }
-  }
-
-  if (immediate_failure.has_value()) {
-    ScheduleCompletion(state_->callback_executor,
-                       std::move(*immediate_failure));
-  } else if (schedule) {
-    // Pumping here keeps the write on the calling thread.
-    if (RunPumpLoop(state_, /*withhold_ok=*/true).completed_ok) return true;
-  }
-  return false;
+  return state_->Write(std::move(on_writable), data);
 }
 
 const EventEngine::ResolvedAddress& DmeshEndpoint::GetPeerAddress() const {

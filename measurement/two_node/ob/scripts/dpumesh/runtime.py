@@ -19,7 +19,6 @@ def proxy_environment(node, plan):
         'DPUMESH_LOCAL_KEY': D + '/tls/key.pem',
         'DPUMESH_LOCAL_PORT': '4795',  # Host DRA control
         'DPUMESH_NODE_NAME': node.removesuffix('dpu'),
-        'DPUMESH_NODE_POOL_FIXTURE': '0',
         'DPUMESH_PEER_BIND': DPU_PEER_IP[node],
         'DPUMESH_PEER_POOL': 'node-h2',
         'DPUMESH_PEER_RDMA_DEVICE': 'mlx5_2',
@@ -71,7 +70,7 @@ def start():
     'linkerd2-proxy/target/release/'+name for name in
     ('linkerd2-proxy','mock-identity','mock-policy','mock-destination')])
   # Use this checkout's SF defaults even when the packaged launcher is older.
-  put(n,D+'/bench/peer-e2e/run-dpu.sh',(REPO/'bench/peer-e2e/run-dpu.sh').read_bytes(),0o755)
+  for name in ('deploy/run-proxy.sh','bench/peer-e2e/run-dpu.sh','bench/proxy-env.sh'):put(n,D+'/'+name,(REPO/name).read_bytes(),0o755)
   digest=run(n,'sha256sum '+D+'/linkerd2-proxy/target/release/linkerd2-proxy').split()[0]
   assert digest==json.loads((ROOT/'binary-provenance.json').read_text())['sha256'][n]
   save(n+'-runtime-sha256.txt',digest+'\n')

@@ -1,7 +1,6 @@
 package io.dpumesh.grpc;
 
 import java.net.SocketAddress;
-import java.util.Objects;
 
 /** A DPUMesh service target, {@code "<host>:<port>"}. */
 public final class DpumeshAddress extends SocketAddress {
@@ -27,7 +26,7 @@ public final class DpumeshAddress extends SocketAddress {
 
   @Override
   public int hashCode() {
-    return Objects.hashCode(service);
+    return service.hashCode();
   }
 
   @Override

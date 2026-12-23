@@ -1,10 +1,7 @@
-#ifndef _GNU_SOURCE
-#define _GNU_SOURCE
-#endif
 #include "peer_node_pool.h"
 #include "peer_p2c.h"
 #include "peer_control_session.h"
-#include "../common/comch_common.h"
+#include "../common/session_protocol.h"
 #include <arpa/inet.h>
 #include <errno.h>
 #include <openssl/crypto.h>
@@ -358,14 +355,14 @@ struct peer_node_pool_worker *peer_node_pool_worker(struct peer_node_pool *p,uns
 
 static void rpc_workload(struct peer_node_rpc_workload *out,const struct dmesh_gen_pod *pod)
 {
-    out->ip=htonl(pod->ip_be);
+    out->ip=htonl(pod->ip);
     strcpy(out->uid,pod->uid); strcpy(out->node,pod->node_name);
     strcpy(out->namespace_name,pod->namespace_name); strcpy(out->service_account,pod->service_account);
     strcpy(out->name,pod->name);
 }
 static int rpc_workload_matches(const struct peer_node_rpc_workload *w,const struct dmesh_gen_pod *p)
 {
-    return p && w->ip==htonl(p->ip_be) && !strcmp(w->node,p->node_name) &&
+    return p && w->ip==htonl(p->ip) && !strcmp(w->node,p->node_name) &&
         !strcmp(w->namespace_name,p->namespace_name) && !strcmp(w->service_account,p->service_account) &&
         !strcmp(w->name,p->name);
 }
@@ -376,7 +373,7 @@ static const struct dmesh_gen_service *rpc_service(const struct peer_authority_v
     const struct dmesh_gen_service *found=NULL;
     for(size_t i=0;t && i<t->service_count;i++) {
         const struct dmesh_gen_service *s=&t->services[i];
-        if(s->port==port && (!vip || (htonl(s->cluster_ip_be)==vip && s->port==vip_port)) &&
+        if(s->port==port && (!vip || (htonl(s->cluster_ip)==vip && s->port==vip_port)) &&
             peer_authority_pod_in_service(v,uid,s->key)) {
             /* The node-H2 header identifies a Pod and port. Two Services
              * sharing that endpoint cannot be distinguished on the wire. */
@@ -395,7 +392,7 @@ static int rpc_pin(struct peer_node_pool_worker *w,const struct worker_lane *lan
     if(!src || !dst || !dst->name[0] || !service || lane->info.worker!=w->id ||
         strcmp(src->node_name,outgoing?lane->info.node:lane->info.peer) ||
         strcmp(dst->node_name,outgoing?lane->info.peer:lane->info.node) ||
-        !peer_authority_local(w->authority,local->uid,&r) || r.pod_ip!=local->ip_be ||
+        !peer_authority_local(w->authority,local->uid,&r) || r.pod_ip!=local->ip ||
         strcmp(r.identity.namespace_name,local->namespace_name) ||
         strcmp(r.identity.service_account,local->service_account)) return EACCES;
     (void)v;
@@ -405,7 +402,7 @@ static int rpc_pin(struct peer_node_pool_worker *w,const struct worker_lane *lan
     out->outgoing=(uint8_t)outgoing;
     rpc_workload(&out->source,src); rpc_workload(&out->destination,dst);
     strcpy(out->service_key,service->key); strcpy(out->service_uid,service->uid);
-    out->vip=htonl(service->cluster_ip_be); out->vip_port=service->port;
+    out->vip=htonl(service->cluster_ip); out->vip_port=service->port;
     return 0;
 }
 int peer_node_pool_rpc_source(struct peer_node_pool_worker *w,unsigned slot,uint64_t instance,
@@ -419,7 +416,7 @@ int peer_node_pool_rpc_source(struct peer_node_pool_worker *w,unsigned slot,uint
     struct peer_authority_view *v=peer_authority_acquire(w->authority);
     const struct dmesh_topology_tables *t=peer_authority_tables(v);
     const struct dmesh_gen_pod *src=peer_authority_pod(v,origin->pod_uid),*dst=NULL;
-    for(size_t i=0;t && i<t->pod_count;i++) if(htonl(t->pods[i].ip_be)==endpoint_ip) {
+    for(size_t i=0;t && i<t->pod_count;i++) if(htonl(t->pods[i].ip)==endpoint_ip) {
         if(dst) { peer_authority_release(v); return EACCES; }
         dst=&t->pods[i];
     }
@@ -431,7 +428,7 @@ int peer_node_pool_rpc_source(struct peer_node_pool_worker *w,unsigned slot,uint
         !strcmp(origin->service_account,src->service_account)) {
         const struct dmesh_gen_service *s=rpc_service(v,dst->uid,endpoint_port,0,0);
         if(s && original_ip && original_port==s->port &&
-            (original_ip==endpoint_ip || original_ip==htonl(s->cluster_ip_be))) {
+            (original_ip==endpoint_ip || original_ip==htonl(s->cluster_ip))) {
             rc=rpc_pin(w,lane,v,src,dst,s,endpoint_port,1,out);
         }
     }
@@ -470,7 +467,7 @@ uint64_t peer_node_pool_rpc_validate(const struct peer_node_rpc *r)
         active=rpc_workload_matches(&r->source,peer_authority_pod(v,r->source.uid)) &&
             rpc_workload_matches(&r->destination,peer_authority_pod(v,r->destination.uid)) &&
             s && !strcmp(s->key,r->service_key) && !strcmp(s->uid,r->service_uid) &&
-            r->vip && htonl(s->cluster_ip_be)==r->vip && s->port==r->vip_port;
+            r->vip && htonl(s->cluster_ip)==r->vip && s->port==r->vip_port;
     }
     uint64_t generation=active && tables && peer_node_pool_rpc_authority_generation(r) ? tables->version:0;
     peer_authority_release(v); return generation;
@@ -506,7 +503,7 @@ int peer_node_pool_rpc_local(struct peer_node_pool_worker *w,const struct peer_f
     struct peer_authority_view *v=peer_authority_acquire(w->authority);
     const struct dmesh_topology_tables *t=peer_authority_tables(v);
     const struct dmesh_gen_pod *src=peer_authority_pod(v,origin->pod_uid),*dst=NULL;
-    for(size_t i=0;t && i<t->pod_count;i++) if(htonl(t->pods[i].ip_be)==endpoint_ip) {
+    for(size_t i=0;t && i<t->pod_count;i++) if(htonl(t->pods[i].ip)==endpoint_ip) {
         if(dst) {peer_authority_release(v);return EACCES;} dst=&t->pods[i];
     }
     struct peer_local_registration r;
@@ -529,40 +526,6 @@ int peer_node_pool_rpc_local(struct peer_node_pool_worker *w,const struct peer_f
         }
     }
     peer_authority_release(v);return rc;
-}
-
-int peer_node_pool_fixture_destination(struct peer_node_pool_worker *w,unsigned slot,uint64_t instance,
-    const char *source_uid,const char *destination_uid,uint16_t port,struct peer_node_fixture_destination *out)
-{
-    if(!out) return EINVAL;
-    memset(out,0,sizeof(*out));
-    struct worker_lane *lane=io_lane(w,slot,instance);
-    if(!lane || lane->info.client || !source_uid || !destination_uid || !port) return EACCES;
-    struct peer_authority_view *view=peer_authority_acquire(w->authority);
-    const struct dmesh_gen_pod *source=peer_authority_pod(view,source_uid);
-    const struct dmesh_gen_pod *destination=peer_authority_pod(view,destination_uid);
-    struct peer_local_registration r;
-    int rc=EACCES;
-    if(source && destination && !strcmp(source->node_name,lane->info.peer) &&
-        !strcmp(destination->node_name,lane->info.node) &&
-        peer_authority_local(w->authority,destination_uid,&r) &&
-        r.pod_ip==destination->ip_be &&
-        !peer_authority_watch(w->authority,r.session_id,r.session_epoch,&out->active)) {
-        out->session=r.session_id; out->epoch=r.session_epoch; out->generation=r.peer.generation;
-        out->authority=w->authority;
-        out->ip=htonl(r.pod_ip); out->port=port; out->worker=lane->info.worker;
-        strcpy(out->namespace_name,r.identity.namespace_name); strcpy(out->service_account,r.identity.service_account);
-        rc=0;
-    }
-    peer_authority_release(view); return rc;
-}
-int peer_node_pool_fixture_active(const struct peer_node_fixture_destination *d)
-{ return d && d->active && atomic_load_explicit(d->active,memory_order_acquire); }
-void peer_node_pool_fixture_release(struct peer_node_fixture_destination *d)
-{
-    if(d && d->active) {
-        peer_authority_unhold(d->authority,d->session,d->epoch); memset(d,0,sizeof(*d));
-    }
 }
 
 static int resolve(void *ctx,const uint8_t key[32],char node[PEER_SEC_NAME_MAX])
@@ -719,7 +682,7 @@ static void deployment(struct peer_node_pool *p)
             if(!strcmp(q->destination,p->cfg.node) && !strcmp(q->source,node->name)) { contract=q; client=0; }
         }
         if(!contract || contract->workers!=p->cfg.workers ||
-            (contract->bidirectional && p->cfg.p2c) || !peer_sec_nonzero(node->dpu_static_public_key,32)) {
+            (contract->bidirectional && p->cfg.p2c) || dmesh_is_zero(node->dpu_static_public_key,32)) {
             p->deployment_valid=0; continue;
         }
         struct node_peer *peer=NULL,*empty=NULL;
@@ -729,7 +692,7 @@ static void deployment(struct peer_node_pool *p)
         }
         if(peer && (peer->revision!=contract->revision || peer->client!=client ||
             peer->bidirectional!=contract->bidirectional ||
-            peer->ip!=node->rdma_ip_be || peer->port!=node->rdma_port ||
+            peer->ip!=node->rdma_ip || peer->port!=node->rdma_port ||
             memcmp(peer->key,node->dpu_static_public_key,32))) { retire(p,peer); p->deployment_valid=0; continue; }
         if(!peer) {
             if(!empty || p->generation==UINT64_MAX) { p->deployment_valid=0; continue; }
@@ -738,7 +701,7 @@ static void deployment(struct peer_node_pool *p)
                 .instance=++p->generation,.local=strcmp(p->cfg.node,node->name)>0,
                 .bidirectional=contract->bidirectional,
                 .lane_count=p->cfg.workers*(1u+(p->cfg.p2c || contract->bidirectional)),
-                .ip=node->rdma_ip_be,.port=node->rdma_port,.created=p->now};
+                .ip=node->rdma_ip,.port=node->rdma_port,.created=p->now};
             strcpy(peer->node,node->name); memcpy(peer->key,node->dpu_static_public_key,32);
             if(peer->bidirectional)
                 fprintf(stderr,"[node pool] bidirectional contract: peer=%s lanes=%u\n",peer->node,peer->lane_count);
@@ -1037,7 +1000,7 @@ void peer_node_pool_load_publish(struct peer_node_pool *p,const struct dmesh_wor
 bool peer_node_pool_filter_workers(struct peer_node_pool *p,const struct dmesh_flow_spec *f,
                                    struct dmesh_worker_load *w,size_t count)
 {
-    if(!p || !f || !w || count!=p->cfg.workers || f->mode!=DMESH_FLOW_MODE_CLIENT) return false;
+    if(!p || !f || !w || count!=p->cfg.workers || f->mode!=DMESH_FLOW_CLIENT) return false;
     bool remote = false;
     struct peer_authority_view *v=peer_authority_acquire(p->cfg.authority);
     const struct dmesh_topology_tables *t=peer_authority_tables(v);
@@ -1047,8 +1010,8 @@ bool peer_node_pool_filter_workers(struct peer_node_pool *p,const struct dmesh_f
         const struct dmesh_gen_endpoint *ep=&t->endpoints[e];
         const struct dmesh_gen_service *svc=&t->services[ep->service];
         const struct dmesh_gen_pod *pod=&t->pods[ep->pod];
-        if(svc->port!=f->service_port || (htonl(svc->cluster_ip_be)!=f->service_ip &&
-            htonl(pod->ip_be)!=f->service_ip) || !strcmp(pod->node_name,p->cfg.node)) continue;
+        if(svc->port!=f->service_port || (htonl(svc->cluster_ip)!=f->service_ip &&
+            htonl(pod->ip)!=f->service_ip) || !strcmp(pod->node_name,p->cfg.node)) continue;
         remote = true;
         for(unsigned i=0;i<POOLS;i++) if(p->peers[i].used && !strcmp(p->peers[i].node,pod->node_name)) {
             const struct node_peer *peer=&p->peers[i];
@@ -1061,58 +1024,6 @@ bool peer_node_pool_filter_workers(struct peer_node_pool *p,const struct dmesh_f
     }
     peer_authority_release(v);
     return remote;
-}
-int peer_node_pool_load_select(struct peer_node_pool *p,const struct dmesh_flow_spec *f,
-                               const struct dmesh_worker_load *w,size_t count,size_t cursor)
-{
-    if(!p || !f || (p->cfg.p2c && !f->migration) || count!=p->cfg.workers || !p->local_load.sequence || !p->deployment_valid) return -2;
-    uint64_t now=p->cfg.now_ns(p->cfg.now_ctx);
-    if(now<p->local_load_at || now-p->local_load_at>=3*p->local_load.period_ns) return -2;
-    struct peer_authority_view *v=peer_authority_acquire(p->cfg.authority);
-    const struct dmesh_topology_tables *t=peer_authority_tables(v);
-    unsigned matched=0;int bad=0;unsigned char used[POOLS]={0};
-    struct peer_lb_remote_snapshot remote={0};
-    /* Service VIP: conservatively consider every possible remote node (H2
-     * endpoint balancing happens after OPEN). Direct Pod IP: only that node.
-     * Never charge unrelated peers; local-only destinations keep local LB. */
-    for(size_t e=0;t && e<t->endpoint_count;e++) {
-        const struct dmesh_gen_endpoint *ep=&t->endpoints[e];
-        const struct dmesh_gen_service *svc=&t->services[ep->service];
-        const struct dmesh_gen_pod *pod=&t->pods[ep->pod];
-        if(svc->port!=f->service_port || (htonl(svc->cluster_ip_be)!=f->service_ip &&
-            htonl(pod->ip_be)!=f->service_ip) || !strcmp(pod->node_name,p->cfg.node)) continue;
-        unsigned i=0;for(;i<POOLS;i++) if(p->peers[i].used && !strcmp(p->peers[i].node,pod->node_name)) break;
-        if(i==POOLS) {bad=1;break;}
-        if(used[i]) continue;
-        used[i]=1;struct node_peer *peer=&p->peers[i];
-        if(!peer->valid || peer->retiring || (!peer->client && !peer->bidirectional) ||
-            !peer->granted || !peer->control ||
-            !peer_control_session_ready(peer->control->session,now) ||
-            !peer_lb_fresh(&peer->remote_load,now,p->local_load.period_ns)) {bad=1;break;}
-        const struct peer_lb_remote_snapshot *sample=&peer->remote_load.remote_sample;
-        struct peer_lb_remote_snapshot mapped;
-        if(p->cfg.p2c) {
-            /* Use the surviving lane or the RPC-weighted mean when both
-             * lanes are available, including for the current owner. */
-            mapped=*sample;
-            for(unsigned w=0;w<count;w++) {
-                int main_failed=atomic_load(&p->worker[w].failed[i]);
-                int sub_failed=atomic_load(&p->worker[w].failed[i+POOLS]);
-                const struct peer_lb_remote_worker *sub=&sample->remote_worker[(w+1)%count];
-                if(main_failed && sub_failed) mapped.remote_worker[w].remote_valid=0;
-                else if(main_failed) mapped.remote_worker[w]=*sub;
-                else if(!sub_failed)
-                    mapped.remote_worker[w]=peer_p2c_expected_load(&sample->remote_worker[w],sub,
-                                                                   p->cfg.p2c_alpha_bps);
-            }
-            sample=&mapped;
-        }
-        peer_lb_merge(&remote,sample,!matched++);
-    }
-    peer_authority_release(v);
-    if(bad || !matched) return -2;
-    return f->migration ? peer_lb_select_migration(w,&remote,count,cursor,f->current_worker)
-                        : peer_lb_select(w,&remote,count,cursor);
 }
 int peer_node_pool_transport_ready(struct peer_node_pool *p)
 {
@@ -1144,7 +1055,7 @@ int peer_node_pool_new(const struct peer_node_pool_config *cfg,struct peer_node_
         !cfg->authority || !cfg->seed || !cfg->control ||
         !cfg->control_ctx || !cfg->node[0] || !memchr(cfg->node,0,sizeof(cfg->node)) ||
         !cfg->cluster[0] || !memchr(cfg->cluster,0,sizeof(cfg->cluster)) ||
-        !peer_sec_nonzero(cfg->boot,16) || !peer_crypto_adapter_valid(&cfg->crypto) ||
+        dmesh_is_zero(cfg->boot,16) || !peer_crypto_adapter_valid(&cfg->crypto) ||
         !cfg->control->connect || !cfg->control->progress ||
         !cfg->control->close || !cfg->control->ctx_free) return EINVAL;
     for(unsigned i=0;i<cfg->workers;i++) {

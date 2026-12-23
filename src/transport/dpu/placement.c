@@ -1,69 +1,80 @@
 #include "placement.h"
-#include <limits.h>
 
-static int choose(const struct dmesh_worker_load *workers, size_t count,
-                  size_t cursor, bool least)
+#include <string.h>
+
+static bool has_room(const struct dmesh_worker_load *worker)
 {
-    int selected = -1;
-    unsigned best = UINT_MAX;
-    for (size_t offset = 0; offset < count; ++offset) {
-        size_t i = (cursor + offset) % count;
-        const struct dmesh_worker_load *w = &workers[i];
-        if (!w->eligible || w->assigned >= w->capacity)
+    return worker->eligible && worker->assigned < worker->capacity;
+}
+
+/* The fewest instructions per second of client flows, then the fewest flows:
+ * without instruction counting it places as least-flows does. */
+static int least_instructions(const struct dmesh_worker_load *workers, size_t count,
+                              size_t first)
+{
+    int chosen = -1;
+    uint64_t least = 0;
+
+    for (size_t i = 0; i < count; ++i) {
+        const size_t w = (first + i) % count;
+        const uint64_t load = workers[w].flow_instr_ps + workers[w].pending_instr_ps;
+
+        if (!has_room(&workers[w]))
             continue;
-        /* assigned includes opening reservations and demand-created backends. */
-        if (w->assigned < best) {
-            selected = (int)i;
-            best = w->assigned;
-            if (!least) break;
+        if (chosen < 0 || load < least ||
+            (load == least && workers[w].assigned < workers[chosen].assigned)) {
+            chosen = (int)w;
+            least = load;
         }
     }
-    return selected;
+    return chosen;
 }
-static int least(const struct dmesh_flow_spec *f, const struct dmesh_worker_load *w,
-                 size_t n, size_t cursor, void *context)
+
+static int least_flows(const struct dmesh_worker_load *workers, size_t count, size_t first)
 {
-    (void)f; (void)context;
-    return choose(w, n, cursor, true);
-}
-static int round_robin(const struct dmesh_flow_spec *f, const struct dmesh_worker_load *w,
-                       size_t n, size_t cursor, void *context)
-{
-    (void)f; (void)context;
-    return choose(w, n, cursor, false);
-}
-/* The worker whose client flows retire the fewest instructions per second,
- * measured plus assumed for flows not yet measured
- * (DMESH_FLOW_PLACEMENT=least-instr); ties, such as before the first sample
- * or without instruction counting, go to the fewest assigned flows. */
-static int least_instructions(const struct dmesh_flow_spec *f, const struct dmesh_worker_load *w,
-                              size_t n, size_t cursor, void *context)
-{
-    (void)f; (void)context;
-    int selected = -1;
-    uint64_t best = 0;
-    for (size_t offset = 0; offset < n; ++offset) {
-        size_t i = (cursor + offset) % n;
-        if (!w[i].eligible || w[i].assigned >= w[i].capacity) continue;
-        uint64_t load = w[i].flow_instr_ps + w[i].pending_instr_ps;
-        if (selected < 0 || load < best ||
-            (load == best && w[i].assigned < w[selected].assigned)) {
-            selected = (int)i;
-            best = load;
-        }
+    int chosen = -1;
+
+    for (size_t i = 0; i < count; ++i) {
+        const size_t w = (first + i) % count;
+
+        if (has_room(&workers[w]) &&
+            (chosen < 0 || workers[w].assigned < workers[chosen].assigned))
+            chosen = (int)w;
     }
-    return selected;
+    return chosen;
 }
-/* Test policy: the first eligible worker, whatever its load. It packs every
- * flow onto one worker, which shows the dispatcher's svc-to-svc pair rule
- * spreading a pair regardless of the policy beneath it. */
-static int first_eligible(const struct dmesh_flow_spec *f, const struct dmesh_worker_load *w,
-                          size_t n, size_t cursor, void *context)
+
+static int round_robin(const struct dmesh_worker_load *workers, size_t count, size_t first)
 {
-    (void)f; (void)cursor; (void)context;
-    return choose(w, n, 0, false);
+    for (size_t i = 0; i < count; ++i)
+        if (has_room(&workers[(first + i) % count]))
+            return (int)((first + i) % count);
+    return -1;
 }
-const struct dmesh_placement_policy dmesh_placement_least_flows = {.select = least};
-const struct dmesh_placement_policy dmesh_placement_round_robin = {.select = round_robin};
-const struct dmesh_placement_policy dmesh_placement_least_instructions = {.select = least_instructions};
-const struct dmesh_placement_policy dmesh_placement_first_eligible = {.select = first_eligible};
+
+/* Packs the flows onto one worker, for tests of what overrides a policy. */
+static int first_eligible(const struct dmesh_worker_load *workers, size_t count, size_t first)
+{
+    (void)first;
+    return round_robin(workers, count, 0);
+}
+
+dmesh_placement_policy *dmesh_placement_by_name(const char *name)
+{
+    static const struct {
+        const char *name;
+        dmesh_placement_policy *policy;
+    } policies[] = {
+        {"least-instr", least_instructions},
+        {"least-flows", least_flows},
+        {"round-robin", round_robin},
+        {"first-eligible", first_eligible},
+    };
+
+    if (name == NULL)
+        return least_instructions;
+    for (size_t i = 0; i < sizeof(policies) / sizeof(policies[0]); ++i)
+        if (strcmp(name, policies[i].name) == 0)
+            return policies[i].policy;
+    return NULL;
+}

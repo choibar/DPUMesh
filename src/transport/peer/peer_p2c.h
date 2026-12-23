@@ -27,8 +27,5 @@ int peer_p2c_read_alpha(unsigned *alpha_bps);
 uint64_t peer_p2c_policy(const struct peer_lb_remote_cache *, unsigned worker,
                          uint64_t now, uint64_t local_period, unsigned alpha_bps);
 bool peer_p2c_draw_sub(uint64_t policy, uint64_t now, unsigned *rng_state);
-struct peer_lb_remote_worker peer_p2c_expected_load(const struct peer_lb_remote_worker *primary,
-                                                    const struct peer_lb_remote_worker *sub,
-                                                    unsigned alpha_bps);
 
 #endif

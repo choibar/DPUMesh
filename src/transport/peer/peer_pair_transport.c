@@ -1,4 +1,3 @@
-#define _GNU_SOURCE
 #include "peer_pair_transport.h"
 #include "peer_profile.h"
 #include "peer_dpa_abi.h"
@@ -49,7 +48,6 @@ struct pair_conn {
 _Static_assert(DMESH_CHANNEL_MAX <= DMESH_LIVE_SLOTS_MAX, "live list capacity");
 
 struct peer_pair_transport {
-    struct arm_path_profile profile;
     struct transfer_size_profile rdma_data, rdma_control;
     struct peer_pair_transport_config cfg;
     struct peer_pair_driver driver;
@@ -221,7 +219,7 @@ static int identity_valid(struct peer_pair_transport *rt, const struct peer_pair
            dmesh_peer_registration_equal(&reg, &o->pair.local);
 }
 
-static int live_impl(struct pair_conn *c)
+static int live(struct pair_conn *c)
 {
     struct peer_pair_transport *rt = c->rt;
     uint64_t now = rt->cfg.now_ns(rt->cfg.now_ctx);
@@ -254,16 +252,6 @@ static int live_impl(struct pair_conn *c)
     }
 
     return 1;
-}
-
-static int live(struct pair_conn *c)
-{
-    struct arm_path_profile *p = &c->rt->profile;
-    struct arm_profile_stamp stamp = arm_profile_begin(p, ARM_PROF_PAIR_LIVE);
-    int rc = live_impl(c);
-    arm_profile_end(p, ARM_PROF_PAIR_LIVE, stamp, rc);
-
-    return rc;
 }
 
 static struct pair_conn *lookup(struct peer_pair_transport *rt, struct peer_pair_ref ref)
@@ -340,7 +328,7 @@ static int drained(struct pair_conn *c)
 {
     struct dmesh_peer_channel *ch = c->channel;
     if (ch && ch->conn == c &&
-        (ch->staging_bytes || ch->inflight_bytes || ch->ack_staged || ch->tx_len || ch->rx_len))
+        (ch->staging_bytes || ch->inflight_bytes || ch->ack_staged || ch->blocked_type || ch->rx_len))
         return 0;
 
     return dma_fenced(c) && c->carrier && c->rt->driver.send_drained(c->carrier) == 1;
@@ -379,7 +367,7 @@ static int prepared_pair(const struct peer_pair_offer *o, int incoming)
 {
     const struct dmesh_peer_pair *p = &o->pair;
     const struct dmesh_peer_connection_open *in = &o->intent;
-    return dmesh_peer_registration_valid(&p->remote) && peer_sec_nonzero(p->association, 16) &&
+    return dmesh_peer_registration_valid(&p->remote) && !dmesh_is_zero(p->association, 16) &&
            p->lane_id && p->lane_generation && in->dst_port && !in->reserved &&
            text_valid(in->src_service_key, sizeof(in->src_service_key)) &&
            text_valid(in->src_pod_uid, sizeof(in->src_pod_uid)) &&
@@ -770,25 +758,6 @@ static int peer_key(void *conn, uint8_t key[32])
     return 0;
 }
 
-static long send_frame(void *conn, const void *buf, size_t len)
-{
-    struct pair_conn *c = conn;
-    if (!c || !live(c) || !c->active || !buf || !len || len > PEER_CARRIER_MSG_MAX)
-        return -1;
-
-    int n = c->rt->driver.carrier->send_msg(c->carrier, buf, len);
-    if (n == 1 && c->rt->rdma_data.hist) {
-        const uint8_t *h = buf;
-        int data = len >= PEER_CARRIER_HEADER_BYTES && peer_data_tag(h) >> 13 == PEER_SEC_DATA;
-        transfer_size_record(data ? &c->rt->rdma_data : &c->rt->rdma_control, (uint32_t)len);
-    }
-
-    if (n < 0)
-        fault(c);
-
-    return n == 1 ? (long)len : n;
-}
-
 static long recv_frame(void *conn, void *buf, size_t cap)
 {
     struct pair_conn *c = conn;
@@ -812,13 +781,8 @@ static int frame_reserve(void *conn, struct peer_carrier_frame_lease *out)
     struct pair_conn *c = conn;
     if (!c || !live(c) || !c->active)
         return -1;
-    if (!c->rt->driver.carrier->frame_reserve)
-        return -2;
 
-    struct arm_profile_stamp stamp = arm_profile_begin(&c->rt->profile, ARM_PROF_WIRE_RESERVE);
     int n = c->rt->driver.carrier->frame_reserve(c->carrier, out);
-    arm_profile_end(&c->rt->profile, ARM_PROF_WIRE_RESERVE, stamp, n);
-
     if (n < 0)
         fault(c);
 
@@ -828,32 +792,7 @@ static int frame_reserve(void *conn, struct peer_carrier_frame_lease *out)
 static int frame_cancel(void *conn, struct peer_carrier_frame_lease *l)
 {
     struct pair_conn *c = conn;
-    return c && c->carrier && c->rt->driver.carrier->frame_cancel
-               ? c->rt->driver.carrier->frame_cancel(c->carrier, l)
-               : -1;
-}
-
-static int frame_acquire(void *conn, struct peer_carrier_rx_frame *f)
-{
-    struct pair_conn *c = conn;
-    if (!c || !live(c) || !c->active)
-        return -1;
-    if (!c->rt->driver.carrier->frame_acquire)
-        return -2;
-
-    struct arm_profile_stamp stamp = arm_profile_begin(&c->rt->profile, ARM_PROF_WIRE_ACQUIRE);
-    int n = c->rt->driver.carrier->frame_acquire(c->carrier, f);
-    arm_profile_end(&c->rt->profile, ARM_PROF_WIRE_ACQUIRE, stamp, n);
-
-    return n;
-}
-
-static int frame_release(void *conn, struct peer_carrier_rx_frame *f)
-{
-    struct pair_conn *c = conn;
-    return c && c->carrier && c->rt->driver.carrier->frame_release
-               ? c->rt->driver.carrier->frame_release(c->carrier, f)
-               : -1;
+    return c && c->carrier ? c->rt->driver.carrier->frame_cancel(c->carrier, l) : -1;
 }
 
 static int frame_commit(void *conn,
@@ -862,14 +801,13 @@ static int frame_commit(void *conn,
                         const struct peer_carrier_payload *payload)
 {
     struct pair_conn *c = conn;
-    if (!c || !c->carrier || !c->rt->driver.carrier->frame_commit)
+    if (!c || !c->carrier)
         return -1;
     if (!live(c) || !c->active) {
         (void)frame_cancel(conn, l);
         return -1;
     }
 
-    struct arm_profile_stamp stamp = arm_profile_begin(&c->rt->profile, ARM_PROF_WIRE_COMMIT);
     int data = 0;
     if (c->rt->rdma_data.hist) {
         const uint8_t *h = payload ? payload->tx_header : l->header;
@@ -880,9 +818,7 @@ static int frame_commit(void *conn,
     if (n == 1)
         transfer_size_record(data ? &c->rt->rdma_data : &c->rt->rdma_control,
                              (uint32_t)len + PEER_CARRIER_HEADER_BYTES);
-    arm_profile_end(&c->rt->profile, ARM_PROF_WIRE_COMMIT, stamp, n);
-
-    if (n != 1)
+    else
         fault(c);
 
     return n;
@@ -909,12 +845,8 @@ static int progress(void *ctx)
     void *unexpected = NULL;
     int n = 0;
 
-    if (!rt->driver.has_live || rt->driver.has_live(rt->driver.ctx)) {
-        struct arm_profile_stamp stamp = arm_profile_begin(&rt->profile, ARM_PROF_WIRE_PROGRESS);
+    if (!rt->driver.has_live || rt->driver.has_live(rt->driver.ctx))
         n = rt->driver.carrier->progress(rt->driver.ctx, &unexpected, 1, &accepted);
-        arm_profile_end(&rt->profile, ARM_PROF_WIRE_PROGRESS, stamp, n);
-    } else
-        arm_profile_count(&rt->profile, ARM_CNT_WIRE_SKIPPED);
 
     if (n > 0)
         moved = 1;
@@ -927,7 +859,6 @@ static int progress(void *ctx)
         if (!c->used)
             continue;
 
-        arm_profile_count(&rt->profile, ARM_CNT_PAIR_SCANNED);
         locate_channel(c);
 
         if (n < 0 || accepted || now < rt->last_now)
@@ -1000,7 +931,6 @@ static int send_drained(void *opaque)
     return c && live(c) && c->carrier && c->rt->driver.send_drained(c->carrier) == 1;
 }
 static const struct dmesh_peer_transport OPS = {.peer_key = peer_key,
-                                                .send = send_frame,
                                                 .recv = recv_frame,
                                                 .close = close_conn,
                                                 .connect_pair = connect_pair,
@@ -1011,9 +941,7 @@ static const struct dmesh_peer_transport OPS = {.peer_key = peer_key,
                                                 .pending = pending,
                                                 .frame_reserve = frame_reserve,
                                                 .frame_commit = frame_commit,
-                                                .frame_cancel = frame_cancel,
-                                                .frame_acquire = frame_acquire,
-                                                .frame_release = frame_release};
+                                                .frame_cancel = frame_cancel};
 
 const struct dmesh_peer_transport *peer_pair_transport_ops(void)
 {
@@ -1027,16 +955,6 @@ struct driver_group {
     void *select_ctx;
     struct peer_pair_driver children[];
 };
-
-static int group_rx_pool_set(void *ctx, const struct peer_carrier_rx_pool *pool)
-{
-    struct driver_group *g = ctx;
-    for (unsigned i = 0; i < g->count; i++)
-        if (!g->children[i].carrier->rx_pool_set ||
-            g->children[i].carrier->rx_pool_set(g->children[i].ctx, pool))
-            return -1;
-    return 0;
-}
 
 static int group_prepare(void *ctx,
                          const struct dmesh_peer_pair *pair,
@@ -1166,9 +1084,6 @@ int peer_pair_driver_group_new(const struct peer_pair_driver *children,
     g->carrier.progress = group_progress;
     g->carrier.epfd = group_epfd;
     g->carrier.ctx_free = group_free;
-
-    if (first->carrier->rx_pool_set)
-        g->carrier.rx_pool_set = group_rx_pool_set;
     *out = *first;
     out->ctx = g;
     out->carrier = &g->carrier;
@@ -1236,8 +1151,8 @@ int peer_pair_transport_new_driver(const struct peer_pair_transport_config *cfg,
     if (!cfg || cfg->worker >= PEER_SEC_LANES_MAX || !cfg->connections ||
         cfg->connections > DMESH_CHANNEL_MAX || !cfg->setup_timeout_ns || !cfg->dma_fenced || !d ||
         !d->ctx || !peer_carrier_ops_valid(d->carrier) || (!d->prepare && !d->prepare_pair) ||
-        !d->activate || !d->send_drained || !d->close || !d->carrier->progress || !d->carrier->send_msg ||
-        !d->carrier->recv_msg || !d->carrier->faulted || !d->carrier->ctx_free || !d->carrier->close ||
+        !d->activate || !d->send_drained || !d->close || !d->carrier->progress ||
+        !d->carrier->frame_reserve || !d->carrier->recv_msg || !d->carrier->faulted || !d->carrier->ctx_free || !d->carrier->close ||
         !d->carrier->epfd)
         return -1;
 
@@ -1249,7 +1164,6 @@ int peer_pair_transport_new_driver(const struct peer_pair_transport_config *cfg,
     rt->cfg = *cfg;
     rt->driver = *d;
 
-    arm_profile_init(&rt->profile, cfg->worker, -1);
     transfer_size_init(&rt->rdma_data, "rdma_data", cfg->worker, PEER_CARRIER_FRAME_BYTES);
     transfer_size_init(&rt->rdma_control, "rdma_control", cfg->worker, PEER_CARRIER_FRAME_BYTES);
 
@@ -1289,12 +1203,6 @@ int peer_pair_transport_new_driver(const struct peer_pair_transport_config *cfg,
     atomic_init(&rt->commands.wake_pending, 0);
     atomic_init(&rt->events.wake_pending, 0);
     rt->last_now = rt->cfg.now_ns(rt->cfg.now_ctx);
-
-    if (cfg->rx_pool &&
-        (!d->prepare_pair || !d->carrier->rx_pool_set || d->carrier->rx_pool_set(d->ctx, cfg->rx_pool)))
-        goto fail;
-
-    rt->cfg.rx_pool = NULL; /* drivers copied the pool; caller may use stack storage */
 
     *out = rt;
     return 0;

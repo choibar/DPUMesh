@@ -4,7 +4,8 @@ namespace Dpumesh.Grpc;
 
 /// <summary>
 /// HTTP handlers for gRPC clients over DPUMesh, such as
-/// <c>GrpcChannel.ForAddress("http://10.96.0.5:7070", new GrpcChannelOptions { HttpHandler = DpumeshHttpHandler.Create() })</c>.
+/// <c>GrpcChannel.ForAddress("http://10.96.0.5:7070",
+/// new GrpcChannelOptions { HttpHandler = DpumeshHttpHandler.Create() })</c>.
 /// </summary>
 public static class DpumeshHttpHandler
 {
@@ -50,14 +51,18 @@ public static class DpumeshHttpHandler
         }
 
         public override int Read(byte[] buffer, int offset, int count) => _reader.Read(buffer, offset, count);
-        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default) =>
+        public override ValueTask<int> ReadAsync(
+            Memory<byte> buffer, CancellationToken cancellationToken = default) =>
             _reader.ReadAsync(buffer, cancellationToken);
-        public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) =>
+        public override Task<int> ReadAsync(
+            byte[] buffer, int offset, int count, CancellationToken cancellationToken) =>
             _reader.ReadAsync(buffer, offset, count, cancellationToken);
         public override void Write(byte[] buffer, int offset, int count) => _writer.Write(buffer, offset, count);
-        public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default) =>
+        public override ValueTask WriteAsync(
+            ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default) =>
             _writer.WriteAsync(buffer, cancellationToken);
-        public override Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) =>
+        public override Task WriteAsync(
+            byte[] buffer, int offset, int count, CancellationToken cancellationToken) =>
             _writer.WriteAsync(buffer, offset, count, cancellationToken);
         public override void Flush() => _writer.Flush();
         public override Task FlushAsync(CancellationToken cancellationToken) => _writer.FlushAsync(cancellationToken);

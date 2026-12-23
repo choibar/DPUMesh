@@ -1,211 +1,253 @@
 #include "service_resolve.h"
+
 #include <arpa/inet.h>
 #include <ctype.h>
 #include <errno.h>
 #include <netdb.h>
 #include <pthread.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
 #include <time.h>
 
-#define TARGET_MAX (DMESH_TARGET_HOST_MAX + 7)   /* host + ":65535" + NUL */
+#define TARGET_BYTES   (DMESH_TARGET_HOST_MAX + sizeof(":65535"))
+#define LIST_DELIMITER ", \t\n"
 
 struct answer {
-    char target[TARGET_MAX];
-    int error;                         /* 0, or ENOENT for a name with no address */
-    uint32_t ipv4;
+    char target[TARGET_BYTES];
+    int error; /* 0, or ENOENT for a name without an address */
+    uint32_t ip;
     uint16_t port;
-    uint64_t expires_ns;               /* 0 = empty or invalidated */
+    uint64_t expires_ns; /* 0 = no answer */
 };
-struct address { uint32_t ipv4; uint16_t port; };
 
-static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
+struct address {
+    uint32_t ip;
+    uint16_t port;
+};
+
+static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER; /* of everything below */
 static struct answer answers[DMESH_RESOLVE_ENTRIES];
-static unsigned next_answer;
-static struct address ids[DMESH_RESOLVE_IDS];
-static int n_ids;
-static char targets[DMESH_TARGETS_MAX][TARGET_MAX];
-static uint16_t target_ports[DMESH_TARGETS_MAX];
-static int n_targets = -1;             /* -1 until $DPUMESH_TARGETS is read */
-static int targets_error;
-static uint64_t clock_offset;
-static int (*gai)(const char *, const char *, const struct addrinfo *, struct addrinfo **) = getaddrinfo;
-static void (*freeai)(struct addrinfo *) = freeaddrinfo;
+static unsigned next_answer; /* the entry to replace next */
+static struct address addresses[DMESH_RESOLVE_IDS];
+static int address_count;
+static char listed_targets[DMESH_TARGETS_MAX][TARGET_BYTES];
+static uint16_t listed_ports[DMESH_TARGETS_MAX];
+static int listed_count = -1; /* -1 until $DPUMESH_TARGETS is read */
+static bool is_list_malformed;
 
-static uint64_t now_ns(void)
+static int fail(int error)
 {
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec + clock_offset;
+    errno = error;
+    return -1;
 }
-/* Splits "<host>:<port>". 0, or -1 + EINVAL. */
-static int parse_target(const char *target, char *host, uint16_t *port)
+
+static uint64_t monotonic_ns(void)
 {
-    const char *colon = target ? strrchr(target, ':') : NULL;
-    size_t len = colon ? (size_t)(colon - target) : 0;
-    if (!len || len > DMESH_TARGET_HOST_MAX) { errno = EINVAL; return -1; }
-    for (size_t i = 0; i < len; ++i)
-        if (!isalnum((unsigned char)target[i]) && target[i] != '.' && target[i] != '-' && target[i] != '_') {
-            errno = EINVAL; return -1;
-        }
+    struct timespec now;
+
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return (uint64_t)now.tv_sec * 1000000000ull + (uint64_t)now.tv_nsec;
+}
+
+/* Returns the port, or -1. */
+static int parse_port(const char *text)
+{
     char *end;
-    long p = strtol(colon + 1, &end, 10);
-    if (!isdigit((unsigned char)colon[1]) || *end || p < 1 || p > 65535) { errno = EINVAL; return -1; }
-    memcpy(host, target, len); host[len] = 0;
-    *port = (uint16_t)p;
+    long port = strtol(text, &end, 10);
+
+    return isdigit((unsigned char)*text) && *end == '\0' && port >= 1 && port <= 65535
+               ? (int)port
+               : -1;
+}
+
+int dmesh_served_port(void)
+{
+    const char *value = getenv("DPUMESH_PORT");
+
+    return value != NULL ? parse_port(value) : -1;
+}
+
+static int parse_target(const char *target, char host[DMESH_TARGET_HOST_MAX + 1],
+                        uint16_t *port)
+{
+    const char *colon = target != NULL ? strrchr(target, ':') : NULL;
+    size_t length = colon != NULL ? (size_t)(colon - target) : 0;
+    int parsed_port = colon != NULL ? parse_port(colon + 1) : -1;
+
+    if (length == 0 || length > DMESH_TARGET_HOST_MAX || parsed_port < 0)
+        return fail(EINVAL);
+    for (size_t i = 0; i < length; ++i)
+        if (!isalnum((unsigned char)target[i]) && strchr(".-_", target[i]) == NULL)
+            return fail(EINVAL);
+    memcpy(host, target, length);
+    host[length] = '\0';
+    *port = (uint16_t)parsed_port;
     return 0;
 }
-/* A name without an IPv4 address is absent; any other failure is no answer. */
-static int gai_errno(int rc)
+
+/* Asks DNS. Returns 0 or an errno: ENOENT says that the name has no address,
+ * anything else that there is no answer. */
+static int ask_dns(const char *host, uint32_t *ip)
 {
-    switch (rc) {
+    struct addrinfo hints = {.ai_family = AF_INET, .ai_socktype = SOCK_STREAM};
+    struct addrinfo *results = NULL;
+
+    switch (getaddrinfo(host, NULL, &hints, &results)) {
+    case 0:
+        *ip = ((const struct sockaddr_in *)results->ai_addr)->sin_addr.s_addr;
+        freeaddrinfo(results);
+        return 0;
     case EAI_NONAME:
-#ifdef EAI_NODATA
     case EAI_NODATA:
-#endif
-#ifdef EAI_ADDRFAMILY
     case EAI_ADDRFAMILY:
-#endif
         return ENOENT;
-    case EAI_MEMORY: return ENOMEM;
-    default: return EAGAIN;
+    case EAI_MEMORY:
+        return ENOMEM;
+    default:
+        return EAGAIN;
     }
 }
-/* Caller holds mu. */
-static struct answer *cached(const char *target, uint64_t now)
+
+/* Under the lock. */
+static struct answer *find_answer(const char *target)
 {
     for (int i = 0; i < DMESH_RESOLVE_ENTRIES; ++i)
-        if (answers[i].expires_ns > now && !strcmp(answers[i].target, target)) return &answers[i];
+        if (strcmp(answers[i].target, target) == 0)
+            return &answers[i];
     return NULL;
 }
-/* target -> ipv4:port. An IPv4 literal is its own answer; a name goes through
- * the cache. A missing name is cached like an address; no answer is not, so
- * the next lookup asks again. */
-static int lookup(const char *target, uint32_t *ipv4, uint16_t *port)
+
+static void cache_answer(const char *target, int error, uint32_t ip, uint16_t port)
+{
+    pthread_mutex_lock(&lock);
+    struct answer *answer = find_answer(target);
+    if (answer == NULL) {
+        answer = &answers[next_answer];
+        next_answer = (next_answer + 1) % DMESH_RESOLVE_ENTRIES;
+    }
+    snprintf(answer->target, sizeof(answer->target), "%s", target);
+    answer->error = error;
+    answer->ip = ip;
+    answer->port = port;
+    answer->expires_ns = monotonic_ns() + DMESH_RESOLVE_TTL_NS;
+    pthread_mutex_unlock(&lock);
+}
+
+static int look_up(const char *target, uint32_t *ip, uint16_t *port)
 {
     char host[DMESH_TARGET_HOST_MAX + 1];
-    if (parse_target(target, host, port) != 0) return -1;
-    if (inet_pton(AF_INET, host, ipv4) == 1) return 0;
-    pthread_mutex_lock(&mu);
-    struct answer *a = cached(target, now_ns());
-    int error = a ? a->error : 0;
-    if (a) *ipv4 = a->ipv4;
-    pthread_mutex_unlock(&mu);
-    if (a) { if (error) { errno = error; return -1; } return 0; }
 
-    struct addrinfo hints = { .ai_family = AF_INET, .ai_socktype = SOCK_STREAM }, *res = NULL;
-    int rc = gai(host, NULL, &hints, &res);
-    error = rc ? gai_errno(rc) : 0;
-    if (!rc) {
-        if (res && res->ai_family == AF_INET && res->ai_addr)
-            *ipv4 = ((const struct sockaddr_in *)res->ai_addr)->sin_addr.s_addr;
-        else error = ENOENT;
-        freeai(res);
+    if (parse_target(target, host, port) != 0)
+        return -1;
+    if (inet_pton(AF_INET, host, ip) == 1)
+        return 0;
+
+    pthread_mutex_lock(&lock);
+    const struct answer *answer = find_answer(target);
+    bool is_cached = answer != NULL && answer->expires_ns > monotonic_ns();
+    int error = is_cached ? answer->error : 0;
+    if (is_cached)
+        *ip = answer->ip;
+    pthread_mutex_unlock(&lock);
+    if (!is_cached) {
+        error = ask_dns(host, ip);
+        if (error == 0 || error == ENOENT)
+            cache_answer(target, error, error == 0 ? *ip : 0, *port);
     }
-    if (error && error != ENOENT) { errno = error; return -1; }
+    return error == 0 ? 0 : fail(error);
+}
 
-    pthread_mutex_lock(&mu);
-    a = NULL;
-    for (int i = 0; i < DMESH_RESOLVE_ENTRIES && !a; ++i)
-        if (!strcmp(answers[i].target, target)) a = &answers[i];
-    if (!a) { a = &answers[next_answer]; next_answer = (next_answer + 1) % DMESH_RESOLVE_ENTRIES; }
-    snprintf(a->target, sizeof(a->target), "%s", target);
-    a->error = error; a->ipv4 = error ? 0 : *ipv4; a->port = *port;
-    a->expires_ns = now_ns() + DMESH_RESOLVE_TTL_NS;
-    pthread_mutex_unlock(&mu);
-    if (error) { errno = error; return -1; }
-    return 0;
-}
-/* Caller holds mu. */
-static int intern(uint32_t ipv4, uint16_t port)
+static int id_of_address(uint32_t ip, uint16_t port)
 {
-    for (int i = 0; i < n_ids; ++i)
-        if (ids[i].ipv4 == ipv4 && ids[i].port == port) return i;
-    if (n_ids == DMESH_RESOLVE_IDS) { errno = ENOSPC; return -1; }
-    ids[n_ids] = (struct address){ ipv4, port };
-    return n_ids++;
-}
-static int intern_locked(uint32_t ipv4, uint16_t port)
-{
-    pthread_mutex_lock(&mu);
-    int id = intern(ipv4, port);
-    pthread_mutex_unlock(&mu);
+    int id = 0;
+
+    pthread_mutex_lock(&lock);
+    while (id < address_count && (addresses[id].ip != ip || addresses[id].port != port))
+        ++id;
+    if (id == address_count) {
+        if (address_count < DMESH_RESOLVE_IDS)
+            addresses[address_count++] = (struct address){ip, port};
+        else
+            id = fail(ENOSPC);
+    }
+    pthread_mutex_unlock(&lock);
     return id;
 }
-/* $DPUMESH_TARGETS, read once: targets separated by commas or whitespace.
- * Caller holds mu. */
-static void load_targets(void)
+
+/* Reads $DPUMESH_TARGETS: targets between commas or white space. Under the lock. */
+static void read_list(void)
 {
-    if (n_targets >= 0) return;
-    n_targets = 0;
     const char *list = getenv("DPUMESH_TARGETS");
-    while (list && *(list += strspn(list, ", \t\n"))) {
-        size_t len = strcspn(list, ", \t\n");
-        char host[DMESH_TARGET_HOST_MAX + 1];
-        if (len >= TARGET_MAX || n_targets == DMESH_TARGETS_MAX) { targets_error = EINVAL; return; }
-        memcpy(targets[n_targets], list, len); targets[n_targets][len] = 0;
-        if (parse_target(targets[n_targets], host, &target_ports[n_targets]) != 0) { targets_error = EINVAL; return; }
-        ++n_targets;
-        list += len;
+    char host[DMESH_TARGET_HOST_MAX + 1];
+
+    listed_count = 0;
+    while (list != NULL && *(list += strspn(list, LIST_DELIMITER)) != '\0') {
+        size_t length = strcspn(list, LIST_DELIMITER);
+        is_list_malformed = length >= TARGET_BYTES || listed_count == DMESH_TARGETS_MAX;
+        if (is_list_malformed)
+            return;
+        char *target = listed_targets[listed_count];
+        memcpy(target, list, length);
+        target[length] = '\0';
+        is_list_malformed = parse_target(target, host, &listed_ports[listed_count]) != 0;
+        if (is_list_malformed)
+            return;
+        ++listed_count;
+        list += length;
     }
 }
 
 int dmesh_target_resolve(const char *target)
 {
-    uint32_t ipv4; uint16_t port;
-    if (lookup(target, &ipv4, &port) != 0) return -1;
-    return intern_locked(ipv4, port);
-}
-int dmesh_target_member(uint32_t ipv4, uint16_t port)
-{
-    pthread_mutex_lock(&mu);
-    load_targets();
-    int error = targets_error, n = n_targets;
-    pthread_mutex_unlock(&mu);
-    if (error) { errno = error; return -1; }
-    int unknown = 0;
-    for (int i = 0; i < n; ++i) {
-        uint32_t a; uint16_t p;
-        if (target_ports[i] != port) continue;
-        if (lookup(targets[i], &a, &p) != 0) { unknown |= errno != ENOENT; continue; }
-        if (a == ipv4) return intern_locked(a, p);
-    }
-    errno = unknown ? EAGAIN : ENOENT;
-    return -1;
-}
-int dmesh_target_addr(int id, uint32_t *ipv4, uint16_t *port)
-{
-    pthread_mutex_lock(&mu);
-    int known = id >= 0 && id < n_ids;
-    if (known) { *ipv4 = ids[id].ipv4; *port = ids[id].port; }
-    pthread_mutex_unlock(&mu);
-    if (!known) { errno = ENOENT; return -1; }
-    return 0;
-}
-void dmesh_target_invalidate(uint32_t ipv4, uint16_t port)
-{
-    pthread_mutex_lock(&mu);
-    for (int i = 0; i < DMESH_RESOLVE_ENTRIES; ++i)
-        if (!answers[i].error && answers[i].ipv4 == ipv4 && answers[i].port == port)
-            answers[i].expires_ns = 0;
-    pthread_mutex_unlock(&mu);
+    uint32_t ip;
+    uint16_t port;
+
+    return look_up(target, &ip, &port) == 0 ? id_of_address(ip, port) : -1;
 }
 
-#ifdef DMESH_RESOLVE_TEST
-void dmesh_resolve_test_hooks(int (*g)(const char *, const char *, const struct addrinfo *, struct addrinfo **),
-                              void (*f)(struct addrinfo *))
+int dmesh_target_member(uint32_t ip, uint16_t port)
 {
-    gai = g ? g : getaddrinfo;
-    freeai = f ? f : freeaddrinfo;
+    bool is_unknown = false;
+
+    pthread_mutex_lock(&lock);
+    if (listed_count < 0)
+        read_list();
+    pthread_mutex_unlock(&lock);
+    if (is_list_malformed)
+        return fail(EINVAL);
+    for (int i = 0; i < listed_count; ++i) {
+        uint32_t listed_ip;
+        uint16_t listed_port;
+        if (listed_ports[i] != port)
+            continue;
+        if (look_up(listed_targets[i], &listed_ip, &listed_port) != 0)
+            is_unknown |= errno != ENOENT;
+        else if (listed_ip == ip)
+            return id_of_address(ip, port);
+    }
+    return fail(is_unknown ? EAGAIN : ENOENT);
 }
-void dmesh_resolve_test_advance(uint64_t ns) { clock_offset += ns; }
-void dmesh_resolve_test_reset(void)
+
+int dmesh_target_addr(int id, uint32_t *ip, uint16_t *port)
 {
-    pthread_mutex_lock(&mu);
-    memset(answers, 0, sizeof(answers)); next_answer = 0;
-    n_ids = 0; n_targets = -1; targets_error = 0;
-    pthread_mutex_unlock(&mu);
+    pthread_mutex_lock(&lock);
+    bool is_known = id >= 0 && id < address_count;
+    if (is_known) {
+        *ip = addresses[id].ip;
+        *port = addresses[id].port;
+    }
+    pthread_mutex_unlock(&lock);
+    return is_known ? 0 : fail(ENOENT);
 }
-#endif
+
+void dmesh_target_invalidate(uint32_t ip, uint16_t port)
+{
+    pthread_mutex_lock(&lock);
+    for (int i = 0; i < DMESH_RESOLVE_ENTRIES; ++i)
+        if (answers[i].error == 0 && answers[i].ip == ip && answers[i].port == port)
+            answers[i].expires_ns = 0;
+    pthread_mutex_unlock(&lock);
+}

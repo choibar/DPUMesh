@@ -8,8 +8,8 @@
 
 namespace dpumesh::grpc {
 
-// The only native-API seam used by the adapter, held at the public dmesh.h
-// level.
+// The part of the native API (dpumesh/dmesh.h) the adapter uses, so tests can
+// replace it.
 class DmeshApiOps {
  public:
   virtual ~DmeshApiOps() = default;
@@ -27,9 +27,7 @@ class DmeshApiOps {
   virtual int AbortQp(dmesh_qp_t* qp) = 0;
   virtual void* Alloc(dmesh_qp_t* qp, uint32_t len) = 0;
   virtual int PostSend(dmesh_qp_t* qp, const void* buffer, uint32_t len) = 0;
-  virtual int Flush(dmesh_qp_t* qp) = 0;
-  virtual int PollQp(dmesh_qp_t* qp, dmesh_event_t* events,
-                     int max_events) = 0;
+  virtual int PollQp(dmesh_qp_t* qp, dmesh_event_t* events, int max_events) = 0;
   virtual void ReleaseRxBuffer(dmesh_channel_t* channel,
                                dmesh_event_t* event) = 0;
 };

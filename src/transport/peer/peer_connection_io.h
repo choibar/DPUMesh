@@ -33,9 +33,9 @@ int peer_connection_open(struct peer_connection_worker *, const struct peer_flow
                       uint32_t ip, uint16_t port, uint32_t *token);
 int peer_connection_next(struct peer_connection_worker *, unsigned *cursor, struct peer_connection_info *);
 int peer_connection_info(struct peer_connection_worker *, uint32_t token, struct peer_connection_info *);
-/* RX staging only; the legacy TX outputs are NULL/0. */
-int peer_connection_buffers(struct peer_connection_worker *, uint32_t token,
-                         void **tx, size_t *tx_bytes, void **rx, size_t *rx_bytes);
+/* Where the bytes of a connection arrive. TX has no such buffer: see below. */
+int peer_connection_rx_staging(struct peer_connection_worker *, uint32_t token,
+                               void **rx, size_t *rx_bytes);
 /* TX has no separate staging ring: acquire writable arena chunks, then submit
  * each chunk once with peer_connection_send(chunk, bytes). 1 acquired, 0 pressure,
  * negative errno. The returned body has exclusive wire-header headroom. */

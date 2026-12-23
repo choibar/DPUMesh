@@ -44,20 +44,4 @@ int peer_lb_snapshot(struct peer_lb_local_snapshot *, const struct dmesh_worker_
 int peer_lb_encode(const struct peer_lb_local_snapshot *, void *, size_t, size_t *);
 int peer_lb_receive(struct peer_lb_remote_cache *, const void *, size_t, unsigned count, uint64_t now);
 int peer_lb_fresh(const struct peer_lb_remote_cache *, uint64_t now, uint64_t local_period_ns);
-/* Max across possible remote destination nodes, preserving worker i -> i.
- * All destinations must be fresh; the caller falls back if any is missing. */
-void peer_lb_merge(struct peer_lb_remote_snapshot *, const struct peer_lb_remote_snapshot *, int first);
-/* Local score is ALWAYS flow_instr_ps + pending_instr_ps, as in least-instr.
- * Remote score is remote_worker_instr_ps + remote_pending_instr_ps. Compare
- * max(local, remote), then sum, local score, assigned, cursor. Missing remote
- * instruction samples on any candidate return -2 for the original local
- * policy; neither local worker_instr_ps nor CPU replaces the local score. */
-int peer_lb_select(const struct dmesh_worker_load *, const struct peer_lb_remote_snapshot *,
-                   size_t count, size_t cursor);
-/* Same candidate selection, but require a strictly smaller max(local, remote)
- * than current_worker. Equal scores never justify migration via tie breaks.
- * The current worker need not be eligible or have a spare slot. Missing
- * instruction telemetry, including the current worker, returns -2. */
-int peer_lb_select_migration(const struct dmesh_worker_load *, const struct peer_lb_remote_snapshot *,
-                             size_t count, size_t cursor, size_t current_worker);
 #endif

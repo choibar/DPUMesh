@@ -45,7 +45,7 @@ _Static_assert(PEER_RDMA_MAX_WORKERS > 0 && PEER_RDMA_MAX_WORKERS <= 16,
 #define PEER_RDMA_QPN_BUCKETS PEER_RDMA_QUEUE_DEPTH(2u * PEER_NODE_LANES_MAX)
 
 /* One descriptor FIFO per ARM/DPA context, shared by its QPs. Match the
- * native Host forward ring (common/ring.h); independent of NIC queue depths. */
+ * native Host forward ring (common/shared_memory.h); independent of NIC queue depths. */
 #define PEER_RDMA_DESC_RING_CAP 1024u
 
 /* DPA-owned WRITE_WITH_IMM notification receive queue. Payloads land in
@@ -78,14 +78,9 @@ _Static_assert(PEER_RDMA_MAX_WORKERS > 0 && PEER_RDMA_MAX_WORKERS <= 16,
 #define DMESH_TOPOLOGY_MAX_BYTES (16u * 1024u * 1024u)
 /* Released dedicated functions a DPU remembers until the topology rebinds them. */
 #define DMESH_FUNCTION_RELEASE_MAX 1024u
-/* Node-local compact Service IDs ([0, 127]). */
-#define DMESH_TOPOLOGY_INTERN_MAX 128
 #define DMESH_ASSERT_CLOCK_SKEW_SEC 30u
 #define DMESH_ASSERT_MAX_LIFETIME_SEC 300u
 
-/* A channel evicted and reopened between generations pays authentication
- * twice; consider the generation interval when changing idle eviction. */
-#define DMESH_CHANNEL_IDLE_NS (60ull * 1000000000ull)
 #define DMESH_CHANNEL_MAX 256u
 #define DMESH_PEER_CONNECTIONS_MAX 4095u
 #define DMESH_PEER_STAGING_MAX (16u * 1024u * 1024u)

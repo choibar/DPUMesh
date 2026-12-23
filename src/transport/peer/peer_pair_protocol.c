@@ -107,7 +107,7 @@ static int bind(struct peer_pair_protocol *w, uint32_t handle)
 }
 struct peer_pair_protocol *peer_pair_protocol_new(const struct dmesh_peer_pair *p, uint32_t local_owner)
 {
-    if (!p || !peer_sec_nonzero(p->association, 16) || !p->lane_id || !p->lane_generation ||
+    if (!p || dmesh_is_zero(p->association, 16) || !p->lane_id || !p->lane_generation ||
         (local_owner && local_owner != DMESH_PEER_HANDLE_OWNER_BIT))
         return NULL;
     struct peer_pair_protocol *w = calloc(1, sizeof(*w));
@@ -330,32 +330,16 @@ long peer_pair_protocol_encode_parts(struct peer_pair_protocol *w, uint8_t type,
     return PEER_DATA_HEADER_BYTES + h.body_len;
 }
 
-long peer_pair_protocol_encode(struct peer_pair_protocol *w, const void *input, size_t len, void *output,
-                           size_t capacity)
-{
-    if (!input || !output || len < sizeof(struct dmesh_peer_msg_header) ||
-        capacity < PEER_DATA_HEADER_BYTES)
-        return -1;
-    struct dmesh_peer_msg_header in;
-    memcpy(&in, input, sizeof(in));
-    if (in.version != 1 || in.reserved || len != sizeof(in) + in.length)
-        return -1;
-    return peer_pair_protocol_encode_parts(
-        w, in.type, in.handle, (const uint8_t *)input + sizeof(in), in.length, output,
-        (uint8_t *)output + PEER_DATA_HEADER_BYTES, capacity - PEER_DATA_HEADER_BYTES);
-}
-
 static long decode_parts(struct peer_pair_protocol *w, const void *input, const uint8_t *body,
                          size_t length, uint32_t incarnation, struct dmesh_peer_msg_header *out,
-                         void *payload, size_t capacity, uint32_t *data_seq)
+                         void *payload, size_t capacity)
 {
     struct peer_sec_data_header h;
     if (!w || !input || !out || !payload || !incarnation || (length && !body) ||
         length > PEER_SEC_DATA_MAX ||
         peer_sec_data_decode(input, PEER_DATA_HEADER_BYTES + length, &h))
         return -1;
-    *out = (struct dmesh_peer_msg_header){
-        .version = 1, .incarnation = incarnation, .handle = h.handle};
+    *out = (struct dmesh_peer_msg_header){.incarnation = incarnation, .handle = h.handle};
     struct pair_connection *s = connection(w, h.handle);
     if (h.type != PEER_SEC_STREAM_OPEN && h.type != PEER_SEC_STREAM_OPEN_ACK &&
         h.type != PEER_SEC_STREAM_ACK && (!s || !(s->flags & LIVE)))
@@ -409,17 +393,12 @@ static long decode_parts(struct peer_pair_protocol *w, const void *input, const 
     }
     case PEER_SEC_DATA: {
         if ((s->flags & (RX_FIN | CLOSED)) || s->rx_seq > UINT32_MAX ||
-            (!data_seq && capacity < sizeof(struct dmesh_peer_data_prefix) + length))
+            capacity < sizeof(struct dmesh_peer_data_prefix) + length)
             return -1;
         struct dmesh_peer_data_prefix p = {.seq = (uint32_t)s->rx_seq++};
-        if (data_seq) {
-            *data_seq = p.seq;
-            out->length = length;
-        } else {
-            memcpy(payload, &p, sizeof(p));
-            memcpy((uint8_t *)payload + sizeof(p), body, length);
-            out->length = sizeof(p) + length;
-        }
+        memcpy(payload, &p, sizeof(p));
+        memcpy((uint8_t *)payload + sizeof(p), body, length);
+        out->length = sizeof(p) + length;
         out->type = DMESH_PEER_MSG_DATA;
         break;
     }
@@ -481,16 +460,6 @@ static long decode_parts(struct peer_pair_protocol *w, const void *input, const 
     }
     return PEER_DATA_HEADER_BYTES + length;
 }
-long peer_pair_protocol_decode_parts(struct peer_pair_protocol *w,
-                                 const uint8_t header[PEER_DATA_HEADER_BYTES], const void *body,
-                                 size_t length, uint32_t incarnation,
-                                 struct dmesh_peer_msg_header *out, void *scratch, size_t capacity,
-                                 uint32_t *seq)
-{
-    if (!seq)
-        return -1;
-    return decode_parts(w, header, body, length, incarnation, out, scratch, capacity, seq);
-}
 long peer_pair_protocol_decode(struct peer_pair_protocol *w, const void *input, size_t len,
                            uint32_t incarnation, struct dmesh_peer_msg_header *out, void *payload,
                            size_t capacity)
@@ -505,5 +474,5 @@ long peer_pair_protocol_decode(struct peer_pair_protocol *w, const void *input, 
     if (len < frame)
         return 0;
     return decode_parts(w, input, (const uint8_t *)input + PEER_DATA_HEADER_BYTES,
-                        frame - PEER_DATA_HEADER_BYTES, incarnation, out, payload, capacity, NULL);
+                        frame - PEER_DATA_HEADER_BYTES, incarnation, out, payload, capacity);
 }

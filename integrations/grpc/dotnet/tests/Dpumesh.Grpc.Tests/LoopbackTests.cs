@@ -29,25 +29,27 @@ public sealed class LoopbackServer : IAsyncLifetime
         Environment.SetEnvironmentVariable("DPUMESH_SERVICE", "echo.test:50051");
     }
 
-    public WebApplication? App { get; private set; }
+    private WebApplication? _app;
 
-    public GrpcChannel Channel { get; } = GrpcChannel.ForAddress("http://echo.test:50051",
+    public GrpcChannel Channel { get; } = CreateChannel();
+
+    public Echo.EchoClient Client => new(Channel);
+
+    public async Task InitializeAsync() => _app = await StartAsync();
+
+    public async Task DisposeAsync()
+    {
+        Channel.Dispose();
+        if (_app != null) await _app.DisposeAsync();
+    }
+
+    public static GrpcChannel CreateChannel() => GrpcChannel.ForAddress("http://echo.test:50051",
         new GrpcChannelOptions
         {
             HttpHandler = DpumeshHttpHandler.Create(),
             MaxReceiveMessageSize = null,
             MaxSendMessageSize = null,
         });
-
-    public Echo.EchoClient Client => new(Channel);
-
-    public async Task InitializeAsync() => App = await StartAsync();
-
-    public async Task DisposeAsync()
-    {
-        Channel.Dispose();
-        if (App != null) await App.DisposeAsync();
-    }
 
     public static async Task<WebApplication> StartAsync()
     {
@@ -79,9 +81,7 @@ public sealed class LoopbackServer : IAsyncLifetime
 }
 
 [CollectionDefinition("loopback")]
-public sealed class LoopbackCollection : ICollectionFixture<LoopbackServer>
-{
-}
+public sealed class LoopbackCollection : ICollectionFixture<LoopbackServer>;
 
 [Collection("loopback")]
 public sealed class LoopbackTests(LoopbackServer server)
@@ -180,9 +180,9 @@ public sealed class LoopbackTests(LoopbackServer server)
     [Fact]
     public async Task CancellationThenReuse()
     {
-        using var cts = new CancellationTokenSource(100);
+        using var cancellation = new CancellationTokenSource(100);
         var error = await Assert.ThrowsAsync<RpcException>(() => server.Client.SleepAsync(
-            new Payload { DelayMs = 5000 }, cancellationToken: cts.Token).ResponseAsync);
+            new Payload { DelayMs = 5000 }, cancellationToken: cancellation.Token).ResponseAsync);
         Assert.Equal(StatusCode.Cancelled, error.StatusCode);
         var data = Bytes(100);
         Assert.Equal(data, (await server.Client.UnaryAsync(new Payload { Data = data })).Data);
@@ -193,8 +193,7 @@ public sealed class LoopbackTests(LoopbackServer server)
     {
         for (var i = 0; i < 20; ++i)
         {
-            using var channel = GrpcChannel.ForAddress("http://echo.test:50051",
-                new GrpcChannelOptions { HttpHandler = DpumeshHttpHandler.Create() });
+            using var channel = LoopbackServer.CreateChannel();
             var data = Bytes(1000);
             var reply = await new Echo.EchoClient(channel).UnaryAsync(new Payload { Data = data });
             Assert.Equal(data, reply.Data);
@@ -211,8 +210,7 @@ public sealed class ServerLifecycleTests
     public async Task StoppedServerFailsCallsThenRestartServes()
     {
         var app = await LoopbackServer.StartAsync();
-        using (var channel = GrpcChannel.ForAddress("http://echo.test:50051",
-            new GrpcChannelOptions { HttpHandler = DpumeshHttpHandler.Create() }))
+        using (var channel = LoopbackServer.CreateChannel())
         {
             var client = new Echo.EchoClient(channel);
             Assert.Equal(1, (await client.UnaryAsync(new Payload { Count = 1 })).Count);
@@ -224,8 +222,7 @@ public sealed class ServerLifecycleTests
         }
 
         await using var restarted = await LoopbackServer.StartAsync();
-        using var fresh = GrpcChannel.ForAddress("http://echo.test:50051",
-            new GrpcChannelOptions { HttpHandler = DpumeshHttpHandler.Create() });
+        using var fresh = LoopbackServer.CreateChannel();
         var reply = await new Echo.EchoClient(fresh).UnaryAsync(new Payload { Count = 7 });
         Assert.Equal(7, reply.Count);
     }

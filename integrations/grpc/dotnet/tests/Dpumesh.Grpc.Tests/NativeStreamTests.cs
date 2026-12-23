@@ -16,7 +16,7 @@ public sealed class NativeStreamTests
     {
         System.Runtime.CompilerServices.RuntimeHelpers.RunClassConstructor(typeof(LoopbackServer).TypeHandle);
         var accepted = Channel.CreateUnbounded<NativeStream>();
-        void Accept(IntPtr handle) => accepted.Writer.TryWrite(new NativeStream(handle));
+        void Accept(NativeStream stream) => accepted.Writer.TryWrite(stream);
         DpumeshRuntime.Shared.Listen(Accept);
         try
         {
@@ -33,17 +33,17 @@ public sealed class NativeStreamTests
     private static async Task<byte[]> ReadExactlyAsync(PipeReader reader, int length)
     {
         var received = new byte[length];
-        var at = 0;
-        while (at < length)
+        var offset = 0;
+        while (offset < length)
         {
             var result = await reader.ReadAsync();
             foreach (var segment in result.Buffer)
             {
-                segment.Span.CopyTo(received.AsSpan(at));
-                at += segment.Length;
+                segment.Span.CopyTo(received.AsSpan(offset));
+                offset += segment.Length;
             }
             reader.AdvanceTo(result.Buffer.End);
-            if (result.IsCompleted && at < length) throw new EndOfStreamException($"{at} of {length}");
+            if (result.IsCompleted && offset < length) throw new EndOfStreamException($"{offset} of {length}");
         }
         return received;
     }

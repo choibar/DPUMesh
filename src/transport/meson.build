@@ -1,101 +1,56 @@
-project('dpumesh', 'c', 'cpp',
+project('dpumesh-transport', 'c',
   version : '1.0.0',
   license : 'BSD-3',
-  default_options : ['buildtype=debugoptimized'],
+  default_options : ['buildtype=debugoptimized', 'c_std=gnu11', 'warning_level=2'],
   meson_version : '>=0.61.2'
 )
 
-# The DOCA transport: the only tree that includes DOCA headers. It is split by
-# the side that runs it and built into static archives that every consumer
-# links (the `dpumesh` binary below, the Rust proxy's `linkerd/doca/build.rs`,
-# `bench/dmesh-router-cpp`, the host library's root Makefile), so this file is
-# the single list of transport sources.
+# The DPU side of the DOCA transport, as three static archives. The Rust proxy
+# (linkerd2-proxy/linkerd/doca) and bench/dma link them, whole: dpu and
+# peer use each other.
 #
-#   common/  buffers, rings, per-worker objects, Comch control-path framing,
-#            DPA thread/msgq management (both sides)
-#   dpu/     Comch server, forward DPA threads, the reverse DPA thread
-#   host/    Comch client, and the channel layer the host library builds on
-#   device/  the DPA kernel (compiled by dpacc, see build_dpacc.sh)
+#   libdmesh_dpu.a         sessions, dispatcher, workers and their copies (dpu/),
+#                          identity, topology and registrations (control/)
+#   peer/libdmesh_peer.a   the flows between nodes (peer/)
+#   device/dpa_kernel.a    the DPA kernels (device/, peer/device/), from dpacc
 #
-# The programs live elsewhere and link these archives: apps/dma_bench
-# (`dpumesh_dpu`), apps/dmesh-router-cpp and the Rust proxy
-# (linkerd/doca/build.rs).
+# The host side (host/) is part of the host library: see the root Makefile.
+add_project_arguments('-D_GNU_SOURCE', '-DDOCA_ALLOW_EXPERIMENTAL_API', language : 'c')
 
-# Comment this line to restore warnings of experimental DOCA features
-add_project_arguments('-D DOCA_ALLOW_EXPERIMENTAL_API', language: ['c', 'cpp'])
+# Sources include headers of every directory by their bare name.
+inc_dirs = include_directories('/opt/mellanox/doca/include/', 'common', 'control', 'dpu', 'peer')
 
-# Every subdirectory is on the include path so sources keep their bare
-# `#include "x.h"` lines; a header lives next to its .c.
-inc_dirs = include_directories('/opt/mellanox/doca/include/', 'common', 'dpu', 'host')
+deps = [
+  dependency('threads'),
+  dependency('doca-common'),
+  dependency('doca-comch'),
+  dependency('doca-dpa'),
+  dependency('libflexio'),
+  dependency('libcrypto'),
+  dependency('libssl'),
+]
 
-deps = []
-deps += dependency('threads')
-deps += dependency('doca-common')
-deps += dependency('doca-comch')
-deps += dependency('doca-dma')
-deps += dependency('doca-dpa')
-deps += dependency('libflexio')
-deps += dependency('libcrypto')
-
-# DPA management (common/dpa.c, and comch_msgq.c on top of it) references the
-# dpacc host stub; the host library's Makefile compiles part of the DPA-free
-# set on its own.
-common_nodpa_srcs = files(
-  'common/buffer.c',
-  'common/ring.c',
-  'common/object.c',
-  'common/common.c',
-  'common/comch_common.c',
-  'common/comch_consumer.c',
-  'common/comch_producer.c',
-)
-common_srcs = common_nodpa_srcs + files('common/dpa.c', 'common/dpa_runtime.c', 'common/comch_msgq.c')
-dpu_srcs = files(
-  'dpu/comch_server.c',
-  'dpu/dispatcher.c',
-  'dpu/placement.c',
-  'dpu/dma.c',
-  'dpu/dpa_mux.c',
-  'dpu/ec_rev.c',
-  'dpu/mux_probe.c',
-)
-host_srcs = files(
-  'host/comch_client.c',
-)
-# The host library's channel layer. host_stubs.c stubs the server-side symbol
-# the shared sources reference, so this archive must never be linked together
-# with dmesh_dpu.
-channel_srcs = files(
-  'host/channel.c',
-  'host/registration_client.c',
-  'host/host_stubs.c',
-)
-
-# DPA device code: dpacc produces device/dpa_kernel.a (plus the host stub that
-# registers the DPA app), linked into every DPU-side binary.
-program_name = 'dpa_kernel'
-dpacc_build_script = meson.project_source_root() / 'build_dpacc.sh'
-dpacc_mcpu_flag = 'nv-dpa-bf3'
-doca_lib_dir = dependency('doca-dpa').get_variable(pkgconfig : 'libdir')
-
-# Kernel and argument-layout changes must rebuild the archive at build time,
-# not only during meson setup/reconfigure.
 subdir('device')
 subdir('peer')
 
-dmesh_common = static_library('dmesh_common', common_srcs,
-  dependencies : deps,
-  include_directories : inc_dirs,
-)
-dmesh_dpu = static_library('dmesh_dpu', dpu_srcs,
-  dependencies : deps,
-  include_directories : inc_dirs,
-)
-dmesh_host = static_library('dmesh_host', host_srcs,
-  dependencies : deps,
-  include_directories : inc_dirs,
-)
-dmesh_channel = static_library('dmesh_channel', channel_srcs,
+dmesh_dpu = static_library('dmesh_dpu',
+  'common/doca_util.c',
+  'control/local_control_session.c',
+  'control/peer_authority.c',
+  'control/peer_identity.c',
+  'control/peer_topology.c',
+  'dpu/dispatcher.c',
+  'dpu/dpa_runtime.c',
+  'dpu/dpa_thread.c',
+  'dpu/flow_balance.c',
+  'dpu/forward.c',
+  'dpu/forward_pod.c',
+  'dpu/listeners.c',
+  'dpu/mailbox.c',
+  'dpu/placement.c',
+  'dpu/reverse.c',
+  'dpu/session.c',
+  'dpu/worker.c',
   dependencies : deps,
   include_directories : inc_dirs,
 )

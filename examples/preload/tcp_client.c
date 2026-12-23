@@ -1,201 +1,198 @@
-/* Blocking POSIX TCP validation client driven over stdin.
- * Each RUN uses one thread per connection for byte-exact round trips and reports
- * success, failure, latency, and request rate. Usage: tcp_client <host> <port>. */
-#define _POSIX_C_SOURCE 200809L
-#include <stdio.h>
+/* An ordinary blocking socket client for an echo server, tcp_client <ip> <port>.
+ * It reads commands from its standard input:
+ *
+ *   RUN <messages> <bytes> <connections>
+ *   QUIT
+ *
+ * A run sends the messages one at a time on each connection, one thread per
+ * connection, compares every reply, and prints
+ *
+ *   RESULT <ok> <failed> <p50 us> <p99 us> <messages/s>
+ */
+#include <arpa/inet.h>
+#include <errno.h>
+#include <pthread.h>
+#include <signal.h>
+#include <stdbool.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <errno.h>
-#include <unistd.h>
-#include <signal.h>
-#include <time.h>
-#include <pthread.h>
 #include <sys/socket.h>
 #include <sys/time.h>
-#include <netinet/in.h>
-#include <netinet/tcp.h>
-#include <arpa/inet.h>
+#include <time.h>
+#include <unistd.h>
 
-#define MAX_CONNS 1024
-#define MAX_SIZE  (1 << 20)
+#define MAX_CONNECTIONS   1024
+#define MAX_MESSAGE_BYTES (1 << 20)
+#define REPLY_TIMEOUT_S   5 /* a lost reply is a failure, not a hang */
 
-static uint64_t now_us(void) {
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (uint64_t)ts.tv_sec * 1000000ull + (uint64_t)ts.tv_nsec / 1000ull;
+struct connection {
+    const struct sockaddr_in *server;
+    pthread_t thread;
+    long bytes;
+    long first_message;
+    long messages;
+    uint32_t *latencies_us; /* of the good messages */
+    long ok;
+};
+
+static uint64_t now_us(void)
+{
+    struct timespec now;
+
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return (uint64_t)now.tv_sec * 1000000u + (uint64_t)now.tv_nsec / 1000u;
 }
 
-static int write_full(int fd, const char *buf, size_t len) {
-    size_t done = 0;
-    while (done < len) {
-        ssize_t n = write(fd, buf + done, len - done);
-        if (n > 0) { done += (size_t)n; continue; }
-        if (n < 0 && errno == EINTR) continue;
+static bool write_all(int fd, const char *bytes, long length)
+{
+    while (length > 0) {
+        ssize_t written = write(fd, bytes, (size_t)length);
+        if (written < 0 && errno == EINTR)
+            continue;
+        if (written <= 0)
+            return false;
+        bytes += written;
+        length -= written;
+    }
+    return true;
+}
+
+static bool read_all(int fd, char *bytes, long length)
+{
+    while (length > 0) {
+        ssize_t received = read(fd, bytes, (size_t)length);
+        if (received < 0 && errno == EINTR)
+            continue;
+        if (received <= 0)
+            return false;
+        bytes += received;
+        length -= received;
+    }
+    return true;
+}
+
+static int connect_to(const struct sockaddr_in *server)
+{
+    const struct timeval timeout = {.tv_sec = REPLY_TIMEOUT_S};
+    struct sockaddr_in peer = {0};
+    socklen_t size = sizeof(peer);
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+
+    if (fd < 0)
+        return -1;
+    if (connect(fd, (const struct sockaddr *)server, sizeof(*server)) != 0 ||
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) != 0 ||
+        getpeername(fd, (struct sockaddr *)&peer, &size) != 0) {
+        close(fd);
         return -1;
     }
-    return 0;
+    if (peer.sin_addr.s_addr != server->sin_addr.s_addr || peer.sin_port != server->sin_port)
+        fprintf(stderr, "tcp_client: getpeername is not the address it connected to\n");
+    return fd;
 }
 
-/* 0 = ok, -1 = EOF/error, -2 = timeout (SO_RCVTIMEO expired — reply lost). */
-static int read_full(int fd, char *buf, size_t len) {
-    size_t done = 0;
-    while (done < len) {
-        ssize_t n = read(fd, buf + done, len - done);
-        if (n > 0) { done += (size_t)n; continue; }
-        if (n == 0) return -1;                     /* EOF mid-message */
-        if (errno == EINTR) continue;
-        if (errno == EAGAIN || errno == EWOULDBLOCK) return -2;
-        return -1;
-    }
-    return 0;
-}
+/* Ends at the first failure: a late reply would be taken for the next one. */
+static void *run_connection(void *argument)
+{
+    struct connection *connection = argument;
+    size_t length = (size_t)connection->bytes;
+    char *message = malloc(length);
+    char *reply = malloc(length);
+    int fd = message != NULL && reply != NULL ? connect_to(connection->server) : -1;
 
-static int cmp_u32(const void *a, const void *b) {
-    uint32_t x = *(const uint32_t *)a, y = *(const uint32_t *)b;
-    return x < y ? -1 : x > y;
-}
-
-typedef struct {
-    struct sockaddr_in sin;
-    long idx;               /* connection index (diagnostics) */
-    long size;
-    long base, quota;       /* this thread owns messages [base, base+quota) */
-    uint32_t *lat;          /* slice of the global array: lat[base..], nlat used */
-    long nlat;
-    unsigned long long ok, fail;
-} worker_t;
-
-static void *worker_fn(void *arg) {
-    worker_t *w = (worker_t *)arg;
-    char *out = malloc((size_t)w->size), *in = malloc((size_t)w->size);
-    int fd = -1;
-    if (!out || !in) goto all_fail;
-
-    fd = socket(AF_INET, SOCK_STREAM, 0);
-    if (fd < 0 || connect(fd, (struct sockaddr *)&w->sin, sizeof w->sin) < 0)
-        goto all_fail;
-    /* A lost message must become a COUNTED FAILURE, not a permanent hang: over a
-     * transport that can drop (unlike kernel TCP loopback) an unbounded blocking
-     * read would wedge the whole RUN. Plain POSIX — stays vanilla. */
-    struct timeval tv = { 5, 0 };
-    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
-
-    /* Transparency check (conn 0): getpeername must report the address we dialed —
-     * over kernel TCP trivially, over DPUmesh only if the shim tells the truth (not
-     * 127.0.0.1). Non-fatal; surfaced in the pod log. */
-    if (w->idx == 0) {
-        struct sockaddr_in pa; socklen_t pl = sizeof pa;
-        if (getpeername(fd, (struct sockaddr *)&pa, &pl) == 0) {
-            char ip[INET_ADDRSTRLEN];
-            inet_ntop(AF_INET, &pa.sin_addr, ip, sizeof ip);
-            fprintf(stderr, "tcp_client: getpeername -> %s:%d (%s dialed addr)\n",
-                    ip, ntohs(pa.sin_port),
-                    (pa.sin_addr.s_addr == w->sin.sin_addr.s_addr &&
-                     pa.sin_port == w->sin.sin_port) ? "MATCHES" : "MISMATCHES");
-        }
-    }
-
-    for (long k = 0; k < w->quota; k++) {
-        long i = w->base + k;                      /* global msg index → unique pattern */
-        for (long j = 0; j < w->size; j++)
-            out[j] = (char)(0x5A ^ (i * 131) ^ (j * 7));
-        uint64_t t0 = now_us();
-        if (write_full(fd, out, (size_t)w->size) < 0) { w->fail++; continue; }
-        int r = read_full(fd, in, (size_t)w->size);
-        if (r == -2) {                             /* reply lost → conn is suspect: stop it */
-            fprintf(stderr, "tcp_client: TIMEOUT conn=%ld fd=%d at msg %ld/%ld\n",
-                    w->idx, fd, k, w->quota);
-            w->fail++;
+    while (fd >= 0 && connection->ok < connection->messages) {
+        long number = connection->first_message + connection->ok;
+        for (long i = 0; i < connection->bytes; ++i)
+            message[i] = (char)(number * 131 ^ i * 7);
+        uint64_t start = now_us();
+        if (!write_all(fd, message, connection->bytes) ||
+            !read_all(fd, reply, connection->bytes) || memcmp(message, reply, length) != 0) {
+            fprintf(stderr, "tcp_client: message %ld failed: %s\n", number, strerror(errno));
             break;
         }
-        if (r < 0)                                    { w->fail++; continue; }
-        if (memcmp(out, in, (size_t)w->size) != 0)    { w->fail++; continue; }
-        uint64_t dt = now_us() - t0;
-        w->lat[w->nlat++] = dt > 0xFFFFFFFFull ? 0xFFFFFFFFu : (uint32_t)dt;
-        w->ok++;
+        connection->latencies_us[connection->ok++] = (uint32_t)(now_us() - start);
     }
-    close(fd);
-    free(out); free(in);
-    return NULL;
-
-all_fail:                                          /* no conn → whole quota fails */
-    w->fail += (unsigned long long)w->quota;
-    if (fd >= 0) close(fd);
-    free(out); free(in);
+    if (fd >= 0)
+        close(fd);
+    free(message);
+    free(reply);
     return NULL;
 }
 
-int main(int argc, char **argv) {
-    if (argc < 3) { fprintf(stderr, "usage: %s <host> <port>\n", argv[0]); return 1; }
-    const char *host = argv[1];
-    int port = atoi(argv[2]);
+static int compare(const void *left, const void *right)
+{
+    uint32_t a = *(const uint32_t *)left;
+    uint32_t b = *(const uint32_t *)right;
+
+    return (a > b) - (a < b);
+}
+
+static long clamp(long value, long low, long high)
+{
+    return value < low ? low : value > high ? high : value;
+}
+
+static void run(const struct sockaddr_in *server, long messages, long bytes, long count)
+{
+    static struct connection connections[MAX_CONNECTIONS];
+    uint32_t *latencies_us;
+    long first_message = 0, started = 0, ok = 0;
+
+    messages = clamp(messages, 1, INT32_MAX);
+    count = clamp(count, 1, messages < MAX_CONNECTIONS ? messages : MAX_CONNECTIONS);
+    latencies_us = calloc((size_t)messages, sizeof(*latencies_us));
+    if (latencies_us == NULL) {
+        printf("RESULT 0 %ld 0 0 0\n", messages);
+        return;
+    }
+    uint64_t start = now_us();
+    for (; started < count; ++started) {
+        struct connection *connection = &connections[started];
+        *connection = (struct connection){
+            .server = server,
+            .bytes = clamp(bytes, 1, MAX_MESSAGE_BYTES),
+            .first_message = first_message,
+            .messages = messages / count + (started < messages % count),
+            .latencies_us = latencies_us + first_message,
+        };
+        first_message += connection->messages;
+        if (pthread_create(&connection->thread, NULL, run_connection, connection) != 0)
+            break;
+    }
+    /* The latencies of all connections move together for the sort. */
+    for (long i = 0; i < started; ++i) {
+        pthread_join(connections[i].thread, NULL);
+        memmove(latencies_us + ok, connections[i].latencies_us,
+                (size_t)connections[i].ok * sizeof(*latencies_us));
+        ok += connections[i].ok;
+    }
+    uint64_t elapsed_us = now_us() - start;
+    qsort(latencies_us, (size_t)ok, sizeof(*latencies_us), compare);
+    printf("RESULT %ld %ld %u %u %lu\n", ok, messages - ok, latencies_us[ok / 2],
+           latencies_us[ok * 99 / 100], (unsigned long)ok * 1000000u / (elapsed_us + 1));
+    free(latencies_us);
+}
+
+int main(int argc, char **argv)
+{
+    struct sockaddr_in server = {.sin_family = AF_INET};
+    char line[256];
+
+    if (argc != 3 || inet_pton(AF_INET, argv[1], &server.sin_addr) != 1) {
+        fprintf(stderr, "usage: %s <ip> <port>\n", argv[0]);
+        return 1;
+    }
+    server.sin_port = htons((uint16_t)atoi(argv[2]));
     signal(SIGPIPE, SIG_IGN);
     setvbuf(stdout, NULL, _IOLBF, 0);
-
-    char line[256];
-    static worker_t w[MAX_CONNS];
-    static pthread_t th[MAX_CONNS];
-
-    while (fgets(line, sizeof line, stdin)) {
-        long n_msgs, size, conns;
-        if (strncmp(line, "QUIT", 4) == 0) break;
-        if (sscanf(line, "RUN %ld %ld %ld", &n_msgs, &size, &conns) != 3) {
-            printf("RESULT 0 0 0 0 0\n");
-            continue;
-        }
-        if (conns < 1) conns = 1;
-        if (conns > MAX_CONNS) conns = MAX_CONNS;
-        if (size < 1) size = 1;
-        if (size > MAX_SIZE) size = MAX_SIZE;
-        if (n_msgs < 1) n_msgs = 1;
-        if (conns > n_msgs) conns = n_msgs;        /* ≥1 msg per thread */
-
-        uint32_t *lat = malloc((size_t)n_msgs * sizeof(uint32_t));
-        if (!lat) { printf("RESULT 0 %ld 0 0 0\n", n_msgs); continue; }
-
-        struct sockaddr_in sin;
-        memset(&sin, 0, sizeof sin);
-        sin.sin_family = AF_INET;
-        sin.sin_port = htons((uint16_t)port);
-        inet_pton(AF_INET, host, &sin.sin_addr);
-
-        long per = n_msgs / conns, rem = n_msgs % conns, base = 0;
-        uint64_t t0 = now_us();
-        for (long c = 0; c < conns; c++) {
-            w[c] = (worker_t){ .sin = sin, .idx = c, .size = size, .base = base,
-                               .quota = per + (c < rem ? 1 : 0),
-                               .lat = lat + base, .nlat = 0, .ok = 0, .fail = 0 };
-            base += w[c].quota;
-            if (pthread_create(&th[c], NULL, worker_fn, &w[c]) != 0) {
-                w[c].fail = (unsigned long long)w[c].quota;   /* count, don't join */
-                th[c] = 0;
-            }
-        }
-        unsigned long long ok = 0, fail = 0;
-        long nlat = 0;
-        for (long c = 0; c < conns; c++) {
-            if (th[c]) pthread_join(th[c], NULL);
-            ok += w[c].ok; fail += w[c].fail;
-        }
-        uint64_t elapsed = now_us() - t0;
-
-        /* compact per-thread latency slices into one contiguous run for qsort */
-        for (long c = 0; c < conns; c++) {
-            if (w[c].lat != lat + nlat)
-                memmove(lat + nlat, w[c].lat, (size_t)w[c].nlat * sizeof(uint32_t));
-            nlat += w[c].nlat;
-        }
-
-        uint32_t p50 = 0, p99 = 0;
-        if (nlat > 0) {
-            qsort(lat, (size_t)nlat, sizeof(uint32_t), cmp_u32);
-            p50 = lat[nlat / 2];
-            p99 = lat[(long)((double)nlat * 0.99) < nlat ? (long)((double)nlat * 0.99) : nlat - 1];
-        }
-        unsigned long rps = elapsed ? (unsigned long)((double)ok * 1e6 / (double)elapsed) : 0;
-        free(lat);
-        printf("RESULT %llu %llu %u %u %lu\n", ok, fail, p50, p99, rps);
+    while (fgets(line, sizeof(line), stdin) != NULL && strncmp(line, "QUIT", 4) != 0) {
+        long messages, bytes, connections;
+        if (sscanf(line, "RUN %ld %ld %ld", &messages, &bytes, &connections) == 3)
+            run(&server, messages, bytes, connections);
+        else
+            fprintf(stderr, "tcp_client: RUN <messages> <bytes> <connections>, or QUIT\n");
     }
     return 0;
 }

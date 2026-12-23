@@ -79,29 +79,6 @@ struct peer_carrier_frame_lease {
     struct peer_carrier_token token;
 };
 
-/* Contiguous RC receive: one 64KiB arena frame, header followed by body.
- * Pool payload.data/len describe the FULL writable frame, including header.
- * frame_acquire exposes header=base and a payload view at base+4.
- * The pool returns one owned reference. Consumers retain the payload before
- * releasing the synchronous frame view. Only the carrier owner reposts RQ
- * slots, after exclusive() observes all asynchronous readers have retired.
- * A replacement chunk may be posted while the old chunk is still consumed.
- * Pool memory outlives every carrier registration and all DMA readers. */
-#define PEER_CARRIER_BODY_BYTES PEER_CARRIER_TX_BODY_BYTES
-
-struct peer_carrier_rx_pool {
-    void *ctx;
-    int (*acquire)(void *, const char *local_uid, struct peer_carrier_payload *);
-    int (*exclusive)(const struct peer_carrier_payload *);
-};
-
-struct peer_carrier_rx_frame {
-    const uint8_t *header;
-    struct peer_carrier_payload payload;
-    size_t body_len;
-    struct peer_carrier_token token;
-};
-
 static inline int peer_carrier_payload_valid(const struct peer_carrier_payload *p, size_t len)
 {
     if (!p || !p->data || !p->region || !len || p->len != len || !p->retain || !p->release ||
@@ -121,33 +98,6 @@ static inline int peer_carrier_frame_payload_valid(const struct peer_carrier_pay
     uintptr_t base = (uintptr_t)p->region, addr = (uintptr_t)p->data;
     return addr - base >= PEER_CARRIER_HEADER_BYTES &&
            (uintptr_t)p->tx_header == addr - PEER_CARRIER_HEADER_BYTES;
-}
-
-/* Called only for an unposted/consumed RQ slot. A consumer has no way to
- * acquire a new reference after the frame view was released, so an acquire
- * observation of exclusivity permits the NIC to overwrite the chunk. */
-static inline int peer_carrier_rx_refill(const struct peer_carrier_rx_pool *pool,
-                                         const char *uid,
-                                         struct peer_carrier_payload *p)
-{
-    if (p->data && pool->exclusive(p))
-        return 1;
-
-    struct peer_carrier_payload next = {0};
-    int rc = pool->acquire(pool->ctx, uid, &next);
-    if (rc != 1)
-        return rc;
-    if (!peer_carrier_payload_valid(&next, PEER_CARRIER_FRAME_BYTES)) {
-        if (next.release)
-            next.release(next.owner, next.cookie);
-        return -1;
-    }
-
-    if (p->release)
-        p->release(p->owner, p->cookie);
-    *p = next;
-
-    return 1;
 }
 
 struct peer_carrier_ops {
@@ -195,13 +145,6 @@ struct peer_carrier_ops {
                         size_t body_len,
                         const struct peer_carrier_payload *payload);
     int (*frame_cancel)(void *wc, struct peer_carrier_frame_lease *);
-    /* Optional complete contiguous arena RX group. Configure before preparing any QP.
-     * acquire: 1 frame, 0 pending, -1 failure, -2 legacy connection.
-     * release ends the view; retained arena references remain valid even
-     * after QP destruction. No payload bytes are copied by these operations. */
-    int (*rx_pool_set)(void *ctx, const struct peer_carrier_rx_pool *);
-    int (*frame_acquire)(void *wc, struct peer_carrier_rx_frame *);
-    int (*frame_release)(void *wc, struct peer_carrier_rx_frame *);
 };
 
 static inline int peer_carrier_ops_valid(const struct peer_carrier_ops *ops)
@@ -212,9 +155,7 @@ static inline int peer_carrier_ops_valid(const struct peer_carrier_ops *ops)
     int tx = !!ops->tx_reserve + !!ops->tx_commit + !!ops->tx_cancel;
     int rx = !!ops->rx_acquire + !!ops->rx_release;
     int frame = !!ops->frame_reserve + !!ops->frame_commit + !!ops->frame_cancel;
-    int arena_rx = !!ops->rx_pool_set + !!ops->frame_acquire + !!ops->frame_release;
-    return (tx == 0 || tx == 3) && (rx == 0 || rx == 2) && (frame == 0 || frame == 3) &&
-           (arena_rx == 0 || arena_rx == 3);
+    return (tx == 0 || tx == 3) && (rx == 0 || rx == 2) && (frame == 0 || frame == 3);
 }
 
 /* TCP carrier for authenticated node control messages. It binds/listens

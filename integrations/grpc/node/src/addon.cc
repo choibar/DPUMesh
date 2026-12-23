@@ -1,20 +1,19 @@
 // N-API binding of the stream C ABI (integrations/grpc/cpp/include/
-// dpumesh_stream.h). The library is opened with dlopen: DPUMESH_STREAM_LIBRARY
-// names another build of the same ABI, such as the in-process loopback the
-// tests use. Stream events arrive on the runtime's threads and reach
-// JavaScript in order through one threadsafe function.
-#include <dlfcn.h>
+// dpumesh_stream.h) for lib/index.js. Stream events arrive on the runtime's
+// threads and reach JavaScript in order through one threadsafe function.
 #include <errno.h>
 #include <node_api.h>
 
 #include <atomic>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <unordered_map>
+#include <utility>
 
-#include "dpumesh_stream.h"
+#include "dpumesh_stream_binding.h"
 
 namespace {
 
@@ -22,21 +21,8 @@ namespace {
 // stream withholds receive credit even before the socket asks it to.
 constexpr size_t kInflightHighWater = 1 << 20;
 
-struct Api {
-  int (*abi_version)(void);
-  dms_runtime* (*runtime_open)(char*, size_t);
-  void (*runtime_close)(dms_runtime*);
-  size_t (*runtime_post_max)(const dms_runtime*);
-  void (*connect)(dms_runtime*, const char*, dms_connect_fn, void*);
-  int (*listen)(dms_runtime*, dms_accept_fn, void*);
-  int (*stream_bind)(dms_stream*, const dms_stream_callbacks*, void*);
-  ssize_t (*stream_write)(dms_stream*, const void*, size_t);
-  void (*stream_resume)(dms_stream*);
-  void (*stream_close)(dms_stream*);
-  void (*stream_abort)(dms_stream*);
-};
-
-enum EventKind {
+// As EVENT in lib/index.js.
+enum class EventKind : uint32_t {
   kAccept = 1,
   kConnect = 2,
   kData = 3,
@@ -47,400 +33,352 @@ enum EventKind {
 };
 
 struct Event {
-  EventKind kind = kAccept;
-  uint32_t id = 0;      // stream id; for kConnect, the request id
-  uint32_t stream = 0;  // kConnect: the new stream's id, or 0
-  void* data = nullptr;
-  size_t len = 0;
+  EventKind kind;
+  uint32_t id;             // the stream; for kConnect, the request
+  uint32_t connected = 0;  // kConnect: the new stream, or 0 on failure
+  void* data = nullptr;    // kData: from malloc
+  size_t length = 0;
   int err = 0;
   std::string message;
+
+  Event(EventKind event_kind, uint32_t event_id)
+      : kind(event_kind), id(event_id) {}
+  Event(const Event&) = delete;
+  Event& operator=(const Event&) = delete;
+  ~Event() { std::free(data); }
 };
 
-// Freed on the JavaScript thread once its `released` event is dispatched,
-// which is also the only thread that looks streams up.
 struct Stream {
-  uint32_t id = 0;
-  std::mutex mu;  // guards handle
-  dms_stream* handle = nullptr;
-  std::atomic<size_t> inflight{0};
-  std::atomic<bool> paused{false};
-  std::atomic<bool> held{false};
+  const uint32_t id;
+  dpumesh::SharedStream handle;
+  std::atomic<size_t> inflight{0};    // bytes in queued kData events
+  std::atomic<bool> paused{false};    // the socket's read buffer is full
+  std::atomic<bool> withheld{false};  // receive credit awaits a resume
+
+  Stream(uint32_t stream_id, dms_stream* stream)
+      : id(stream_id), handle(stream) {}
 };
 
-Event* NewEvent(EventKind kind, uint32_t id) {
-  auto* event = new Event;
-  event->kind = kind;
-  event->id = id;
-  return event;
-}
-
-Api g_api;
-bool g_loaded = false;
-std::string g_load_error;
-dms_runtime* g_rt = nullptr;
-napi_threadsafe_function g_tsfn = nullptr;
-std::mutex g_streams_mu;
-std::unordered_map<uint32_t, Stream*> g_streams;
+dpumesh::StreamApi g_api;
+dms_runtime* g_runtime = nullptr;
+napi_threadsafe_function g_dispatch = nullptr;
 std::atomic<uint32_t> g_next_id{1};
+std::mutex g_streams_mu;
+// Streams are added on the runtime's callback thread. Only the JavaScript
+// thread looks them up, and removes each at its `released` event.
+std::unordered_map<uint32_t, std::unique_ptr<Stream>> g_streams;
 
-bool Load() {
-  if (g_loaded) return true;
-  const char* path = std::getenv("DPUMESH_STREAM_LIBRARY");
-  if (path == nullptr || *path == '\0') path = "libdpumesh_stream.so";
-  void* lib = dlopen(path, RTLD_NOW | RTLD_LOCAL);
-  if (lib == nullptr) {
-    g_load_error = dlerror();
-    return false;
-  }
-#define LOAD(field, name)                                              \
-  g_api.field = reinterpret_cast<decltype(g_api.field)>(dlsym(lib, name)); \
-  if (g_api.field == nullptr) {                                        \
-    g_load_error = std::string("missing ") + name;                     \
-    return false;                                                      \
-  }
-  LOAD(abi_version, "dms_abi_version")
-  LOAD(runtime_open, "dms_runtime_open")
-  LOAD(runtime_close, "dms_runtime_close")
-  LOAD(runtime_post_max, "dms_runtime_post_max")
-  LOAD(connect, "dms_connect")
-  LOAD(listen, "dms_listen")
-  LOAD(stream_bind, "dms_stream_bind")
-  LOAD(stream_write, "dms_stream_write")
-  LOAD(stream_resume, "dms_stream_resume")
-  LOAD(stream_close, "dms_stream_close")
-  LOAD(stream_abort, "dms_stream_abort")
-#undef LOAD
-  if (g_api.abi_version() != DMS_ABI_VERSION) {
-    g_load_error = "libdpumesh_stream ABI mismatch";
-    return false;
-  }
-  g_loaded = true;
-  return true;
-}
-
-void Post(Event* event) {
-  if (g_tsfn == nullptr ||
-      napi_call_threadsafe_function(g_tsfn, event, napi_tsfn_nonblocking) != napi_ok) {
-    std::free(event->data);
-    delete event;
-  }
-}
-
-Stream* Find(uint32_t id) {
+Stream* FindStream(uint32_t id) {
   std::lock_guard<std::mutex> lock(g_streams_mu);
-  auto found = g_streams.find(id);
-  return found == g_streams.end() ? nullptr : found->second;
+  const auto found = g_streams.find(id);
+  return found == g_streams.end() ? nullptr : found->second.get();
 }
 
-// Stream callbacks, on the reactor thread.
-void* OnRecvAlloc(void*, size_t len) { return std::malloc(len); }
+void PostEvent(std::unique_ptr<Event> event) {
+  if (napi_call_threadsafe_function(g_dispatch, event.get(),
+                                    napi_tsfn_nonblocking) == napi_ok) {
+    (void)event.release();
+  }
+}
+
+void PostStreamEvent(EventKind kind, void* stream) {
+  PostEvent(std::make_unique<Event>(kind, static_cast<Stream*>(stream)->id));
+}
+
+// ---- stream callbacks, on a reactor thread ----
+
+void* OnRecvAlloc(void* /*ctx*/, size_t len) { return std::malloc(len); }
 
 int OnRecv(void* ctx, void* buf, size_t len) {
-  auto* s = static_cast<Stream*>(ctx);
-  const size_t inflight = s->inflight.fetch_add(len) + len;
-  Event* event = NewEvent(kData, s->id);
+  auto* const stream = static_cast<Stream*>(ctx);
+  const size_t inflight = stream->inflight.fetch_add(len) + len;
+  const bool withhold = stream->paused.load() || inflight > kInflightHighWater;
+  // Before the event: the read that follows it resumes withheld credit.
+  if (withhold) stream->withheld.store(true);
+  auto event = std::make_unique<Event>(EventKind::kData, stream->id);
   event->data = buf;
-  event->len = len;
-  Post(event);
-  if (s->paused.load() || inflight > kInflightHighWater) {
-    s->held.store(true);
-    return DMS_RECV_HOLD;
-  }
-  return DMS_RECV_OK;
+  event->length = len;
+  PostEvent(std::move(event));
+  return withhold ? DMS_RECV_HOLD : DMS_RECV_OK;
 }
 
-void OnWritable(void* ctx) { Post(NewEvent(kWritable, static_cast<Stream*>(ctx)->id)); }
-void OnEof(void* ctx) { Post(NewEvent(kEof, static_cast<Stream*>(ctx)->id)); }
+void OnWritable(void* ctx) { PostStreamEvent(EventKind::kWritable, ctx); }
+void OnEof(void* ctx) { PostStreamEvent(EventKind::kEof, ctx); }
 
 void OnError(void* ctx, int err, const char* message) {
-  auto* event = NewEvent(kError, static_cast<Stream*>(ctx)->id);
+  auto event =
+      std::make_unique<Event>(EventKind::kError, static_cast<Stream*>(ctx)->id);
   event->err = err;
-  event->message = message != nullptr ? message : "";
-  Post(event);
+  event->message = message;
+  PostEvent(std::move(event));
 }
 
-void OnReleased(void* ctx) { Post(NewEvent(kReleased, static_cast<Stream*>(ctx)->id)); }
+void OnReleased(void* ctx) { PostStreamEvent(EventKind::kReleased, ctx); }
 
-const dms_stream_callbacks kCallbacks = {OnRecvAlloc, OnRecv, OnWritable,
-                                         OnEof, OnError, OnReleased};
+const dms_stream_callbacks kCallbacks = {OnRecvAlloc, OnRecv,  OnWritable,
+                                         OnEof,       OnError, OnReleased};
 
-// Registers and binds a delivered stream. `announce` is posted first, so
-// JavaScript learns of the stream before any of its events.
-void Adopt(dms_stream* handle, Event* announce) {
-  auto* s = new Stream;
-  s->id = g_next_id.fetch_add(1);
-  s->handle = handle;
-  {
-    std::lock_guard<std::mutex> lock(g_streams_mu);
-    g_streams.emplace(s->id, s);
-  }
-  if (announce->kind == kConnect) {
-    announce->stream = s->id;
-  } else {
-    announce->id = s->id;
-  }
-  Post(announce);
-  if (g_api.stream_bind(handle, &kCallbacks, s) != 0) {
-    // Unbound: no `released` follows, so the stream is dropped here.
-    {
-      std::lock_guard<std::mutex> lock(g_streams_mu);
-      g_streams.erase(s->id);
-    }
-    g_api.stream_abort(handle);
-    Post(NewEvent(kReleased, s->id));
-    delete s;
-  }
+// ---- runtime callbacks, on the callback thread ----
+
+Stream* AddStream(dms_stream* handle) {
+  const uint32_t id = g_next_id.fetch_add(1);
+  std::lock_guard<std::mutex> lock(g_streams_mu);
+  return g_streams.emplace(id, std::make_unique<Stream>(id, handle))
+      .first->second.get();
 }
 
-void OnAccept(void*, dms_stream* handle) { Adopt(handle, NewEvent(kAccept, 0)); }
+// Called once JavaScript has been told of the stream, so it learns of the
+// stream before any of the stream's events.
+void BindStream(Stream* stream, dms_stream* handle) {
+  if (g_api.stream_bind(handle, &kCallbacks, stream) == 0) return;
+  // An unbound stream has no `released` callback.
+  stream->handle.End(g_api.stream_abort);
+  OnReleased(stream);
+}
 
+void OnAccept(void* /*ctx*/, dms_stream* handle) {
+  Stream* const stream = AddStream(handle);
+  PostStreamEvent(EventKind::kAccept, stream);
+  BindStream(stream, handle);
+}
+
+// `ctx` is the JavaScript side's request number.
 void OnConnect(void* ctx, dms_stream* handle, int err, const char* message) {
-  const auto request = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(ctx));
-  auto* event = NewEvent(kConnect, request);
+  auto event = std::make_unique<Event>(
+      EventKind::kConnect,
+      static_cast<uint32_t>(reinterpret_cast<uintptr_t>(ctx)));
   if (handle == nullptr) {
     event->err = err;
-    event->message = message != nullptr ? message : "";
-    Post(event);
+    event->message = message;
+    PostEvent(std::move(event));
     return;
   }
-  Adopt(handle, event);
+  Stream* const stream = AddStream(handle);
+  event->connected = stream->id;
+  PostEvent(std::move(event));
+  BindStream(stream, handle);
 }
 
-// On the JavaScript thread: dispatch(kind, id, value, extra).
-void CallJs(napi_env env, napi_value dispatch, void*, void* data) {
-  auto* event = static_cast<Event*>(data);
-  if (env == nullptr) {
-    std::free(event->data);
-    delete event;
-    return;
+// ---- event delivery, on the JavaScript thread ----
+
+napi_value ToString(napi_env env, const std::string& text) {
+  napi_value result;
+  napi_create_string_utf8(env, text.data(), text.size(), &result);
+  return result;
+}
+
+// Hands the event's bytes to a Buffer that frees them.
+napi_value ToBuffer(napi_env env, Event* event) {
+  napi_value buffer;
+  const napi_status status = napi_create_external_buffer(
+      env, event->length, event->data,
+      [](napi_env, void* data, void*) { std::free(data); }, nullptr, &buffer);
+  if (status == napi_ok) {
+    event->data = nullptr;
+  } else {
+    napi_create_buffer_copy(env, event->length, event->data, nullptr, &buffer);
   }
-  napi_value argv[4];
-  napi_create_uint32(env, event->kind, &argv[0]);
-  napi_create_uint32(env, event->id, &argv[1]);
-  napi_get_undefined(env, &argv[2]);
-  napi_get_undefined(env, &argv[3]);
+  return buffer;
+}
+
+// Calls dispatch(kind, id, value, message).
+void DispatchEvent(napi_env env, napi_value dispatch, void* /*context*/,
+                   void* data) {
+  const std::unique_ptr<Event> event(static_cast<Event*>(data));
+  if (env == nullptr) return;  // the environment is shutting down
+  napi_value arguments[4];
+  napi_create_uint32(env, static_cast<uint32_t>(event->kind), &arguments[0]);
+  napi_create_uint32(env, event->id, &arguments[1]);
+  napi_get_undefined(env, &arguments[2]);
+  napi_get_undefined(env, &arguments[3]);
   switch (event->kind) {
-    case kData: {
-      if (Stream* s = Find(event->id)) s->inflight.fetch_sub(event->len);
-      void* bytes = event->data;
-      event->data = nullptr;
-      napi_status status = napi_create_external_buffer(
-          env, event->len, bytes,
-          [](napi_env, void* finalize_data, void*) { std::free(finalize_data); },
-          nullptr, &argv[2]);
-      if (status != napi_ok) {
-        void* copy;
-        napi_create_buffer_copy(env, event->len, bytes, &copy, &argv[2]);
-        std::free(bytes);
-      }
+    case EventKind::kConnect:
+      napi_create_uint32(env, event->connected, &arguments[2]);
+      arguments[3] = ToString(env, event->message);
       break;
-    }
-    case kConnect:
-      napi_create_uint32(env, event->stream, &argv[2]);
-      if (event->stream == 0) {
-        napi_create_string_utf8(env, event->message.c_str(), NAPI_AUTO_LENGTH, &argv[3]);
-      }
+    case EventKind::kData:
+      FindStream(event->id)->inflight.fetch_sub(event->length);
+      arguments[2] = ToBuffer(env, event.get());
       break;
-    case kError:
-      napi_create_int32(env, event->err, &argv[2]);
-      napi_create_string_utf8(env, event->message.c_str(), NAPI_AUTO_LENGTH, &argv[3]);
+    case EventKind::kError:
+      napi_create_int32(env, event->err, &arguments[2]);
+      arguments[3] = ToString(env, event->message);
       break;
-    case kReleased: {
-      Stream* s = nullptr;
-      {
-        std::lock_guard<std::mutex> lock(g_streams_mu);
-        auto found = g_streams.find(event->id);
-        if (found != g_streams.end()) {
-          s = found->second;
-          g_streams.erase(found);
-        }
-      }
-      delete s;
+    case EventKind::kReleased: {
+      std::lock_guard<std::mutex> lock(g_streams_mu);
+      g_streams.erase(event->id);
       break;
     }
     default:
       break;
   }
-  delete event;
   napi_value global;
   napi_get_global(env, &global);
-  napi_call_function(env, global, dispatch, 4, argv, nullptr);
+  napi_call_function(env, global, dispatch, 4, arguments, nullptr);
 }
 
-// ---- JavaScript API ----
+// ---- functions for JavaScript; one that returns nullptr returns undefined
+// ----
 
 napi_value Throw(napi_env env, const std::string& message) {
   napi_throw_error(env, nullptr, message.c_str());
   return nullptr;
 }
 
-uint32_t ArgU32(napi_env env, napi_value value) {
-  uint32_t out = 0;
-  napi_get_value_uint32(env, value, &out);
-  return out;
-}
+// A call's first three arguments, each converted on use.
+class Arguments {
+ public:
+  Arguments(napi_env env, napi_callback_info info) : env_(env) {
+    size_t count = 3;
+    napi_get_cb_info(env, info, &count, values_, nullptr, nullptr);
+  }
+
+  napi_value operator[](size_t index) const { return values_[index]; }
+
+  uint32_t Uint32(size_t index) const {
+    uint32_t value = 0;
+    napi_get_value_uint32(env_, values_[index], &value);
+    return value;
+  }
+
+  bool Bool(size_t index) const {
+    bool value = false;
+    napi_get_value_bool(env_, values_[index], &value);
+    return value;
+  }
+
+ private:
+  const napi_env env_;
+  napi_value values_[3];
+};
 
 // open(dispatch) -> post_max
 napi_value Open(napi_env env, napi_callback_info info) {
-  size_t argc = 1;
-  napi_value argv[1];
-  napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
-  if (g_rt != nullptr) return Throw(env, "DPUMesh runtime already open");
-  if (!Load()) return Throw(env, "cannot load the DPUMesh stream library: " + g_load_error);
-  napi_value name;
-  napi_create_string_utf8(env, "dpumesh", NAPI_AUTO_LENGTH, &name);
-  if (napi_create_threadsafe_function(env, argv[0], nullptr, name, 0, 1, nullptr,
-                                      nullptr, nullptr, CallJs, &g_tsfn) != napi_ok) {
+  const Arguments arguments(env, info);
+  if (g_runtime != nullptr) return Throw(env, "DPUMesh runtime already open");
+  std::string load_error;
+  if (!g_api.Load(&load_error)) return Throw(env, load_error);
+  if (napi_create_threadsafe_function(
+          env, arguments[0], nullptr, ToString(env, "dpumesh"), 0, 1, nullptr,
+          nullptr, nullptr, DispatchEvent, &g_dispatch) != napi_ok) {
     return Throw(env, "napi_create_threadsafe_function failed");
   }
   // JavaScript refs it while anything that can still receive events is live.
-  napi_unref_threadsafe_function(env, g_tsfn);
+  napi_unref_threadsafe_function(env, g_dispatch);
   char err[256] = {0};
-  g_rt = g_api.runtime_open(err, sizeof(err));
-  if (g_rt == nullptr) {
-    napi_release_threadsafe_function(g_tsfn, napi_tsfn_abort);
-    g_tsfn = nullptr;
+  g_runtime = g_api.runtime_open(err, sizeof(err));
+  if (g_runtime == nullptr) {
+    napi_release_threadsafe_function(g_dispatch, napi_tsfn_abort);
     return Throw(env, std::string("DPUMesh runtime: ") + err);
   }
-  napi_value result;
-  napi_create_uint32(env, static_cast<uint32_t>(g_api.runtime_post_max(g_rt)), &result);
-  return result;
+  napi_value post_max;
+  napi_create_uint32(
+      env, static_cast<uint32_t>(g_api.runtime_post_max(g_runtime)), &post_max);
+  return post_max;
 }
 
 // close(): fails live streams and closes the channel.
-napi_value Close(napi_env env, napi_callback_info) {
-  if (g_rt != nullptr) {
-    g_api.runtime_close(g_rt);
-    g_rt = nullptr;
-  }
-  napi_value undefined;
-  napi_get_undefined(env, &undefined);
-  return undefined;
-}
-
-// listen(enabled)
-napi_value Listen(napi_env env, napi_callback_info info) {
-  size_t argc = 1;
-  napi_value argv[1];
-  napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
-  bool enabled = false;
-  napi_get_value_bool(env, argv[0], &enabled);
-  if (g_rt == nullptr) return Throw(env, "DPUMesh runtime is not open");
-  const int rc = g_api.listen(g_rt, enabled ? OnAccept : nullptr, nullptr);
-  if (rc != 0) return Throw(env, "dms_listen failed: " + std::string(std::strerror(-rc)));
-  napi_value undefined;
-  napi_get_undefined(env, &undefined);
-  return undefined;
+napi_value Close(napi_env /*env*/, napi_callback_info /*info*/) {
+  if (g_runtime != nullptr) g_api.runtime_close(g_runtime);
+  g_runtime = nullptr;
+  return nullptr;
 }
 
 // ref(enabled): whether pending events keep the process alive.
 napi_value Ref(napi_env env, napi_callback_info info) {
-  size_t argc = 1;
-  napi_value argv[1];
-  napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
-  bool enabled = false;
-  napi_get_value_bool(env, argv[0], &enabled);
-  if (g_tsfn != nullptr) {
-    if (enabled) napi_ref_threadsafe_function(env, g_tsfn);
-    else napi_unref_threadsafe_function(env, g_tsfn);
+  const bool enabled = Arguments(env, info).Bool(0);
+  if (enabled) {
+    napi_ref_threadsafe_function(env, g_dispatch);
+  } else {
+    napi_unref_threadsafe_function(env, g_dispatch);
   }
-  napi_value undefined;
-  napi_get_undefined(env, &undefined);
-  return undefined;
+  return nullptr;
 }
 
-// connect(service, requestId)
+// listen(enabled)
+napi_value Listen(napi_env env, napi_callback_info info) {
+  const bool enabled = Arguments(env, info).Bool(0);
+  if (g_runtime == nullptr) return Throw(env, "DPUMesh runtime is not open");
+  const int result =
+      g_api.listen(g_runtime, enabled ? OnAccept : nullptr, nullptr);
+  if (result != 0) {
+    return Throw(env,
+                 std::string("dms_listen failed: ") + std::strerror(-result));
+  }
+  return nullptr;
+}
+
+// connect(service, request)
 napi_value Connect(napi_env env, napi_callback_info info) {
-  size_t argc = 2;
-  napi_value argv[2];
-  napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
-  char service[512];
-  size_t length = 0;
-  napi_get_value_string_utf8(env, argv[0], service, sizeof(service), &length);
-  const uint32_t request = ArgU32(env, argv[1]);
-  if (g_rt == nullptr) return Throw(env, "DPUMesh runtime is not open");
-  g_api.connect(g_rt, service, OnConnect,
-                reinterpret_cast<void*>(static_cast<uintptr_t>(request)));
-  napi_value undefined;
-  napi_get_undefined(env, &undefined);
-  return undefined;
+  const Arguments arguments(env, info);
+  if (g_runtime == nullptr) return Throw(env, "DPUMesh runtime is not open");
+  char service[512] = {0};
+  napi_get_value_string_utf8(env, arguments[0], service, sizeof(service),
+                             nullptr);
+  g_api.connect(
+      g_runtime, service, OnConnect,
+      reinterpret_cast<void*>(static_cast<uintptr_t>(arguments.Uint32(1))));
+  return nullptr;
 }
 
 // write(id, buffer, offset) -> bytes accepted, or a negative errno value
 napi_value Write(napi_env env, napi_callback_info info) {
-  size_t argc = 3;
-  napi_value argv[3];
-  napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
-  Stream* s = Find(ArgU32(env, argv[0]));
+  const Arguments arguments(env, info);
   void* data = nullptr;
-  size_t len = 0;
-  napi_get_buffer_info(env, argv[1], &data, &len);
-  const uint32_t offset = ArgU32(env, argv[2]);
-  ssize_t n = -EPIPE;
-  if (s != nullptr && offset <= len) {
-    std::lock_guard<std::mutex> lock(s->mu);
-    if (s->handle != nullptr) {
-      n = g_api.stream_write(s->handle, static_cast<char*>(data) + offset, len - offset);
-    }
+  size_t length = 0;
+  napi_get_buffer_info(env, arguments[1], &data, &length);
+  const uint32_t offset = arguments.Uint32(2);
+  ssize_t written = -EPIPE;
+  if (Stream* const stream = FindStream(arguments.Uint32(0))) {
+    stream->handle.With([&](dms_stream* handle) {
+      written = g_api.stream_write(handle, static_cast<char*>(data) + offset,
+                                   length - offset);
+    });
   }
   napi_value result;
-  napi_create_int64(env, n, &result);
+  napi_create_int64(env, written, &result);
   return result;
 }
 
-// pause(id, paused): a paused socket holds the next receive's credit;
-// unpausing returns credit already held.
+// pause(id, paused): a paused socket withholds the next receive's credit;
+// unpausing returns credit already withheld.
 napi_value Pause(napi_env env, napi_callback_info info) {
-  size_t argc = 2;
-  napi_value argv[2];
-  napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
-  bool paused = false;
-  napi_get_value_bool(env, argv[1], &paused);
-  if (Stream* s = Find(ArgU32(env, argv[0]))) {
-    s->paused.store(paused);
-    if (!paused && s->held.exchange(false)) {
-      std::lock_guard<std::mutex> lock(s->mu);
-      if (s->handle != nullptr) g_api.stream_resume(s->handle);
+  const Arguments arguments(env, info);
+  const bool paused = arguments.Bool(1);
+  if (Stream* const stream = FindStream(arguments.Uint32(0))) {
+    stream->paused.store(paused);
+    if (!paused && stream->withheld.exchange(false)) {
+      stream->handle.With(g_api.stream_resume);
     }
   }
-  napi_value undefined;
-  napi_get_undefined(env, &undefined);
-  return undefined;
+  return nullptr;
 }
 
 // end(id, abort): closes after the written bytes, or resets.
 napi_value End(napi_env env, napi_callback_info info) {
-  size_t argc = 2;
-  napi_value argv[2];
-  napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
-  bool abort = false;
-  napi_get_value_bool(env, argv[1], &abort);
-  if (Stream* s = Find(ArgU32(env, argv[0]))) {
-    std::lock_guard<std::mutex> lock(s->mu);
-    if (s->handle != nullptr) {
-      dms_stream* handle = s->handle;
-      s->handle = nullptr;
-      if (abort) g_api.stream_abort(handle);
-      else g_api.stream_close(handle);
-    }
+  const Arguments arguments(env, info);
+  if (Stream* const stream = FindStream(arguments.Uint32(0))) {
+    stream->handle.End(arguments.Bool(1) ? g_api.stream_abort
+                                         : g_api.stream_close);
   }
-  napi_value undefined;
-  napi_get_undefined(env, &undefined);
-  return undefined;
+  return nullptr;
 }
 
 napi_value Init(napi_env env, napi_value exports) {
-  const napi_property_descriptor methods[] = {
-      {"open", nullptr, Open, nullptr, nullptr, nullptr, napi_default, nullptr},
-      {"close", nullptr, Close, nullptr, nullptr, nullptr, napi_default, nullptr},
-      {"listen", nullptr, Listen, nullptr, nullptr, nullptr, napi_default, nullptr},
-      {"ref", nullptr, Ref, nullptr, nullptr, nullptr, napi_default, nullptr},
-      {"connect", nullptr, Connect, nullptr, nullptr, nullptr, napi_default, nullptr},
-      {"write", nullptr, Write, nullptr, nullptr, nullptr, napi_default, nullptr},
-      {"pause", nullptr, Pause, nullptr, nullptr, nullptr, napi_default, nullptr},
-      {"end", nullptr, End, nullptr, nullptr, nullptr, napi_default, nullptr},
+  const struct {
+    const char* name;
+    napi_callback callback;
+  } functions[] = {
+      {"open", Open},       {"close", Close}, {"ref", Ref},
+      {"listen", Listen},   {"write", Write}, {"pause", Pause},
+      {"connect", Connect}, {"end", End},
   };
-  napi_define_properties(env, exports, sizeof(methods) / sizeof(methods[0]), methods);
+  for (const auto& [name, callback] : functions) {
+    napi_value function;
+    napi_create_function(env, name, NAPI_AUTO_LENGTH, callback, nullptr,
+                         &function);
+    napi_set_named_property(env, exports, name, function);
+  }
   return exports;
 }
 

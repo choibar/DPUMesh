@@ -57,7 +57,7 @@ def preflight():
         available = available_functions(slices, node)
         if len(available) < count:
             raise RuntimeError(f'{node}: need {count} free host SFs, found {len(available)}; '
-                               'provision the PF0 SF pool and start node/dra first')
+                               'provision the PF0 SF pool and start control/host/dra first')
         selected[node] = sorted(device['attributes']['vhca']['int'] for device in available.values())
     save('selected-sfs.json', selected)
     checks = {}

@@ -1,1816 +1,1666 @@
-/* LD_PRELOAD POSIX-socket facade. TCP connections to the addresses of
- * $DPUMESH_TARGETS use DPUmesh; all other descriptors remain kernel-backed. A
- * dispatcher waits on the channel's and every QP's fd and translates native
- * events into socket readiness. */
-#define _GNU_SOURCE
+/*
+ * Ordinary sockets over the DPU, for programs run under LD_PRELOAD. A TCP
+ * connect to an address of $DPUMESH_TARGETS and a listen on $DPUMESH_PORT become
+ * a QP and the channel; every other descriptor stays the kernel's.
+ *
+ * The application's descriptor becomes a duplicate of one end of a socket pair,
+ * so that poll, epoll and select work on it unchanged. The mesh writes a byte to
+ * the other end when there is something to receive or accept. While the QP has no
+ * send space, the application's end has a full send buffer, so it does not poll
+ * writable. No stream byte passes through the pair.
+ *
+ * A dispatcher thread waits for the channel and all QPs and moves their events
+ * into the sockets. A thread that found nothing to do in its socket call does
+ * the same for its own socket first, before it sleeps or returns EAGAIN.
+ */
+#include <arpa/inet.h>
 #include <dlfcn.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <limits.h>
+#include <netinet/in.h>
+#include <poll.h>
+#include <pthread.h>
+#include <stdarg.h>
+#include <stdatomic.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
-#include <stdarg.h>
 #include <string.h>
-#include <errno.h>
-#include <limits.h>
-#include <unistd.h>
-#include <pthread.h>
-#include <stdatomic.h>
-#include <poll.h>
-#include <fcntl.h>
-#include <time.h>
 #include <sys/epoll.h>
 #include <sys/eventfd.h>
-#include <sys/socket.h>
 #include <sys/ioctl.h>
-#include <sys/uio.h>
 #include <sys/sendfile.h>
-#include <netinet/in.h>
-#include <arpa/inet.h>
+#include <sys/socket.h>
+#include <sys/uio.h>
+#include <time.h>
+#include <unistd.h>
 
-#include "src/core/dmesh_core.h"    /* The data/event plane uses the public native API;
-                            * the internal header adds ClusterIP resolution and
-                            * invalidation, numeric QP open, the transport FIN, EQ
-                            * notify suppression for in-line drains, and the
-                            * wait-split counters. */
+#include "src/core/dmesh_core.h"
+#include "src/core/service_resolve.h"
 
-/* ================= real libc entry points (lazy dlsym) ================= */
+#define MAX_FDS            65536 /* a mesh socket has no descriptor beyond */
+#define EVENT_BATCH        64
+#define CHANNEL_RETRY_MS   5000   /* after a channel did not come up */
+#define SOCKET_BUFFER_SIZE 262144 /* what SO_SNDBUF and SO_RCVBUF report */
+#define PAIR_BUFFER_SIZE   1024   /* small, since it is filled to block sends */
+/* How many batches one receive call takes from the QP before it waits. */
+#define DRAINS_PER_RECEIVE 2
 
-#define REAL_DECL(name, ret, ...) \
-    static ret (*real_##name)(__VA_ARGS__); \
-    static void resolve_##name(void) { real_##name = dlsym(RTLD_NEXT, #name); }
+/* ---- libc's own functions ---- */
 
-REAL_DECL(connect,     int,     int, const struct sockaddr *, socklen_t)
-REAL_DECL(bind,        int,     int, const struct sockaddr *, socklen_t)
-REAL_DECL(listen,      int,     int, int)
-REAL_DECL(accept,      int,     int, struct sockaddr *, socklen_t *)
-REAL_DECL(accept4,     int,     int, struct sockaddr *, socklen_t *, int)
-REAL_DECL(read,        ssize_t, int, void *, size_t)
-REAL_DECL(write,       ssize_t, int, const void *, size_t)
-REAL_DECL(recv,        ssize_t, int, void *, size_t, int)
-REAL_DECL(send,        ssize_t, int, const void *, size_t, int)
-REAL_DECL(recvfrom,    ssize_t, int, void *, size_t, int, struct sockaddr *, socklen_t *)
-REAL_DECL(sendto,      ssize_t, int, const void *, size_t, int, const struct sockaddr *, socklen_t)
-REAL_DECL(recvmsg,     ssize_t, int, struct msghdr *, int)
-REAL_DECL(sendmsg,     ssize_t, int, const struct msghdr *, int)
-REAL_DECL(readv,       ssize_t, int, const struct iovec *, int)
-REAL_DECL(writev,      ssize_t, int, const struct iovec *, int)
-REAL_DECL(close,       int,     int)
-REAL_DECL(shutdown,    int,     int, int)
-REAL_DECL(fcntl,       int,     int, int, ...)
-REAL_DECL(ioctl,       int,     int, unsigned long, ...)
-REAL_DECL(getsockopt,  int,     int, int, int, void *, socklen_t *)
-REAL_DECL(setsockopt,  int,     int, int, int, const void *, socklen_t)
-REAL_DECL(getsockname, int,     int, struct sockaddr *, socklen_t *)
-REAL_DECL(getpeername, int,     int, struct sockaddr *, socklen_t *)
-REAL_DECL(dup,         int,     int)
-REAL_DECL(dup2,        int,     int, int)
-REAL_DECL(dup3,        int,     int, int, int)
-REAL_DECL(sendfile,    ssize_t, int, int, off_t *, size_t)
-/* LFS aliases: may be absent from libc (dlsym NULL) → fall back to the plain form. */
-REAL_DECL(fcntl64,     int,     int, int, ...)
-REAL_DECL(sendfile64,  ssize_t, int, int, off_t *, size_t)
+/* clang-format off */
+#define INTERCEPTED_FUNCTIONS(X) \
+    X(connect) X(listen) X(accept4) X(close) X(shutdown) \
+    X(read) X(recvfrom) X(recvmsg) X(readv) \
+    X(write) X(sendto) X(sendmsg) X(writev) X(sendfile) \
+    X(getsockopt) X(setsockopt) X(getsockname) X(getpeername) \
+    X(fcntl) X(ioctl) X(dup) X(dup3)
+/* clang-format on */
 
-/* variadic real fcntl/ioctl need the va-form; glibc's are (int, int/ulong, arg) */
-static pthread_once_t g_resolve_once = PTHREAD_ONCE_INIT;
-static void resolve_all(void) {
-    resolve_connect(); resolve_bind(); resolve_listen();
-    resolve_accept(); resolve_accept4(); resolve_read(); resolve_write();
-    resolve_recv(); resolve_send(); resolve_recvfrom(); resolve_sendto();
-    resolve_recvmsg(); resolve_sendmsg(); resolve_readv(); resolve_writev();
-    resolve_close(); resolve_shutdown(); resolve_fcntl(); resolve_ioctl();
-    resolve_getsockopt(); resolve_setsockopt(); resolve_getsockname();
-    resolve_getpeername(); resolve_dup(); resolve_dup2(); resolve_dup3();
-    resolve_sendfile(); resolve_fcntl64(); resolve_sendfile64();
-}
-#define ENSURE_REAL() pthread_once(&g_resolve_once, resolve_all)
+#define DECLARE_REAL(name) static __typeof__(name) *real_##name;
+#define FIND_REAL(name)    real_##name = dlsym(RTLD_NEXT, #name);
 
-/* ============================ configuration ============================ */
+INTERCEPTED_FUNCTIONS(DECLARE_REAL)
 
-static int g_debug;
-
-static void preload_atfork_prepare(void);
-static void preload_atfork_parent(void);
-static void preload_atfork_child(void);
-
-#define DBG(...) do { if (g_debug) { fprintf(stderr, "[dmesh_preload] " __VA_ARGS__); fputc('\n', stderr); } } while (0)
-
-/* Identity ($DPUMESH_SERVICE) and the meshed destinations ($DPUMESH_TARGETS)
- * are "<host>:<port>" targets answered through DNS (src/core/service_resolve.c)
- * — the shim types no integer and stores no address. connect() keys on
- * IP:port; listen() converts the port named by $DPUMESH_PORT
- * (dmesh_config_listen_port). */
-#ifndef DMESH_PRELOAD_TEST
-__attribute__((constructor))
-static void preload_ctor(void) {
-    const char *e;
-    ENSURE_REAL();
-    g_debug = (e = getenv("DMESH_PRELOAD_DEBUG")) && atoi(e);
-    (void)pthread_atfork(preload_atfork_prepare, preload_atfork_parent,
-                         preload_atfork_child);
-    DBG("ctor: listen_port=%d service='%s'",
-        dmesh_config_listen_port(), getenv("DPUMESH_SERVICE") ? getenv("DPUMESH_SERVICE") : "(none)");
-}
-#endif
-
-/* ============================== fd table =============================== */
-
-#define PRELOAD_MAX_FDS 65536
-
-typedef struct preload_rx {
-    dmesh_event_t event;              /* owns one native RX credit until fully consumed */
-    uint32_t pos;               /* POSIX partial-read cursor within event.buf */
-    struct preload_rx *next;
-} preload_rx_t;
-
-typedef struct pfd {
-    dmesh_qp_t *conn;        /* NULL for the listener entry */
-    int  qfd;                  /* conn's readiness fd, in the dispatcher's set; -1 if none */
-    int  efd;                  /* PRIVATE app side of a nonblocking socketpair */
-    int  sigfd;                /* dispatcher side: RX signal + TX gate drain */
-    int  listener;
-    int  nonblock;
-    int  wr_closed;
-    int  rd_closed;
-    int  peer_closed;
-    int  io_error;              /* sticky transport/RX protocol error */
-    int  tx_blocked;            /* efd send buffer filled: kernel reports !POLLOUT */
-    int  refs;                 /* app fd aliases (dup); private efd NOT counted */
-    int  active_ops;           /* wrappers that acquired this entry from g_fds */
-    int  retired;              /* dispatcher closed resources; last op frees it */
-    int  closing;              /* queued for dispatcher dmesh_destroy_qp */
-    int  abort_on_close;       /* SO_LINGER {on,0}: reset instead of FIN */
-    int  orphaned;             /* inherited across fork without its dispatcher */
-    int  fork_locked;          /* atfork's unique-entry marker */
-    long rcv_timeout_ms;       /* SO_RCVTIMEO; 0 = block forever */
-    long snd_timeout_ms;       /* SO_SNDTIMEO; 0 = block forever */
-    int  family;               /* the app socket's family: AF_INET or AF_INET6 */
-    uint16_t lport;            /* synthesized getsockname port */
-    uint16_t pport;            /* getpeername port */
-    uint32_t paddr;            /* getpeername IP (net-order); 0 = synthesize loopback.
-                                * A CLIENT stores the real dialed ClusterIP here; an
-                                * accepted SERVER conn has no peer address to report. */
-    pthread_mutex_t mu;
-    pthread_mutex_t tx_mu;      /* serialize bytes from concurrent POSIX send calls */
-    preload_rx_t *rx_head, *rx_tail;
-    struct pfd *q_next;        /* accept- / close-queue linkage */
-    struct pfd *fork_next;     /* atfork's temporary unique-entry list */
-} pfd_t;
-
-static pfd_t *g_fds[PRELOAD_MAX_FDS];
-static pthread_mutex_t g_tbl_mu = PTHREAD_MUTEX_INITIALIZER;
-
-static pfd_t *pfd_get(int fd) {
-    if (fd < 0 || fd >= PRELOAD_MAX_FDS) return NULL;
-    pthread_mutex_lock(&g_tbl_mu);
-    pfd_t *e = g_fds[fd];
-    if (e) e->active_ops++;
-    pthread_mutex_unlock(&g_tbl_mu);
-    return e;
+static void find_real_functions(void)
+{
+    INTERCEPTED_FUNCTIONS(FIND_REAL)
 }
 
-static void pfd_storage_free(pfd_t *e) {
-    pthread_mutex_destroy(&e->tx_mu);
-    pthread_mutex_destroy(&e->mu);
-    free(e);
+/* Another library's constructor can call one before ours ran. */
+static void ensure_real_functions(void)
+{
+    static pthread_once_t once = PTHREAD_ONCE_INIT;
+
+    pthread_once(&once, find_real_functions);
 }
 
-static void pfd_put(pfd_t *e) {
-    if (!e) return;
-    int free_now = 0;
-    pthread_mutex_lock(&g_tbl_mu);
-    if (--e->active_ops == 0 && e->retired == 1) {
-        e->retired = 2;                  /* this thread owns the final free */
-        free_now = 1;
-    }
-    pthread_mutex_unlock(&g_tbl_mu);
-    if (free_now) pfd_storage_free(e);
-}
+/* ---- Sockets ---- */
 
-static void pfd_retire(pfd_t *e) {
-    int free_now = 0;
-    pthread_mutex_lock(&g_tbl_mu);
-    e->retired = 1;
-    if (e->active_ops == 0) {
-        e->retired = 2;
-        free_now = 1;
-    }
-    pthread_mutex_unlock(&g_tbl_mu);
-    if (free_now) pfd_storage_free(e);
-}
-
-static pfd_t *pfd_new(dmesh_qp_t *c) {
-    pfd_t *e = calloc(1, sizeof(*e));
-    if (!e) return NULL;
-    int sv[2];
-    if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0, sv) < 0) {
-        free(e);
-        return NULL;
-    }
-    e->conn = c;
-    e->qfd = -1;
-    e->family = AF_INET;
-    e->efd = sv[0];
-    e->sigfd = sv[1];
-    /* Keeping the gate small bounds the one-time work needed to suppress POLLOUT
-     * after native EAGAIN. Linux may double this value; fd_block_tx drains whatever
-     * the kernel actually accepted rather than relying on the requested size. */
-    int sndbuf = 1024;
-    (void)real_setsockopt(e->efd, SOL_SOCKET, SO_SNDBUF, &sndbuf, sizeof(sndbuf));
-    (void)real_setsockopt(e->sigfd, SOL_SOCKET, SO_RCVBUF, &sndbuf, sizeof(sndbuf));
-    pthread_mutex_init(&e->mu, NULL);
-    pthread_mutex_init(&e->tx_mu, NULL);
-    return e;
-}
-
-static void efd_signal(pfd_t *e) {
-    const uint8_t one = 1;
-    ssize_t r = real_write(e->sigfd, &one, sizeof(one));
-    (void)r;       /* EAGAIN means an older unread token already keeps fd readable. */
-}
-
-static void efd_drain(pfd_t *e) {
-    uint8_t buf[256];
-    while (real_read(e->efd, buf, sizeof(buf)) > 0) {}
-}
-
-/* eventfd is permanently writable and therefore cannot represent POSIX EPOLLOUT.
- * The app-visible end of this socketpair can: fill its otherwise-unused outbound
- * kernel buffer after native EAGAIN, then drain the peer when TX_READY arrives. RX
- * notification travels in the opposite socketpair direction and remains independent. */
-static int fd_block_tx_locked(pfd_t *e) {
-    if (e->tx_blocked) return 0;
-    static const uint8_t fill[65536];
-    size_t filled = 0;
-    for (;;) {
-        ssize_t n = real_write(e->efd, fill, sizeof(fill));
-        if (n > 0) { filled += (size_t)n; continue; }
-        if (n < 0 && errno == EINTR) continue;
-        break;
-    }
-    if (errno != EAGAIN && errno != EWOULDBLOCK) {
-        e->io_error = errno ? errno : EIO;
-        return -1;
-    }
-    e->tx_blocked = 1;
-    DBG("TX gate blocked after %zu kernel bytes (%s)", filled, strerror(errno));
-    return 0;                               /* EAGAIN = honest !POLLOUT */
-}
-
-static void fd_unblock_tx_locked(pfd_t *e) {
-    if (!e->tx_blocked) return;
-    uint8_t buf[4096];
-    while (real_read(e->sigfd, buf, sizeof(buf)) > 0) {}
-    e->tx_blocked = 0;                      /* draining creates the POLLOUT edge */
-}
-
-/* ===================== channel + dispatcher thread ===================== */
-
-static dmesh_channel_t *g_ch;
-/* The dispatcher's wait set: the channel's fd, g_wake_fd and every live QP's
- * fd (tagged with its pfd). Whoever holds g_poll_mu (the dispatcher, or an app
- * thread in shim_try_drain) accepts or drains. */
-static int  g_epfd = -1;
-static char g_tag_channel, g_tag_wake;
-static int  g_wake_fd = -1;              /* wakes the dispatcher for the close queue */
-/* The (single) dmesh listener entry and whether one was ever closed. Written by
- * listen()/close() on app threads and read by the dispatcher. Reading the pair
- * is not one atomic step: a conn arriving exactly as the listener closes is
- * re-drained by the dispatcher's reap of that entry. */
-static pfd_t *_Atomic g_listener;
-static _Atomic int g_listener_closed;    /* a listener existed and was closed: inbound
-                                          * conns can never be accepted → close them at
-                                          * wrap instead of queueing forever. Distinct
-                                          * from "not listening YET" (NULL + flag 0),
-                                          * where pre-listen conns legitimately queue. */
-static pthread_mutex_t g_q_mu = PTHREAD_MUTEX_INITIALIZER;
-static pthread_mutex_t g_poll_mu = PTHREAD_MUTEX_INITIALIZER;
-static pfd_t *g_accept_head, *g_accept_tail;   /* dispatcher → accept() */
-static pfd_t *g_close_head;                    /* close() → dispatcher */
-/* Nested order: g_poll_mu -> g_q_mu/e->mu -> g_tbl_mu. */
-
-static void accept_q_push(pfd_t *e) {
-    pthread_mutex_lock(&g_q_mu);
-    e->q_next = NULL;
-    if (g_accept_tail) g_accept_tail->q_next = e; else g_accept_head = e;
-    g_accept_tail = e;
-    pthread_mutex_unlock(&g_q_mu);
-}
-
-static pfd_t *accept_q_pop(void) {
-    pthread_mutex_lock(&g_q_mu);
-    pfd_t *e = g_accept_head;
-    if (e) {
-        g_accept_head = e->q_next;
-        if (!g_accept_head) g_accept_tail = NULL;
-        e->q_next = NULL;
-    }
-    pthread_mutex_unlock(&g_q_mu);
-    return e;
-}
-
-static void close_q_push(pfd_t *e) {
-    pthread_mutex_lock(&g_q_mu);
-    e->q_next = g_close_head;
-    g_close_head = e;
-    pthread_mutex_unlock(&g_q_mu);
-    uint64_t one = 1;
-    ssize_t r = real_write(g_wake_fd, &one, sizeof one);
-    (void)r;
-}
-
-static void release_rx_list(preload_rx_t *head) {
-    while (head) {
-        preload_rx_t *next = head->next;
-        dmesh_release_rx_buffer(g_ch, &head->event);
-        free(head);
-        head = next;
-    }
-}
-
-/* Transfer one native RECV event into the POSIX fd's pull queue. The RX mmap
- * remains zero-copy up to read()/recv(); its credit is released only after the app
- * consumes the final byte. A socket facade supports one pinned L4 stream, so fail
- * closed instead of silently concatenating replies from different DPU streams. */
-static int pfd_queue_rx(pfd_t *e, const dmesh_event_t *event, int defer_signal) {
-    preload_rx_t *rx = calloc(1, sizeof(*rx));
-    if (!rx) {
-        dmesh_event_t drop = *event;
-        dmesh_release_rx_buffer(g_ch, &drop);
-        pthread_mutex_lock(&e->mu);
-        e->io_error = ENOMEM;
-        efd_signal(e);
-        pthread_mutex_unlock(&e->mu);
-        return -1;
-    }
-    rx->event = *event;
-
-    pthread_mutex_lock(&e->mu);
-    if (e->rd_closed) {
-        /* POSIX SHUT_RD discards data that arrives afterwards. Return the native
-         * landing credit immediately so a read-disabled socket cannot stall the
-         * shared reverse-DMA ring. */
-        pthread_mutex_unlock(&e->mu);
-        dmesh_release_rx_buffer(g_ch, &rx->event);
-        free(rx);
-        return 0;
-    }
-    if (e->peer_closed && !e->io_error) {
-        e->io_error = EPROTO;               /* data after FIN violates stream order */
-        efd_signal(e);
-    }
-    if (e->io_error || !e->conn) {
-        pthread_mutex_unlock(&e->mu);
-        dmesh_release_rx_buffer(g_ch, &rx->event);
-        free(rx);
-        return -1;
-    }
-    if (e->rx_tail) e->rx_tail->next = rx; else e->rx_head = rx;
-    e->rx_tail = rx;
-    if (!defer_signal) efd_signal(e);
-    pthread_mutex_unlock(&e->mu);
-    return 0;
-}
-
-static int pfd_rx_fin(pfd_t *e, const dmesh_event_t *event, int defer_signal) {
-    (void)event;
-    pthread_mutex_lock(&e->mu);
-    e->peer_closed = 1;
-    if (!defer_signal) efd_signal(e);           /* EOF stays poll-readable */
-    pthread_mutex_unlock(&e->mu);
-    return 0;
-}
-
-static void pfd_tx_ready(pfd_t *e) {
-    pthread_mutex_lock(&e->mu);
-    fd_unblock_tx_locked(e);                    /* creates the app fd's POLLOUT edge */
-    pthread_mutex_unlock(&e->mu);
-}
-
-static void pfd_tx_error(pfd_t *e) {
-    pthread_mutex_lock(&e->mu);
-    if (!e->io_error) e->io_error = EIO;
-    fd_unblock_tx_locked(e);
-    efd_signal(e);
-    pthread_mutex_unlock(&e->mu);
-}
-
-/* Put a QP's fd in the dispatcher's set, or take it out before its QP goes. */
-static int pfd_watch(pfd_t *e) {
-    int fd = dmesh_qp_fd(e->conn);
-    struct epoll_event ev = { .events = EPOLLIN, .data.ptr = e };
-    if (fd < 0 || epoll_ctl(g_epfd, EPOLL_CTL_ADD, fd, &ev) != 0) return -1;
-    e->qfd = fd;
-    return 0;
-}
-
-static void pfd_unwatch(pfd_t *e) {
-    if (e->qfd >= 0) (void)epoll_ctl(g_epfd, EPOLL_CTL_DEL, e->qfd, NULL);
-    e->qfd = -1;
-}
-
-/* A pfd that never reached the fd table. */
-static void pfd_free_unused(pfd_t *e) {
-    real_close(e->sigfd);
-    real_close(e->efd);
-    pthread_mutex_destroy(&e->tx_mu);
-    pthread_mutex_destroy(&e->mu);
-    free(e);
-}
-
-/* A QP whose stream broke: its socket reports the error, and the QP goes. */
-static void pfd_fail(pfd_t *e, dmesh_qp_t *c) {
-    pthread_mutex_lock(&e->mu);
-    if (e->conn == c) e->conn = NULL;
-    if (!e->io_error) e->io_error = ECONNRESET;
-    fd_unblock_tx_locked(e);
-    efd_signal(e);
-    pthread_mutex_unlock(&e->mu);
-    /* A connection error outlives the cached answer that routed it here; the
-     * next connect() asks DNS again. paddr is set only on the connect() side,
-     * where the cache entry is. */
-    if (e->paddr != 0)
-        dmesh_resolve_invalidate(e->paddr, e->pport);
-    pfd_unwatch(e);
-    dmesh_abort_qp(c);
-}
-
-/* Every inbound stream the channel holds: queued for accept(), or aborted when
- * no listener can ever take it. A stream's first bytes come from its own fd. */
-static int dispatcher_accept(pfd_t *self) {
-    int accepted = 0;
-    dmesh_qp_t *c;
-    while ((c = dmesh_accept(g_ch)) != NULL) {
-        pfd_t *listener = atomic_load_explicit(&g_listener, memory_order_acquire);
-        pfd_t *e = NULL;
-        if (listener != NULL ||
-            !atomic_load_explicit(&g_listener_closed, memory_order_acquire))
-            e = pfd_new(c);
-        if (e) {
-            e->pport = c->remote_port;
-            e->lport = c->local_port;
-            c->user_data = e;
-            if (pfd_watch(e) != 0) {
-                pfd_free_unused(e);
-                e = NULL;
-            }
-        }
-        if (!e) {
-            dmesh_abort_qp(c);
-            continue;
-        }
-        accept_q_push(e);
-        accepted++;
-        if (listener && listener != self) efd_signal(listener);
-        DBG("accepted conn (peer pod=%d port=%u)", c->remote_pod, c->remote_port);
-    }
-    if (errno != EAGAIN) DBG("dmesh_accept failed: %s", strerror(errno));
-    return accepted;
-}
-
-/* One QP's events into its socket. A stream that breaks is reported through
- * *failed once the batch has been inspected, for the caller to fail it. */
-static int dispatcher_drain_qp(pfd_t *e, pfd_t *self, int max_batches, int *failed) {
-    dmesh_qp_t *c = e->conn;
-    dmesh_event_t events[64];
-    int batches = 0;
-    *failed = 0;
-    if (!c) return 0;
-    for (;;) {
-        int n = dmesh_poll_qp(c, events, (int)(sizeof(events) / sizeof(events[0])));
-        if (n == 0) return batches;
-        if (n < 0) {
-            DBG("dmesh_poll_qp failed: %s", strerror(errno));
-            return batches;
-        }
-        batches++;
-        int signal = 0;
-        for (int i = 0; i < n; i++) {
-            switch (events[i].type) {
-            case DMESH_EVENT_RECV:
-                if (pfd_queue_rx(e, &events[i], 1) != 0) *failed = 1;
-                else signal = 1;
-                break;
-            case DMESH_EVENT_RECV_FIN:
-                if (pfd_rx_fin(e, &events[i], 1) != 0) *failed = 1;
-                else signal = 1;
-                break;
-            case DMESH_EVENT_TX_READY:
-                pfd_tx_ready(e);
-                break;
-            case DMESH_EVENT_TX_ERROR:
-                pfd_tx_error(e);
-                break;
-            case DMESH_EVENT_PREPARE:
-            case DMESH_EVENT_SCALE:
-                /* A socket opens no streams of its own: migration preparation
-                 * times out while the source stays live; SCALE is unapplied. */
-                break;
-            default:
-                dmesh_release_rx_buffer(g_ch, &events[i]);
-                pthread_mutex_lock(&e->mu);
-                e->io_error = EPROTO;
-                efd_signal(e);
-                pthread_mutex_unlock(&e->mu);
-                *failed = 1;
-                break;
-            }
-        }
-        if (signal && e != self) efd_signal(e);
-        if (*failed || (max_batches > 0 && batches >= max_batches))
-            return batches;
-    }
-}
-
-static void dispatcher_reap_pfd(pfd_t *e) {
-    pthread_mutex_lock(&g_poll_mu);
-    if (e->listener) {
-        pfd_t *p;
-        while ((p = accept_q_pop()) != NULL) close_q_push(p);
-    }
-    pthread_mutex_lock(&e->mu);
-    dmesh_qp_t *c = e->conn;
-    e->conn = NULL;
-    int abort_on_close = e->abort_on_close;
-    preload_rx_t *rx = e->rx_head;
-    e->rx_head = e->rx_tail = NULL;
-    fd_unblock_tx_locked(e);
-    pthread_mutex_unlock(&e->mu);
-    release_rx_list(rx);
-    pfd_unwatch(e);
-    if (c) {
-        if (abort_on_close)
-            dmesh_abort_qp(c);
-        else
-            dmesh_destroy_qp(c);
-    }
-    real_close(e->sigfd);
-    real_close(e->efd);
-    pfd_retire(e);
-    pthread_mutex_unlock(&g_poll_mu);
-}
-
-/* A batch's QP and channel events come before its reaps: a reap may free a
- * pfd that a later event of the same batch names. */
-static void *dispatcher_main(void *arg) {
-    (void)arg;
-    struct epoll_event evs[64];
-    DBG("dispatcher up (channel_fd=%d wake_fd=%d)", dmesh_channel_fd(g_ch), g_wake_fd);
-    for (;;) {
-        int n = epoll_wait(g_epfd, evs, (int)(sizeof(evs) / sizeof(evs[0])), -1);
-        int reap = 0;
-        for (int i = 0; i < n; i++) {
-            void *tag = evs[i].data.ptr;
-            if (tag == &g_tag_wake) {
-                reap = 1;
-                continue;
-            }
-            /* Each fd is level-triggered; draining it to empty settles it. */
-            pthread_mutex_lock(&g_poll_mu);
-            if (tag == &g_tag_channel) {
-                (void)dispatcher_accept(NULL);
-            } else {
-                pfd_t *e = tag;
-                int failed;
-                (void)dispatcher_drain_qp(e, NULL, 0, &failed);
-                if (failed) pfd_fail(e, e->conn);
-            }
-            pthread_mutex_unlock(&g_poll_mu);
-        }
-        if (reap) {
-            uint64_t v;
-            while (real_read(g_wake_fd, &v, sizeof v) > 0) {}
-            for (;;) {                    /* reap the close queue */
-                pthread_mutex_lock(&g_q_mu);
-                pfd_t *e = g_close_head;
-                if (e) g_close_head = e->q_next;
-                pthread_mutex_unlock(&g_q_mu);
-                if (!e) break;
-                dispatcher_reap_pfd(e);
-            }
-        }
-    }
-    return NULL;
-}
-
-static pthread_mutex_t g_ch_mu = PTHREAD_MUTEX_INITIALIZER;
-static pfd_t *g_fork_entries;
-
-/* fork() retains only the calling thread.  Therefore the child's inherited
- * native channel has no dispatcher and none of its QPs can safely remain
- * usable.  The prepare handler pins every table entry and stops producers;
- * the child turns inherited mesh descriptors into fail-closed descriptors,
- * drops the dead global channel without running non-async-safe teardown, and
- * leaves later sockets free to create a fresh channel and dispatcher.
- *
- * The artificial active_ops references also keep a concurrent close/reap from
- * freeing an entry while fork copies the address space. */
-static void preload_atfork_prepare(void) {
-    pthread_mutex_lock(&g_ch_mu);
-
-    g_fork_entries = NULL;
-    pthread_mutex_lock(&g_tbl_mu);
-    for (int fd = 0; fd < PRELOAD_MAX_FDS; fd++) {
-        pfd_t *e = g_fds[fd];
-        if (!e || e->fork_locked)
-            continue;
-        e->fork_locked = 1;
-        e->active_ops++;
-        e->fork_next = g_fork_entries;
-        g_fork_entries = e;
-    }
-    pthread_mutex_unlock(&g_tbl_mu);
-
-    /* A sender may probe g_poll_mu while holding tx_mu; the probe is a
-     * trylock, so taking tx_mu first cannot form a lock cycle. */
-    for (pfd_t *e = g_fork_entries; e; e = e->fork_next)
-        pthread_mutex_lock(&e->tx_mu);
-    pthread_mutex_lock(&g_poll_mu);
-    pthread_mutex_lock(&g_q_mu);
-    for (pfd_t *e = g_fork_entries; e; e = e->fork_next)
-        pthread_mutex_lock(&e->mu);
-    pthread_mutex_lock(&g_tbl_mu);
-}
-
-static void preload_atfork_unlock_entries(int drop_refs) {
-    pfd_t *entries = g_fork_entries;
-    g_fork_entries = NULL;
-    pthread_mutex_unlock(&g_tbl_mu);
-    for (pfd_t *e = entries; e;) {
-        pfd_t *next = e->fork_next;
-        e->fork_next = NULL;
-        e->fork_locked = 0;
-        pthread_mutex_unlock(&e->mu);
-        pthread_mutex_unlock(&e->tx_mu);
-        if (drop_refs)
-            pfd_put(e);
-        e = next;
-    }
-    pthread_mutex_unlock(&g_q_mu);
-    pthread_mutex_unlock(&g_poll_mu);
-    pthread_mutex_unlock(&g_ch_mu);
-}
-
-static void preload_atfork_parent(void) {
-    preload_atfork_unlock_entries(1);
-}
-
-static void preload_atfork_child(void) {
-    /* The native objects are deliberately not destroyed here: pthread atfork
-     * child handlers may call only async-signal-safe operations.  Their
-     * CLOEXEC descriptors disappear on exec; a child that continues gets a
-     * fresh channel on its next mapped socket operation. */
-    g_ch = NULL;
-    if (g_epfd >= 0) {
-        real_close(g_epfd);
-        g_epfd = -1;
-    }
-    if (g_wake_fd >= 0) {
-        real_close(g_wake_fd);
-        g_wake_fd = -1;
-    }
-    atomic_store_explicit(&g_listener, NULL, memory_order_release);
-    atomic_store_explicit(&g_listener_closed, 0, memory_order_release);
-    g_accept_head = g_accept_tail = NULL;
-    g_close_head = NULL;
-
-    for (pfd_t *e = g_fork_entries; e; e = e->fork_next) {
-        e->orphaned = 1;
-        e->conn = NULL;
-        e->qfd = -1;
-        e->io_error = ECONNRESET;
-        e->rx_head = e->rx_tail = NULL;
-        e->active_ops = 0;       /* vanished threads owned every old reference */
-        if (e->sigfd >= 0) {
-            real_close(e->sigfd); /* makes every app alias observe HUP */
-            e->sigfd = -1;
-        }
-    }
-    preload_atfork_unlock_entries(0);
-}
-
-/* Create the channel + dispatcher. Called under g_ch_mu; leaves g_ch NULL on
- * failure, so a later mapped socket operation retries the registration. */
-static void channel_init(void) {
-    /* dmesh_create_channel() serves the PodSpec's $DPUMESH_SERVICE target or
-     * opens a pure client when unset. The process has one channel, created on
-     * its first mapped socket operation. */
-    dmesh_channel_t *ch = dmesh_create_channel();
-    if (!ch) { DBG("dmesh_create_channel() FAILED (will retry)"); return; }
-    if (g_wake_fd < 0)                  /* kept across a failed attempt (no re-create leak) */
-        g_wake_fd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
-    int epfd = epoll_create1(EPOLL_CLOEXEC);
-    struct epoll_event chan = { .events = EPOLLIN, .data.ptr = &g_tag_channel };
-    struct epoll_event wake = { .events = EPOLLIN, .data.ptr = &g_tag_wake };
-    pthread_t t;
-    g_ch = ch; g_epfd = epfd;           /* dispatcher reads both */
-    if (epfd < 0 || g_wake_fd < 0 ||
-        epoll_ctl(epfd, EPOLL_CTL_ADD, dmesh_channel_fd(ch), &chan) != 0 ||
-        epoll_ctl(epfd, EPOLL_CTL_ADD, g_wake_fd, &wake) != 0 ||
-        pthread_create(&t, NULL, dispatcher_main, NULL) != 0) {
-        g_ch = NULL; g_epfd = -1;
-        if (epfd >= 0) real_close(epfd);
-        dmesh_destroy_channel(ch);
-        DBG("dispatcher start FAILED");
-        return;
-    }
-    pthread_detach(t);
-    DBG("channel up: service='%s'",
-        getenv("DPUMESH_SERVICE") ? getenv("DPUMESH_SERVICE") : "(none)");
-}
-
-static int ensure_channel(void) {
-    pthread_mutex_lock(&g_ch_mu);
-    if (!g_ch) channel_init();
-    int ok = (g_ch != NULL);
-    pthread_mutex_unlock(&g_ch_mu);
-    return ok ? 0 : -1;
-}
-
-/* Occupy the app's fd number with a kernel dup of the private socketpair end. */
-static int install_fd(int fd, pfd_t *e) {
-    if (fd < 0 || fd >= PRELOAD_MAX_FDS) { errno = EMFILE; return -1; }  /* g_fds bound */
-    int fd_flags = real_fcntl(fd, F_GETFD);
-    if (fd_flags < 0) return -1;
-    int rc = (fd_flags & FD_CLOEXEC)
-           ? real_dup3(e->efd, fd, O_CLOEXEC)
-           : real_dup2(e->efd, fd);
-    if (rc < 0) return -1;                       /* replaces the TCP socket */
-    pthread_mutex_lock(&g_tbl_mu);
-    g_fds[fd] = e;
-    e->refs++;
-    pthread_mutex_unlock(&g_tbl_mu);
-    return 0;
-}
-
-/* ====================== blocking-wait helper ====================== */
-
-static long now_ms(void) {
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return ts.tv_sec * 1000L + ts.tv_nsec / 1000000L;
-}
-
-enum drain_target {
-    DRAIN_RX,
-    DRAIN_ACCEPT,
-    DRAIN_TX,
+/* Received bytes that the application has not read. They stay in the QP's
+ * receive memory until then. */
+struct fragment {
+    dmesh_event_t event;
+    uint32_t position; /* of the next byte to read */
+    struct fragment *next;
 };
 
-static int drain_target_ready(pfd_t *e, enum drain_target target) {
-    if (target == DRAIN_ACCEPT) {
-        int ready;
-        pthread_mutex_lock(&g_q_mu);
-        ready = g_accept_head != NULL;
-        pthread_mutex_unlock(&g_q_mu);
-        return ready;
-    }
-    pthread_mutex_lock(&e->mu);
-    int ready = target == DRAIN_RX
-        ? (e->rx_head != NULL || e->peer_closed || e->io_error || !e->conn)
-        : (!e->tx_blocked || e->io_error || !e->conn || e->wr_closed);
-    pthread_mutex_unlock(&e->mu);
-    return ready;
-}
+struct mesh_socket {
+    dmesh_qp_t *qp; /* NULL for a listener, and once the stream broke */
+    int qp_fd;      /* in the dispatcher's wait set, or -1 */
+    int app_end;    /* the application's descriptors are duplicates of it */
+    int mesh_end;
+    bool is_listener;
+    bool is_nonblocking;
+    bool is_read_shut;
+    bool is_write_shut;
+    bool has_peer_ended;
+    bool is_send_blocked;    /* the application's end does not poll writable */
+    bool resets_on_close;    /* SO_LINGER with no time */
+    bool is_orphaned;        /* inherited by a fork, without a dispatcher */
+    int error;               /* of the stream; every later call reports it */
+    long receive_timeout_ms; /* 0 = none */
+    long send_timeout_ms;
+    int family; /* of the application's socket: AF_INET or AF_INET6 */
+    uint16_t local_port;
+    uint16_t peer_port;
+    uint32_t peer_ip; /* the address connected to; 0 for an accepted stream */
+    struct fragment *first_fragment;
+    struct fragment *last_fragment;
+    pthread_mutex_t lock;
+    pthread_mutex_t send_lock; /* keeps the bytes of parallel sends apart */
 
-/* Returns readiness after accepting, or draining at most one batch of self's
- * QP, on the app thread. The drain does not write the QP's own eventfd, so the
- * dispatcher is not woken for what this thread consumes; what one batch
- * leaves raises it. */
-static int shim_try_drain(pfd_t *self, enum drain_target target, int *drained) {
-    *drained = 0;
-    if (!g_ch || pthread_mutex_trylock(&g_poll_mu) != 0)
-        return 0;
-    if (target == DRAIN_ACCEPT) {
-        *drained = dispatcher_accept(self);
-    } else if (self->conn) {
-        dmesh_qp_t *c = self->conn;
-        int failed;
-        *drained = dispatcher_drain_qp(self, self, 1, &failed);
-        dpumesh_qp_kick_pending(c);
-        if (failed) pfd_fail(self, c);
-    }
-    pthread_mutex_unlock(&g_poll_mu);
-    return drain_target_ready(self, target);
-}
+    /* Under table_lock. */
+    int descriptors; /* the application's */
+    int references;  /* calls in progress, and one until the socket is torn down */
 
-/* Wait until the entry's socketpair end is readable. timeout_ms 0 = forever.
- * Returns 0 on ready, -1 with errno=EAGAIN on timeout. */
-static int wait_ready(pfd_t *e, long timeout_ms) {
-    struct pollfd p = { .fd = e->efd, .events = POLLIN };
-    int r = poll(&p, 1, timeout_ms > 0 ? (int)timeout_ms : -1);
-    if (r > 0 && (p.revents & POLLIN)) return 0;
-    if (r > 0 && (p.revents & (POLLERR | POLLHUP | POLLNVAL))) {
-        errno = ECONNRESET;
-        return -1;
-    }
-    errno = EAGAIN;
+    struct mesh_socket *next;        /* in a queue */
+    struct mesh_socket *next_locked; /* by a fork */
+    bool is_locked_by_fork;
+};
+
+struct socket_queue {
+    struct mesh_socket *first;
+    struct mesh_socket *last;
+};
+
+/* Lock order: a socket's send_lock (its holder only tries poll_lock), poll_lock,
+ * then queue_lock or a socket's lock, then table_lock. */
+static pthread_mutex_t table_lock = PTHREAD_MUTEX_INITIALIZER;
+static struct mesh_socket *sockets[MAX_FDS]; /* by descriptor */
+
+static pthread_mutex_t queue_lock = PTHREAD_MUTEX_INITIALIZER;
+static struct socket_queue accepted_sockets; /* for accept() */
+static struct socket_queue closed_sockets;   /* for the dispatcher */
+
+static pthread_mutex_t channel_lock = PTHREAD_MUTEX_INITIALIZER; /* of its creation */
+static dmesh_channel_t *channel;
+static int wait_set = -1; /* the channel, close_fd and every QP, tagged with its socket */
+static int close_fd = -1; /* tells the dispatcher of closed_sockets */
+static char channel_tag, close_tag;
+/* Who holds it takes streams from the channel and events from the QPs. */
+static pthread_mutex_t poll_lock = PTHREAD_MUTEX_INITIALIZER;
+
+/* Before the first listen, streams wait for it. After the listener was closed
+ * nobody will accept them. */
+static struct mesh_socket *_Atomic listener;
+static atomic_bool was_listener_closed;
+
+static int fail(int error)
+{
+    errno = error;
     return -1;
 }
 
-static int wait_writable(pfd_t *e, long timeout_ms) {
-    int drained;
-    if (shim_try_drain(e, DRAIN_TX, &drained))
-        return 0;
-    struct pollfd p = { .fd = e->efd, .events = POLLOUT };
-    int r = poll(&p, 1, timeout_ms > 0 ? (int)timeout_ms : -1);
-    if (r > 0 && (p.revents & POLLOUT)) return 0;
-    if (r > 0 && (p.revents & (POLLERR | POLLHUP | POLLNVAL))) {
-        errno = EPIPE;
+static long now_ms(void)
+{
+    struct timespec now;
+
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return now.tv_sec * 1000L + now.tv_nsec / 1000000L;
+}
+
+/* ---- The descriptor table ---- */
+
+/* The mesh socket behind a descriptor, or NULL for a kernel one. Pair with
+ * put_socket. Every intercepted call comes through here first. */
+static struct mesh_socket *get_socket(int fd)
+{
+    ensure_real_functions();
+    if (fd < 0 || fd >= MAX_FDS)
+        return NULL;
+    pthread_mutex_lock(&table_lock);
+    struct mesh_socket *sock = sockets[fd];
+    if (sock != NULL)
+        ++sock->references;
+    pthread_mutex_unlock(&table_lock);
+    return sock;
+}
+
+static void put_socket(struct mesh_socket *sock)
+{
+    pthread_mutex_lock(&table_lock);
+    bool is_unused = --sock->references == 0;
+    pthread_mutex_unlock(&table_lock);
+    if (is_unused) {
+        pthread_mutex_destroy(&sock->send_lock);
+        pthread_mutex_destroy(&sock->lock);
+        free(sock);
+    }
+}
+
+/* Makes fd, a duplicate of the socket's app_end or -1, one of its descriptors.
+ * Returns fd. One that does not fit the table is closed: untracked, it would be
+ * a kernel socket that leads nowhere. */
+static int track_fd(struct mesh_socket *sock, int fd)
+{
+    if (fd >= MAX_FDS) {
+        real_close(fd);
+        return fail(EMFILE);
+    }
+    if (fd >= 0) {
+        pthread_mutex_lock(&table_lock);
+        sockets[fd] = sock;
+        ++sock->descriptors;
+        pthread_mutex_unlock(&table_lock);
+    }
+    return fd;
+}
+
+/* Replaces the kernel socket behind the application's fd. */
+static int take_over_fd(int fd, struct mesh_socket *sock)
+{
+    int fd_flags = real_fcntl(fd, F_GETFD);
+
+    if (fd_flags < 0)
         return -1;
-    }
-    errno = EAGAIN;
-    return -1;
-}
-
-/* ========================= data-path helpers ==========================
- * Native RECV events remain queued on each pfd until POSIX read consumes them;
- * this preserves the single required RX copy without exposing transport fragments. */
-
-/* One receive attempt honoring the lost-wakeup discipline. Returns >0 bytes, 0 EOF,
- * or -1/EAGAIN (never blocks). Caller holds e->mu. */
-static ssize_t rx_once(pfd_t *e, void *buf, size_t len, int peek) {
-    if (e->rd_closed) return 0;
-    preload_rx_t *rx = e->rx_head;
-    if (!rx) {
-        if (e->io_error || !e->conn) {
-            errno = e->io_error ? e->io_error : ECONNRESET;
-            return -1;
-        }
-        if (e->peer_closed) return 0;
-        /* Drain while holding e->mu. A dispatcher that was waiting on the mutex
-         * queues+signals only after we unlock, closing the empty/drain race. */
-        efd_drain(e);
-        errno = EAGAIN;
+    if (fd >= MAX_FDS)
+        return fail(EMFILE);
+    if (real_dup3(sock->app_end, fd, (fd_flags & FD_CLOEXEC) != 0 ? O_CLOEXEC : 0) < 0)
         return -1;
-    }
-
-    size_t avail = (size_t)rx->event.len - rx->pos;
-    size_t n = len < avail ? len : avail;
-    if (n) memcpy(buf, rx->event.buf + rx->pos, n);
-    if (!peek) {
-        rx->pos += (uint32_t)n;
-        if (rx->pos == rx->event.len) {
-            e->rx_head = rx->next;
-            if (!e->rx_head) e->rx_tail = NULL;
-            dmesh_release_rx_buffer(g_ch, &rx->event);
-            free(rx);
-        }
-    }
-    if (peek || e->rx_head || e->peer_closed || e->io_error) efd_signal(e);
-    if (n > 0) return (ssize_t)n;
-    errno = EAGAIN;
-    return -1;
-}
-
-static ssize_t shim_recv(pfd_t *e, void *buf, size_t len, int flags) {
-    if (e->listener) { errno = ENOTCONN; return -1; }
-    if (len == 0) return 0;
-    int peek    = flags & MSG_PEEK;
-    int waitall = flags & MSG_WAITALL;
-    int block   = !(e->nonblock || (flags & MSG_DONTWAIT));
-    /* SO_RCVTIMEO caps the whole call rather than each wait, so a partial wake
-     * does not restart the clock. 0 = block forever. */
-    long deadline = (block && e->rcv_timeout_ms > 0) ? now_ms() + e->rcv_timeout_ms : 0;
-    size_t got = 0;
-    int drain_budget = 2;
-
-    for (;;) {
-        pthread_mutex_lock(&e->mu);
-        ssize_t n = rx_once(e, (char *)buf + got, len - got, peek);
-        pthread_mutex_unlock(&e->mu);
-
-        if (n > 0) {
-            got += (size_t)n;
-            drain_budget = 2;
-            if (peek || !waitall || got >= len) return (ssize_t)got;
-            continue;                              /* MSG_WAITALL: keep collecting */
-        }
-        if (n == 0) return (ssize_t)got;           /* EOF: return what we have */
-        int saved_errno = errno;
-        if (saved_errno != EAGAIN)
-            return got ? (ssize_t)got : -1;
-        if (got > 0 && !waitall) return (ssize_t)got;
-        int recovered = 0;
-        while (drain_budget > 0) {
-            int drained = 0;
-            int ready = shim_try_drain(e, DRAIN_RX, &drained);
-            if (drained > 0) drain_budget--;
-            if (ready) {
-                recovered = 1;
-                break;
-            }
-            if (drained == 0) break;
-        }
-        if (recovered) continue;
-        if (!block) { errno = EAGAIN; return -1; }
-        long left = 0;                             /* 0 = forever */
-        if (deadline) {
-            left = deadline - now_ms();
-            if (left <= 0) left = -1;              /* already expired */
-        }
-        if (left < 0 || wait_ready(e, left) < 0) {
-            if (got > 0) return (ssize_t)got;
-            errno = EAGAIN;                        /* SO_RCVTIMEO expiry */
-            return -1;
-        }
-        drain_budget = 2;
-    }
-}
-
-/* Copy as much of the iovec, from its cursor, as native admission currently
- * accepts. One reservation spans iovec boundaries: a gather write (an HTTP/2
- * frame header and its payload, say) becomes one transport write rather than
- * one per element, whose later pieces the library would otherwise hold as a
- * busy tail. The cursor advances only over posted bytes. Caller holds e->mu.
- * A return shorter than len with errno=EAGAIN means native alloc armed one
- * TX_READY and this function made the app fd honestly non-writable. */
-static ssize_t stream_writev_locked(pfd_t *e, const struct iovec *iov,
-                                    int *idx, size_t *off, size_t len) {
-    dmesh_qp_t *c = e->conn;
-    if (!c || e->wr_closed || e->io_error) {
-        errno = e->io_error ? e->io_error : EPIPE;
-        return -1;
-    }
-    uint32_t cap = (uint32_t)c->ep->block_size;   /* one reserve <= block_size (contiguous) */
-    size_t done = 0;
-    while (done < len) {
-        uint32_t chunk = (len - done > cap) ? cap : (uint32_t)(len - done);
-        uint8_t *dst = dmesh_alloc(c, chunk);
-        if (!dst) {
-            if (errno == EAGAIN) {
-                if (fd_block_tx_locked(e) != 0)
-                    return done ? (ssize_t)done : -1;
-                errno = EAGAIN;
-            }
-            return done ? (ssize_t)done : -1;
-        }
-        /* A successful opportunistic retry cancels a stale native TX_READY. Mirror
-         * that cancellation in the kernel readiness fd as well. */
-        fd_unblock_tx_locked(e);
-        for (uint32_t filled = 0; filled < chunk;) {
-            size_t left = iov[*idx].iov_len - *off;
-            if (left == 0) { (*idx)++; *off = 0; continue; }
-            size_t take = chunk - filled < left ? chunk - filled : left;
-            memcpy(dst + filled, (const uint8_t *)iov[*idx].iov_base + *off, take);
-            filled += (uint32_t)take;
-            *off += take;
-        }
-        if (dmesh_post_send(c, dst, chunk) != 0) {
-            e->io_error = errno ? errno : EIO;
-            return done ? (ssize_t)done : -1;
-        }
-        done += chunk;
-    }
-    return (ssize_t)len;
-}
-
-static ssize_t shim_send_iov(pfd_t *e, const struct iovec *iov, int cnt, int flags) {
-    if (e->listener) { errno = ENOTCONN; return -1; }
-    if (cnt < 0 || (cnt > 0 && !iov)) { errno = EINVAL; return -1; }
-    size_t total = 0;
-    for (int i = 0; i < cnt; i++) {
-        if (iov[i].iov_len > (size_t)SSIZE_MAX - total) {
-            errno = EINVAL;
-            return -1;
-        }
-        total += iov[i].iov_len;
-    }
-    if (total == 0) return 0;
-
-    pthread_mutex_lock(&e->tx_mu);
-    pthread_mutex_lock(&e->mu);
-    int block = !(e->nonblock || (flags & MSG_DONTWAIT));
-    long deadline = (block && e->snd_timeout_ms > 0) ? now_ms() + e->snd_timeout_ms : 0;
-    pthread_mutex_unlock(&e->mu);
-    size_t sent = 0;
-    int idx = 0;
-    size_t off = 0;
-    while (sent < total) {
-        size_t remaining = total - sent;
-        pthread_mutex_lock(&e->mu);
-        errno = 0;
-        ssize_t w = stream_writev_locked(e, iov, &idx, &off, remaining);
-        int saved_errno = errno;
-        pthread_mutex_unlock(&e->mu);
-        if (w > 0) {
-            sent += (size_t)w;
-            if ((size_t)w == remaining) continue;
-        }
-        if (saved_errno != EAGAIN) {
-            pthread_mutex_unlock(&e->tx_mu);
-            errno = saved_errno ? saved_errno : ECONNRESET;
-            return sent ? (ssize_t)sent : -1;
-        }
-        if (!block) {
-            pthread_mutex_unlock(&e->tx_mu);
-            errno = EAGAIN;
-            return sent ? (ssize_t)sent : -1;
-        }
-        long left = 0;
-        if (deadline) {
-            left = deadline - now_ms();
-            if (left <= 0) {
-                pthread_mutex_unlock(&e->tx_mu);
-                errno = EAGAIN;
-                return sent ? (ssize_t)sent : -1;
-            }
-        }
-        if (wait_writable(e, left) != 0) {
-            int wait_errno = errno;
-            pthread_mutex_unlock(&e->tx_mu);
-            errno = wait_errno;
-            return sent ? (ssize_t)sent : -1;
-        }
-    }
-
-    pthread_mutex_unlock(&e->tx_mu);
-    return (ssize_t)total;
-}
-
-static ssize_t shim_send(pfd_t *e, const void *buf, size_t len, int flags) {
-    struct iovec iov = { (void *)buf, len };
-    return shim_send_iov(e, &iov, 1, flags);
-}
-
-/* ========================= socket-call surface ========================= */
-
-/* The IPv4 destination named by an AF_INET address or by an AF_INET6 address
- * in the v4-mapped range (::ffff:a.b.c.d), which dual-stack sockets use for
- * IPv4 peers. Returns -1 for any other address. */
-static int ipv4_of(const struct sockaddr *addr, socklen_t alen, struct sockaddr_in *out) {
-    if (!addr) return -1;
-    if (addr->sa_family == AF_INET && alen >= (socklen_t)sizeof(struct sockaddr_in)) {
-        memcpy(out, addr, sizeof *out);
-        return 0;
-    }
-    if (addr->sa_family == AF_INET6 && alen >= (socklen_t)sizeof(struct sockaddr_in6)) {
-        const struct sockaddr_in6 *s6 = (const struct sockaddr_in6 *)addr;
-        if (!IN6_IS_ADDR_V4MAPPED(&s6->sin6_addr)) return -1;
-        memset(out, 0, sizeof *out);
-        out->sin_family = AF_INET;
-        out->sin_port = s6->sin6_port;
-        memcpy(&out->sin_addr, &s6->sin6_addr.s6_addr[12], sizeof(out->sin_addr));
-        return 0;
-    }
-    return -1;
-}
-
-int connect(int fd, const struct sockaddr *addr, socklen_t alen) {
-    ENSURE_REAL();
-    pfd_t *existing = pfd_get(fd);
-    if (existing) { pfd_put(existing); errno = EISCONN; return -1; }
-    struct sockaddr_in v4;
-    if (ipv4_of(addr, alen, &v4) == 0) {
-        const struct sockaddr_in *sin = &v4;
-        /* AF_INET SOCK_STREAM only — a UDP connect() to a mapped port must stay
-         * kernel. */
-        int so_type = 0; socklen_t tl = sizeof so_type;
-        if (real_getsockopt(fd, SOL_SOCKET, SO_TYPE, &so_type, &tl) < 0 ||
-            so_type != SOCK_STREAM)
-            return real_connect(fd, addr, alen);
-        /* A meshed Pod has no path around the mesh, so the channel comes
-         * first: a channel that cannot come up refuses the connect, and the
-         * backoff only paces bring-up attempts, never a bypass. */
-        static _Atomic long g_channel_retry_after;
-        struct timespec mono;
-        clock_gettime(CLOCK_MONOTONIC, &mono);
-        if (mono.tv_sec < atomic_load_explicit(&g_channel_retry_after,
-                                               memory_order_relaxed)) {
-            DBG("connect: channel unavailable; refusing %s:%d",
-                inet_ntoa(sin->sin_addr), ntohs(sin->sin_port));
-            errno = ENETUNREACH;
-            return -1;
-        }
-        if (ensure_channel() < 0) {
-            atomic_store_explicit(&g_channel_retry_after, mono.tv_sec + 5,
-                                  memory_order_relaxed);
-            fprintf(stderr, "[dmesh_preload] channel unavailable; refusing "
-                    "%s:%d — the mesh is this process's only path\n",
-                    inet_ntoa(sin->sin_addr), ntohs(sin->sin_port));
-            errno = ENETUNREACH;
-            return -1;
-        }
-        int svc = dmesh_resolve_addr_via(g_ch->ctx, sin->sin_addr.s_addr,
-                                         ntohs(sin->sin_port));
-        if (svc < 0 && errno == ENOENT) {
-            /* No listed target resolves to this address: it lives outside
-             * the mesh, and kernel TCP is its ordinary path rather than a
-             * fallback. Leaving is still an explicit, logged decision. */
-            fprintf(stderr, "[dmesh_preload] %s:%d is not meshed; kernel TCP\n",
-                    inet_ntoa(sin->sin_addr), ntohs(sin->sin_port));
-            return real_connect(fd, addr, alen);
-        }
-        if (svc < 0) {
-            /* No answer is not "not meshed": a listed target on this port has
-             * no DNS answer, or the list is malformed, so whether this
-             * destination is meshed is unknown. Guessing kernel TCP here would
-             * route a meshed Service around the mesh exactly when name
-             * resolution is least healthy. */
-            fprintf(stderr, "[dmesh_preload] %s:%d unresolvable (%s); refusing\n",
-                    inet_ntoa(sin->sin_addr), ntohs(sin->sin_port),
-                    errno == EINVAL ? "DPUMESH_TARGETS is malformed"
-                                    : "a listed target has no DNS answer");
-            errno = EHOSTUNREACH;
-            return -1;
-        }
-        {
-            dmesh_qp_t *c = dmesh_qp_open(g_ch, svc);
-            if (!c) {
-                dmesh_resolve_invalidate(sin->sin_addr.s_addr,
-                                         ntohs(sin->sin_port));
-                return -1;                         /* ENOMEM */
-            }
-            pfd_t *e = pfd_new(c);
-            if (!e) { dmesh_destroy_qp(c); errno = ENOMEM; return -1; }
-            /* preserve O_NONBLOCK the app may have set on the TCP socket */
-            int fl = real_fcntl(fd, F_GETFL);
-            e->nonblock = (fl >= 0 && (fl & O_NONBLOCK)) ? 1 : 0;
-            e->family = addr->sa_family;           /* names read back in the app's family */
-            e->lport = c->local_port;
-            e->paddr = sin->sin_addr.s_addr;       /* real dst → getpeername tells the truth */
-            e->pport = ntohs(sin->sin_port);
-            c->user_data = e;                      /* before any send → before any ready */
-            if (install_fd(fd, e) < 0) {
-                dmesh_destroy_qp(c);
-                pfd_free_unused(e);
-                errno = ENOMEM;
-                return -1;
-            }
-            /* Watched only once installed: from here on only the dispatcher
-             * frees e. A socket nobody watches fails like a broken stream. */
-            if (pfd_watch(e) != 0) {
-                pthread_mutex_lock(&g_poll_mu);
-                pfd_fail(e, c);
-                pthread_mutex_unlock(&g_poll_mu);
-            }
-            DBG("connect fd=%d port=%u → svc=%d (pinned)", fd, e->pport, svc);
-            return 0;                              /* local: immediate success is legal */
-        }
-    }
-    return real_connect(fd, addr, alen);
-}
-
-int bind(int fd, const struct sockaddr *addr, socklen_t alen) {
-    ENSURE_REAL();
-    /* Pass through — the real bind also reserves the port so a half-configured
-     * deployment fails loudly instead of silently double-serving. listen()
-     * decides on conversion by re-reading the bound port. */
-    return real_bind(fd, addr, alen);
-}
-
-int listen(int fd, int backlog) {
-    ENSURE_REAL();
-    int listen_port = dmesh_config_listen_port();   /* $DPUMESH_PORT, -1 = not a server */
-    pfd_t *existing = pfd_get(fd);
-    if (existing) pfd_put(existing);
-    if (listen_port >= 0 && !existing) {
-        /* A dual-stack server binds [::]; its port decides like an IPv4 one's. */
-        struct sockaddr_storage ss; socklen_t sl = sizeof ss;
-        int bound_port = -1;
-        if (real_getsockname(fd, (struct sockaddr *)&ss, &sl) == 0) {
-            if (ss.ss_family == AF_INET)
-                bound_port = ntohs(((struct sockaddr_in *)&ss)->sin_port);
-            else if (ss.ss_family == AF_INET6)
-                bound_port = ntohs(((struct sockaddr_in6 *)&ss)->sin6_port);
-        }
-        if (bound_port == listen_port) {
-            if (ensure_channel() < 0) { errno = EADDRNOTAVAIL; return -1; }
-            pfd_t *e = pfd_new(NULL);
-            if (!e) { errno = ENOMEM; return -1; }
-            e->listener = 1;
-            e->family = ss.ss_family;
-            int fl = real_fcntl(fd, F_GETFL);
-            e->nonblock = (fl >= 0 && (fl & O_NONBLOCK)) ? 1 : 0;
-            e->lport = (uint16_t)listen_port;
-            if (install_fd(fd, e) < 0) {
-                real_close(e->sigfd); real_close(e->efd);
-                pthread_mutex_destroy(&e->tx_mu); pthread_mutex_destroy(&e->mu);
-                free(e);
-                errno = ENOMEM;
-                return -1;
-            }
-            atomic_store_explicit(&g_listener_closed, 0,
-                                  memory_order_release);   /* re-listen resumes queueing */
-            atomic_store_explicit(&g_listener, e, memory_order_release);
-            pthread_mutex_lock(&g_q_mu);          /* conns that arrived pre-listen */
-            int pending = g_accept_head != NULL;
-            pthread_mutex_unlock(&g_q_mu);
-            if (pending) efd_signal(e);
-            DBG("listen fd=%d port=%d → dmesh service='%s'", fd, listen_port,
-                getenv("DPUMESH_SERVICE") ? getenv("DPUMESH_SERVICE") : "(none)");
-            return 0;
-        }
-    }
-    return real_listen(fd, backlog);
-}
-
-/* Build a socket address view in the app socket's family. addr==0 → loopback
- * (a synthesized name); a CLIENT conn passes its real dialed ClusterIP so
- * getpeername is truthful. An AF_INET6 socket sees the v4-mapped address. */
-static int synth_name(int family, uint32_t addr, uint16_t port, struct sockaddr *out, socklen_t *alen) {
-    if (!out || !alen) { errno = EFAULT; return -1; }
-    uint32_t ip = addr ? addr : htonl(INADDR_LOOPBACK);
-    union { struct sockaddr_in v4; struct sockaddr_in6 v6; } name;
-    socklen_t size;
-    memset(&name, 0, sizeof name);
-    if (family == AF_INET6) {
-        name.v6.sin6_family = AF_INET6;
-        name.v6.sin6_port = htons(port);
-        name.v6.sin6_addr.s6_addr[10] = 0xff;
-        name.v6.sin6_addr.s6_addr[11] = 0xff;
-        memcpy(&name.v6.sin6_addr.s6_addr[12], &ip, sizeof ip);
-        size = sizeof name.v6;
-    } else {
-        name.v4.sin_family = AF_INET;
-        name.v4.sin_addr.s_addr = ip;
-        name.v4.sin_port = htons(port);
-        size = sizeof name.v4;
-    }
-    socklen_t n = *alen < size ? *alen : size;
-    memcpy(out, &name, n);
-    *alen = size;
+    (void)track_fd(sock, fd);
     return 0;
 }
 
-static int shim_accept(int fd, struct sockaddr *addr, socklen_t *alen, int flags) {
-    pfd_t *l = pfd_get(fd);
-    if (!l) return -2;                             /* not ours */
-    if (!l->listener) { pfd_put(l); errno = EINVAL; return -1; }
+static struct mesh_socket *new_socket(dmesh_qp_t *qp, int family)
+{
+    const int size = PAIR_BUFFER_SIZE;
+    int ends[2];
+    struct mesh_socket *sock = calloc(1, sizeof(*sock));
 
-    pfd_t *e;
-    for (;;) {
-        e = accept_q_pop();
-        if (e) break;
-        efd_drain(l);
-        e = accept_q_pop();                        /* close the signal race */
-        if (e) break;
-        if (l->nonblock || (flags & SOCK_NONBLOCK)) {
-            pfd_put(l); errno = EAGAIN; return -1;
-        }
-        int drained;
-        if (shim_try_drain(l, DRAIN_ACCEPT, &drained)) continue;
-        if (wait_ready(l, 0) < 0) { pfd_put(l); return -1; }
+    if (sock == NULL)
+        return NULL;
+    if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0, ends) != 0) {
+        free(sock);
+        return NULL;
     }
-
-    int newfd = real_dup(e->efd);                  /* app-visible fd (clears CLOEXEC) */
-    if (newfd < 0) { close_q_push(e); pfd_put(l); return -1; }
-    if (newfd >= PRELOAD_MAX_FDS) {
-        real_close(newfd); close_q_push(e); pfd_put(l); errno = EMFILE; return -1;
+    (void)real_setsockopt(ends[0], SOL_SOCKET, SO_SNDBUF, &size, sizeof(size));
+    (void)real_setsockopt(ends[1], SOL_SOCKET, SO_RCVBUF, &size, sizeof(size));
+    pthread_mutex_init(&sock->lock, NULL);
+    pthread_mutex_init(&sock->send_lock, NULL);
+    sock->app_end = ends[0];
+    sock->mesh_end = ends[1];
+    sock->qp = qp;
+    sock->qp_fd = -1;
+    sock->family = family;
+    sock->references = 1;
+    if (qp != NULL) {
+        sock->local_port = qp->local_port;
+        sock->peer_port = qp->remote_port;
     }
-    pthread_mutex_lock(&e->mu);
-    e->nonblock = (flags & SOCK_NONBLOCK) ? 1 : 0;
-    e->family = l->family;                          /* accepted like the listener's */
-    pthread_mutex_unlock(&e->mu);
-    if (flags & SOCK_CLOEXEC) real_fcntl(newfd, F_SETFD, FD_CLOEXEC);
-    pthread_mutex_lock(&g_tbl_mu);
-    g_fds[newfd] = e;
-    e->refs++;
-    pthread_mutex_unlock(&g_tbl_mu);
-
-    if (addr && alen) (void)synth_name(e->family, 0, e->pport, addr, alen);
-    DBG("accept → fd=%d (peer port=%u)", newfd, e->pport);
-    pfd_put(l);
-    return newfd;
+    return sock;
 }
 
-int accept(int fd, struct sockaddr *addr, socklen_t *alen) {
-    ENSURE_REAL();
-    int r = shim_accept(fd, addr, alen, 0);
-    return (r == -2) ? real_accept(fd, addr, alen) : r;
+/* Ends what new_socket began. Calls in progress keep the memory. */
+static void discard_socket(struct mesh_socket *sock)
+{
+    real_close(sock->mesh_end);
+    real_close(sock->app_end);
+    put_socket(sock);
 }
 
-int accept4(int fd, struct sockaddr *addr, socklen_t *alen, int flags) {
-    ENSURE_REAL();
-    int r = shim_accept(fd, addr, alen, flags);
-    return (r == -2) ? real_accept4(fd, addr, alen, flags) : r;
+/* ---- What the application's descriptor polls ---- */
+
+static void signal_readable(struct mesh_socket *sock)
+{
+    /* A full buffer means that it is readable already. */
+    ssize_t written = real_write(sock->mesh_end, "", 1);
+    (void)written;
 }
 
-/* ------------------------------ data calls ----------------------------- */
+static void clear_readable(struct mesh_socket *sock)
+{
+    uint8_t signals[256];
 
-ssize_t read(int fd, void *buf, size_t len) {
-    ENSURE_REAL();
-    pfd_t *e = pfd_get(fd);
-    if (!e) return real_read(fd, buf, len);
-    ssize_t r = shim_recv(e, buf, len, 0);
-    pfd_put(e);
-    return r;
+    while (real_read(sock->app_end, signals, sizeof(signals)) > 0)
+        ;
 }
 
-ssize_t recv(int fd, void *buf, size_t len, int flags) {
-    ENSURE_REAL();
-    pfd_t *e = pfd_get(fd);
-    if (!e) return real_recv(fd, buf, len, flags);
-    ssize_t r = shim_recv(e, buf, len, flags);
-    pfd_put(e);
-    return r;
-}
+/* Fills the send buffer of the application's end, so that it does not poll
+ * writable. Under the socket's lock. */
+static int block_sends(struct mesh_socket *sock)
+{
+    static const uint8_t filler[65536];
 
-ssize_t recvfrom(int fd, void *buf, size_t len, int flags,
-                 struct sockaddr *src, socklen_t *slen) {
-    ENSURE_REAL();
-    pfd_t *e = pfd_get(fd);
-    if (!e) return real_recvfrom(fd, buf, len, flags, src, slen);
-    if (src && slen) *slen = 0;
-    ssize_t r = shim_recv(e, buf, len, flags);
-    pfd_put(e);
-    return r;
-}
-
-ssize_t recvmsg(int fd, struct msghdr *msg, int flags) {
-    ENSURE_REAL();
-    pfd_t *e = pfd_get(fd);
-    if (!e) return real_recvmsg(fd, msg, flags);
-    ssize_t total = 0;
-    msg->msg_controllen = 0;
-    msg->msg_flags = 0;
-    for (size_t i = 0; i < msg->msg_iovlen; i++) {
-        ssize_t n = shim_recv(e, msg->msg_iov[i].iov_base, msg->msg_iov[i].iov_len,
-                              flags | (total ? MSG_DONTWAIT : 0));
-        if (n < 0) { pfd_put(e); return total ? total : -1; }
-        total += n;
-        if (n < (ssize_t)msg->msg_iov[i].iov_len) break;   /* short read = stop */
+    if (sock->is_send_blocked)
+        return 0;
+    while (real_write(sock->app_end, filler, sizeof(filler)) > 0 || errno == EINTR)
+        ;
+    if (errno != EAGAIN) {
+        sock->error = errno;
+        return -1;
     }
-    pfd_put(e);
-    return total;
+    sock->is_send_blocked = true;
+    return 0;
 }
 
-ssize_t readv(int fd, const struct iovec *iov, int cnt) {
-    ENSURE_REAL();
-    pfd_t *e = pfd_get(fd);
-    if (!e) return real_readv(fd, iov, cnt);
-    ssize_t total = 0;
-    for (int i = 0; i < cnt; i++) {
-        ssize_t n = shim_recv(e, iov[i].iov_base, iov[i].iov_len,
-                              total ? MSG_DONTWAIT : 0);
-        if (n < 0) { pfd_put(e); return total ? total : -1; }
-        total += n;
-        if (n < (ssize_t)iov[i].iov_len) break;
+/* Under the socket's lock. */
+static void unblock_sends(struct mesh_socket *sock)
+{
+    uint8_t filler[4096];
+
+    if (!sock->is_send_blocked)
+        return;
+    while (real_read(sock->mesh_end, filler, sizeof(filler)) > 0)
+        ;
+    sock->is_send_blocked = false;
+}
+
+/* Waits until the application's end polls `events`. EAGAIN at the deadline, of
+ * which 0 is none. A socket torn down meanwhile counts as ready: the caller's
+ * next attempt finds its error. */
+static int wait_until_ready(struct mesh_socket *sock, short events, long deadline_ms)
+{
+    struct pollfd app_end = {.fd = sock->app_end, .events = events};
+    long timeout_ms = deadline_ms != 0 ? deadline_ms - now_ms() : -1;
+
+    if (deadline_ms != 0 && timeout_ms <= 0)
+        return fail(EAGAIN);
+    int count = poll(&app_end, 1, (int)timeout_ms);
+    if (count == 0)
+        return fail(EAGAIN);
+    return count > 0 ? 0 : -1;
+}
+
+/* ---- Queues ---- */
+
+static void push_socket(struct socket_queue *queue, struct mesh_socket *sock)
+{
+    pthread_mutex_lock(&queue_lock);
+    sock->next = NULL;
+    if (queue->first == NULL)
+        queue->first = sock;
+    else
+        queue->last->next = sock;
+    queue->last = sock;
+    pthread_mutex_unlock(&queue_lock);
+}
+
+static struct mesh_socket *pop_socket(struct socket_queue *queue)
+{
+    pthread_mutex_lock(&queue_lock);
+    struct mesh_socket *sock = queue->first;
+    if (sock != NULL)
+        queue->first = sock->next;
+    pthread_mutex_unlock(&queue_lock);
+    return sock;
+}
+
+/* The dispatcher closes the QP: that waits for the DPU, and close() does not. */
+static void queue_close(struct mesh_socket *sock)
+{
+    const uint64_t one = 1;
+
+    push_socket(&closed_sockets, sock);
+    ssize_t written = real_write(close_fd, &one, sizeof(one));
+    (void)written;
+}
+
+static void close_unaccepted(void)
+{
+    struct mesh_socket *sock;
+
+    while ((sock = pop_socket(&accepted_sockets)) != NULL)
+        queue_close(sock);
+}
+
+/* ---- Events into sockets, under poll_lock ---- */
+
+static void release_fragments(struct fragment *fragment)
+{
+    while (fragment != NULL) {
+        struct fragment *next = fragment->next;
+        dmesh_release_rx_buffer(channel, &fragment->event);
+        free(fragment);
+        fragment = next;
     }
-    pfd_put(e);
-    return total;
 }
 
-ssize_t write(int fd, const void *buf, size_t len) {
-    ENSURE_REAL();
-    pfd_t *e = pfd_get(fd);
-    if (!e) return real_write(fd, buf, len);
-    ssize_t r = shim_send(e, buf, len, 0);
-    pfd_put(e);
-    return r;
+/* Everything received and not read. */
+static struct fragment *take_fragments(struct mesh_socket *sock)
+{
+    pthread_mutex_lock(&sock->lock);
+    struct fragment *unread = sock->first_fragment;
+    sock->first_fragment = NULL;
+    pthread_mutex_unlock(&sock->lock);
+    return unread;
 }
 
-ssize_t send(int fd, const void *buf, size_t len, int flags) {
-    ENSURE_REAL();
-    pfd_t *e = pfd_get(fd);
-    if (!e) return real_send(fd, buf, len, flags);
-    ssize_t r = shim_send(e, buf, len, flags);
-    pfd_put(e);
-    return r;
+static int watch_qp(struct mesh_socket *sock)
+{
+    struct epoll_event event = {.events = EPOLLIN, .data.ptr = sock};
+    int fd = dmesh_qp_fd(sock->qp);
+
+    if (fd < 0 || epoll_ctl(wait_set, EPOLL_CTL_ADD, fd, &event) != 0)
+        return -1;
+    sock->qp_fd = fd;
+    return 0;
 }
 
-ssize_t sendto(int fd, const void *buf, size_t len, int flags,
-               const struct sockaddr *dst, socklen_t dlen) {
-    ENSURE_REAL();
-    pfd_t *e = pfd_get(fd);
-    if (!e) return real_sendto(fd, buf, len, flags, dst, dlen);
-    ssize_t r = shim_send(e, buf, len, flags);     /* connected: dst ignored */
-    pfd_put(e);
-    return r;
+/* Takes the QP out of its socket for the caller to end it. A call that still
+ * runs, and every later one, reports the error. */
+static dmesh_qp_t *detach_qp(struct mesh_socket *sock)
+{
+    pthread_mutex_lock(&sock->lock);
+    dmesh_qp_t *qp = sock->qp;
+    sock->qp = NULL;
+    if (sock->error == 0)
+        sock->error = ECONNRESET;
+    unblock_sends(sock);
+    signal_readable(sock);
+    pthread_mutex_unlock(&sock->lock);
+    if (sock->qp_fd >= 0)
+        (void)epoll_ctl(wait_set, EPOLL_CTL_DEL, sock->qp_fd, NULL);
+    sock->qp_fd = -1;
+    return qp;
 }
 
-ssize_t sendmsg(int fd, const struct msghdr *msg, int flags) {
-    ENSURE_REAL();
-    pfd_t *e = pfd_get(fd);
-    if (!e) return real_sendmsg(fd, msg, flags);
-    if (!msg || msg->msg_iovlen > INT_MAX) {
-        pfd_put(e); errno = EINVAL; return -1;
+static void break_stream(struct mesh_socket *sock)
+{
+    dmesh_abort_qp(detach_qp(sock));
+    /* The Service may have moved: the next connect asks DNS again. */
+    if (sock->peer_ip != 0)
+        dmesh_target_invalidate(sock->peer_ip, sock->peer_port);
+}
+
+/* Queues received bytes for the application, or drops what it does not read any
+ * more. Returns false when the stream is broken. */
+static bool add_fragment(struct mesh_socket *sock, dmesh_event_t *event)
+{
+    struct fragment *fragment = malloc(sizeof(*fragment));
+
+    pthread_mutex_lock(&sock->lock);
+    bool is_wanted = !sock->is_read_shut;
+    if (is_wanted && fragment == NULL)
+        sock->error = ENOMEM;
+    else if (is_wanted && sock->has_peer_ended && sock->error == 0)
+        sock->error = EPROTO;
+    bool is_broken = is_wanted && sock->error != 0;
+    bool is_kept = is_wanted && !is_broken;
+    if (is_kept) {
+        *fragment = (struct fragment){.event = *event};
+        if (sock->first_fragment == NULL)
+            sock->first_fragment = fragment;
+        else
+            sock->last_fragment->next = fragment;
+        sock->last_fragment = fragment;
     }
-    ssize_t r = shim_send_iov(e, msg->msg_iov, (int)msg->msg_iovlen, flags);
-    pfd_put(e);
-    return r;
+    pthread_mutex_unlock(&sock->lock);
+    if (!is_kept) {
+        dmesh_release_rx_buffer(channel, event);
+        free(fragment);
+    }
+    return !is_broken;
 }
 
-ssize_t writev(int fd, const struct iovec *iov, int cnt) {
-    ENSURE_REAL();
-    pfd_t *e = pfd_get(fd);
-    if (!e) return real_writev(fd, iov, cnt);
-    ssize_t r = shim_send_iov(e, iov, cnt, 0);
-    pfd_put(e);
-    return r;
-}
+/* Moves one batch of its QP's events into the socket. Returns the number of
+ * events, or -1 when the stream broke. A caller that is about to read the socket
+ * itself needs no signal. */
+static int take_events(struct mesh_socket *sock, bool needs_signal)
+{
+    dmesh_event_t events[EVENT_BATCH];
+    bool has_input = false;
+    bool is_broken = false;
+    int count = dmesh_poll_qp(sock->qp, events, EVENT_BATCH);
 
-static ssize_t sendfile_common(int out_fd, int in_fd, off_t *offset, size_t count,
-                               ssize_t (*realsf)(int, int, off_t *, size_t)) {
-    pfd_t *e = pfd_get(out_fd);
-    if (!e) return realsf(out_fd, in_fd, offset, count);
-    char buf[8192];
-    size_t done = 0;
-    while (done < count) {
-        size_t want = count - done; if (want > sizeof buf) want = sizeof buf;
-        ssize_t r = offset ? pread(in_fd, buf, want, *offset + (off_t)done)
-                           : real_read(in_fd, buf, want);
-        if (r < 0) { ssize_t out = done ? (ssize_t)done : -1; pfd_put(e); return out; }
-        if (r == 0) break;
-        ssize_t w = shim_send(e, buf, (size_t)r, 0);
-        if (w < 0) { ssize_t out = done ? (ssize_t)done : -1; pfd_put(e); return out; }
-        done += (size_t)w;
-        if (w < r) {
-            if (!offset) {
-                off_t unread = (off_t)(r - w);
-                if (lseek(in_fd, -unread, SEEK_CUR) < 0 && done == 0) {
-                    pfd_put(e);
-                    return -1;
-                }
-            }
+    for (int i = 0; i < count; ++i) {
+        switch (events[i].type) {
+        case DMESH_EVENT_RECV:
+            is_broken |= !add_fragment(sock, &events[i]);
+            has_input = true;
+            break;
+        case DMESH_EVENT_RECV_FIN:
+            pthread_mutex_lock(&sock->lock);
+            sock->has_peer_ended = true;
+            pthread_mutex_unlock(&sock->lock);
+            has_input = true;
+            break;
+        case DMESH_EVENT_TX_READY:
+            pthread_mutex_lock(&sock->lock);
+            unblock_sends(sock);
+            pthread_mutex_unlock(&sock->lock);
+            break;
+        case DMESH_EVENT_TX_ERROR:
+            pthread_mutex_lock(&sock->lock);
+            if (sock->error == 0)
+                sock->error = EIO;
+            unblock_sends(sock);
+            signal_readable(sock);
+            pthread_mutex_unlock(&sock->lock);
+            break;
+        case DMESH_EVENT_PREPARE:
+        case DMESH_EVENT_SCALE:
+            /* A socket opens no streams of its own: the DPU's wait for the
+             * spare times out, and it scales without this client. */
             break;
         }
     }
-    /* The non-offset form read in_fd directly, so its cursor already advanced. */
-    if (offset) *offset += (off_t)done;
-    pfd_put(e);
-    return (ssize_t)done;
+    if (has_input && needs_signal)
+        signal_readable(sock);
+    return is_broken ? -1 : count;
 }
 
-ssize_t sendfile(int out_fd, int in_fd, off_t *offset, size_t count) {
-    ENSURE_REAL();
-    return sendfile_common(out_fd, in_fd, offset, count, real_sendfile);
-}
+/* Queues the streams that the channel has for accept(). One that nobody can
+ * accept is reset. */
+static bool take_streams(bool needs_signal)
+{
+    bool has_stream = false;
+    dmesh_qp_t *qp;
 
-ssize_t sendfile64(int out_fd, int in_fd, off_t *offset, size_t count) {
-    ENSURE_REAL();
-    return sendfile_common(out_fd, in_fd, offset, count,
-                           real_sendfile64 ? real_sendfile64 : real_sendfile);
-}
-
-/* --------------------------- lifecycle calls --------------------------- */
-
-int close(int fd) {
-    ENSURE_REAL();
-    pfd_t *e = pfd_get(fd);
-    if (!e) return real_close(fd);
-    pthread_mutex_lock(&g_tbl_mu);
-    g_fds[fd] = NULL;
-    int last = (--e->refs == 0);
-    pthread_mutex_unlock(&g_tbl_mu);
-    real_close(fd);                               /* the kernel dup */
-    if (last) {
-        if (e->orphaned) {
-            /* The child has no thread that may reap this entry and no native
-             * object it may safely destroy.  Only local descriptor/storage
-             * cleanup remains. */
-            if (e->sigfd >= 0) {
-                real_close(e->sigfd);
-                e->sigfd = -1;
-            }
-            if (e->efd >= 0) {
-                real_close(e->efd);
-                e->efd = -1;
-            }
-            pfd_retire(e);
-            pfd_put(e);
-            return 0;
+    while ((qp = dmesh_accept(channel)) != NULL) {
+        struct mesh_socket *sock = NULL;
+        if (atomic_load(&listener) != NULL || !atomic_load(&was_listener_closed))
+            sock = new_socket(qp, AF_INET);
+        if (sock != NULL && watch_qp(sock) != 0) {
+            discard_socket(sock);
+            sock = NULL;
         }
-        if (atomic_load_explicit(&g_listener, memory_order_acquire) == e) {
-            atomic_store_explicit(&g_listener, NULL, memory_order_release);
-            atomic_store_explicit(&g_listener_closed, 1, memory_order_release);
-            /* Orphan the pending accept queue: nobody can accept these conns now.
-             * Queue them for dmesh_destroy_qp (FIN) — the dispatcher's reap of `e`
-             * re-drains, closing the race with a concurrent accept-wrap. */
-            pfd_t *p;
-            while ((p = accept_q_pop()) != NULL) close_q_push(p);
+        if (sock == NULL) {
+            dmesh_abort_qp(qp);
+            continue;
         }
-        close_q_push(e);                          /* dmesh_destroy_qp runs on the dispatcher */
-        DBG("close fd=%d (last ref)", fd);
+        push_socket(&accepted_sockets, sock);
+        has_stream = true;
+        /* After the push: a listen() before it has seen no stream. */
+        struct mesh_socket *listening = atomic_load(&listener);
+        if (listening != NULL && needs_signal)
+            signal_readable(listening);
     }
-    pfd_put(e);
-    return 0;
+    return has_stream;
 }
 
-int shutdown(int fd, int how) {
-    ENSURE_REAL();
-    pfd_t *e = pfd_get(fd);
-    if (!e) return real_shutdown(fd, how);
-    if (e->listener) { pfd_put(e); errno = ENOTCONN; return -1; }
-    if (how != SHUT_RD && how != SHUT_WR && how != SHUT_RDWR) {
-        pfd_put(e);
-        errno = EINVAL;
+/* Does the dispatcher's work for one socket in the caller's thread, unless the
+ * dispatcher is at work. Returns whether there was something. For a QP it takes
+ * one batch and leaves the rest to the dispatcher. */
+static bool take_in_call(struct mesh_socket *sock)
+{
+    int count = 0;
+
+    if (pthread_mutex_trylock(&poll_lock) != 0)
+        return false;
+    if (sock->is_listener) {
+        count = take_streams(false);
+    } else if (sock->qp != NULL) {
+        count = take_events(sock, false);
+        dmesh_qp_wake_if_pending(sock->qp);
+        if (count < 0)
+            break_stream(sock);
+    }
+    pthread_mutex_unlock(&poll_lock);
+    return count != 0;
+}
+
+/* ---- The dispatcher ---- */
+
+static void drain_qp(struct mesh_socket *sock)
+{
+    int count = 1;
+
+    while (sock->qp != NULL && count > 0) {
+        count = take_events(sock, true);
+        if (count < 0)
+            break_stream(sock);
+    }
+}
+
+/* Ends a socket whose last descriptor was closed. */
+static void tear_down(struct mesh_socket *sock)
+{
+    pthread_mutex_lock(&poll_lock);
+    if (sock->is_listener)
+        close_unaccepted(); /* a stream can have come since close() */
+    dmesh_qp_t *qp = detach_qp(sock);
+    release_fragments(take_fragments(sock));
+    if (sock->resets_on_close)
+        dmesh_abort_qp(qp);
+    else
+        dmesh_destroy_qp(qp);
+    discard_socket(sock);
+    pthread_mutex_unlock(&poll_lock);
+}
+
+/* Closed sockets come last: another event of the same batch can be theirs. */
+static void *dispatch(void *unused)
+{
+    struct epoll_event ready[EVENT_BATCH];
+    struct mesh_socket *sock;
+
+    for (;;) {
+        bool has_closed = false;
+        int count = epoll_wait(wait_set, ready, EVENT_BATCH, -1);
+        for (int i = 0; i < count; ++i) {
+            void *tag = ready[i].data.ptr;
+            if (tag == &close_tag) {
+                has_closed = true;
+                continue;
+            }
+            pthread_mutex_lock(&poll_lock);
+            if (tag == &channel_tag)
+                (void)take_streams(true);
+            else
+                drain_qp(tag);
+            pthread_mutex_unlock(&poll_lock);
+        }
+        if (has_closed) {
+            uint64_t closes;
+            ssize_t count_read = real_read(close_fd, &closes, sizeof(closes));
+            (void)count_read;
+            while ((sock = pop_socket(&closed_sockets)) != NULL)
+                tear_down(sock);
+        }
+    }
+    return unused;
+}
+
+static int add_to_wait_set(int fd, void *tag)
+{
+    struct epoll_event event = {.events = EPOLLIN, .data.ptr = tag};
+
+    return epoll_ctl(wait_set, EPOLL_CTL_ADD, fd, &event);
+}
+
+/* Under channel_lock. */
+static int open_channel(void)
+{
+    pthread_t thread;
+
+    channel = dmesh_create_channel();
+    if (channel == NULL)
+        return -1;
+    wait_set = epoll_create1(EPOLL_CLOEXEC);
+    close_fd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+    if (add_to_wait_set(dmesh_channel_fd(channel), &channel_tag) == 0 &&
+        add_to_wait_set(close_fd, &close_tag) == 0 &&
+        pthread_create(&thread, NULL, dispatch, NULL) == 0) {
+        pthread_detach(thread);
+        return 0;
+    }
+    real_close(close_fd);
+    real_close(wait_set);
+    dmesh_destroy_channel(channel);
+    channel = NULL;
+    return -1;
+}
+
+/* The process has one channel, from its first mesh socket on. A failure is not
+ * final: the next call tries again. */
+static bool ensure_channel(void)
+{
+    pthread_mutex_lock(&channel_lock);
+    bool is_open = channel != NULL || open_channel() == 0;
+    pthread_mutex_unlock(&channel_lock);
+    return is_open;
+}
+
+/* ---- fork ---- */
+
+/* A forked child has no dispatcher, so its inherited mesh sockets cannot work.
+ * They report ECONNRESET, and the child's next mesh socket opens a channel of
+ * its own. All locks are held across the fork, so that the child finds every
+ * structure whole. */
+static struct mesh_socket *locked_sockets;
+
+static void lock_before_fork(void)
+{
+    struct mesh_socket *sock;
+
+    pthread_mutex_lock(&channel_lock);
+    pthread_mutex_lock(&table_lock);
+    locked_sockets = NULL;
+    for (int fd = 0; fd < MAX_FDS; ++fd) {
+        sock = sockets[fd];
+        if (sock == NULL || sock->is_locked_by_fork)
+            continue;
+        sock->is_locked_by_fork = true;
+        ++sock->references; /* it must not go while its locks are awaited */
+        sock->next_locked = locked_sockets;
+        locked_sockets = sock;
+    }
+    pthread_mutex_unlock(&table_lock);
+    for (sock = locked_sockets; sock != NULL; sock = sock->next_locked)
+        pthread_mutex_lock(&sock->send_lock);
+    pthread_mutex_lock(&poll_lock);
+    pthread_mutex_lock(&queue_lock);
+    for (sock = locked_sockets; sock != NULL; sock = sock->next_locked)
+        pthread_mutex_lock(&sock->lock);
+    pthread_mutex_lock(&table_lock);
+}
+
+static void unlock_after_fork(void)
+{
+    struct mesh_socket *next;
+
+    pthread_mutex_unlock(&table_lock);
+    for (struct mesh_socket *sock = locked_sockets; sock != NULL; sock = next) {
+        next = sock->next_locked;
+        sock->is_locked_by_fork = false;
+        pthread_mutex_unlock(&sock->lock);
+        pthread_mutex_unlock(&sock->send_lock);
+        put_socket(sock);
+    }
+    pthread_mutex_unlock(&queue_lock);
+    pthread_mutex_unlock(&poll_lock);
+    pthread_mutex_unlock(&channel_lock);
+}
+
+/* Only async-signal-safe calls are allowed here, so the parent's channel is
+ * dropped, not destroyed. */
+static void reset_in_child(void)
+{
+    if (channel != NULL) {
+        real_close(wait_set);
+        real_close(close_fd);
+        channel = NULL;
+    }
+    atomic_store(&listener, NULL);
+    atomic_store(&was_listener_closed, false);
+    accepted_sockets.first = NULL;
+    closed_sockets.first = NULL;
+    for (struct mesh_socket *sock = locked_sockets; sock != NULL; sock = sock->next_locked) {
+        sock->is_orphaned = true;
+        sock->qp = NULL;
+        sock->error = ECONNRESET;
+        sock->first_fragment = NULL;
+        sock->references = 2;       /* its own, and the one of lock_before_fork */
+        real_close(sock->mesh_end); /* the parent has its own */
+        sock->mesh_end = -1;
+    }
+    unlock_after_fork();
+}
+
+__attribute__((constructor)) static void initialize(void)
+{
+    ensure_real_functions();
+    (void)pthread_atfork(lock_before_fork, unlock_after_fork, reset_in_child);
+}
+
+/* ---- Connecting ---- */
+
+/* The IPv4 destination of an address, which can be IPv4-mapped IPv6: dual-stack
+ * sockets name IPv4 peers so. */
+static bool ipv4_destination(const struct sockaddr *address, socklen_t length,
+                             struct sockaddr_in *destination)
+{
+    if (address == NULL)
+        return false;
+    if (address->sa_family == AF_INET && length >= sizeof(struct sockaddr_in)) {
+        memcpy(destination, address, sizeof(*destination));
+        return true;
+    }
+    const struct sockaddr_in6 *ipv6 = (const struct sockaddr_in6 *)address;
+    if (address->sa_family != AF_INET6 || length < sizeof(*ipv6) ||
+        !IN6_IS_ADDR_V4MAPPED(&ipv6->sin6_addr))
+        return false;
+    *destination = (struct sockaddr_in){.sin_family = AF_INET, .sin_port = ipv6->sin6_port};
+    memcpy(&destination->sin_addr, &ipv6->sin6_addr.s6_addr[12], sizeof(destination->sin_addr));
+    return true;
+}
+
+static bool is_stream_socket(int fd)
+{
+    int type = 0;
+    socklen_t size = sizeof(type);
+
+    return real_getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &size) == 0 && type == SOCK_STREAM;
+}
+
+static bool is_fd_nonblocking(int fd)
+{
+    int flags = real_fcntl(fd, F_GETFL);
+
+    return flags >= 0 && (flags & O_NONBLOCK) != 0;
+}
+
+static void log_connect(const struct sockaddr_in *destination, const char *outcome)
+{
+    char ip[INET_ADDRSTRLEN];
+
+    inet_ntop(AF_INET, &destination->sin_addr, ip, sizeof(ip));
+    fprintf(stderr, "[dmesh_preload] %s:%u %s\n", ip, ntohs(destination->sin_port), outcome);
+}
+
+/* Opening a channel can take long, so connects do not all try. */
+static bool ensure_channel_for_connect(const struct sockaddr_in *destination)
+{
+    static _Atomic long retry_at_ms;
+    long now = now_ms();
+
+    if (now < atomic_load(&retry_at_ms))
+        return false;
+    if (ensure_channel())
+        return true;
+    atomic_store(&retry_at_ms, now + CHANNEL_RETRY_MS);
+    log_connect(destination,
+                "refused: the channel is unavailable, and the mesh is the only path");
+    return false;
+}
+
+static int connect_over_mesh(int fd, int family, const struct sockaddr_in *destination,
+                             int service_id)
+{
+    uint16_t port = ntohs(destination->sin_port);
+    dmesh_qp_t *qp = dmesh_qp_open(channel, service_id);
+
+    if (qp == NULL) {
+        dmesh_target_invalidate(destination->sin_addr.s_addr, port);
         return -1;
     }
-    preload_rx_t *discard = NULL;
-    pthread_mutex_lock(&e->mu);
-    if ((how == SHUT_WR || how == SHUT_RDWR) && !e->wr_closed) {
-        e->wr_closed = 1;
-        /* Ship buffered bytes, then close only the write half. The flow stays
-         * open until the QP closes, so reads continue to the peer's FIN and
-         * a request/response protocol can finish normally. */
-        if (e->conn) {
-            if (dmesh_flush(e->conn) != 0 || dmesh_send_fin(e->conn) != 0) {
-                /* A failed FIN is terminal.  Retrying cannot distinguish a FIN
-                 * that was accepted from one that was not, and leaving only
-                 * wr_closed set would make the failure disappear from poll,
-                 * SO_ERROR, and later reads. */
-                if (!e->io_error)
-                    e->io_error = ECONNRESET;
-                fd_unblock_tx_locked(e);
-                efd_signal(e);
-                pthread_mutex_unlock(&e->mu);
-                pfd_put(e);
-                errno = ECONNRESET;
-                return -1;
-            }
-        }
+    struct mesh_socket *sock = new_socket(qp, family);
+    if (sock == NULL) {
+        dmesh_destroy_qp(qp);
+        return fail(ENOMEM);
     }
-    if ((how == SHUT_RD || how == SHUT_RDWR) && !e->rd_closed) {
-        e->rd_closed = 1;
-        /* Already queued receives are no longer observable after SHUT_RD.
-         * Detach them under the socket lock and return their DMA credits after
-         * unlocking. Future arrivals take the immediate-discard path above. */
-        discard = e->rx_head;
-        e->rx_head = e->rx_tail = NULL;
+    sock->is_nonblocking = is_fd_nonblocking(fd);
+    sock->peer_ip = destination->sin_addr.s_addr;
+    sock->peer_port = port;
+    if (take_over_fd(fd, sock) != 0) {
+        dmesh_destroy_qp(qp);
+        discard_socket(sock);
+        return fail(ENOMEM);
     }
-    pthread_mutex_unlock(&e->mu);
-    release_rx_list(discard);
-    if (how == SHUT_RD || how == SHUT_RDWR) efd_signal(e);   /* unblock readers → EOF */
-    pfd_put(e);
+    /* Last, since the dispatcher can end the stream from here on. */
+    pthread_mutex_lock(&poll_lock);
+    if (watch_qp(sock) != 0)
+        break_stream(sock);
+    pthread_mutex_unlock(&poll_lock);
     return 0;
 }
 
-/* ------------------------- fd-flag / name calls ------------------------ */
+int connect(int fd, const struct sockaddr *address, socklen_t length)
+{
+    struct sockaddr_in destination;
+    struct mesh_socket *sock = get_socket(fd);
 
-static int fcntl_no_arg(int cmd) {
-    switch (cmd) {
-    case F_GETFD:
+    if (sock != NULL) {
+        put_socket(sock);
+        return fail(EISCONN);
+    }
+    if (!ipv4_destination(address, length, &destination) || !is_stream_socket(fd))
+        return real_connect(fd, address, length);
+    /* A meshed Pod has no path around the mesh, so without a channel the connect
+     * is refused. */
+    if (!ensure_channel_for_connect(&destination))
+        return fail(ENETUNREACH);
+    int service_id =
+        dmesh_target_member(destination.sin_addr.s_addr, ntohs(destination.sin_port));
+    if (service_id >= 0)
+        return connect_over_mesh(fd, address->sa_family, &destination, service_id);
+    if (errno == ENOENT) {
+        log_connect(&destination, "is not meshed: kernel TCP");
+        return real_connect(fd, address, length);
+    }
+    /* Kernel TCP would lead a meshed Service around the mesh exactly when name
+     * resolution is broken. */
+    log_connect(&destination, errno == EINVAL ? "refused: DPUMESH_TARGETS is malformed"
+                                              : "refused: a listed target has no DNS answer");
+    return fail(EHOSTUNREACH);
+}
+
+/* ---- Accepting ---- */
+
+/* The port a kernel socket is bound to, IPv4 or IPv6, and its family; -1 when
+ * it has none. */
+static int bound_port(int fd, int *family)
+{
+    union {
+        struct sockaddr any;
+        struct sockaddr_in ipv4;
+        struct sockaddr_in6 ipv6;
+    } address;
+    socklen_t size = sizeof(address);
+
+    if (real_getsockname(fd, &address.any, &size) != 0)
+        return -1;
+    *family = address.any.sa_family;
+    if (*family == AF_INET)
+        return ntohs(address.ipv4.sin_port);
+    return *family == AF_INET6 ? ntohs(address.ipv6.sin6_port) : -1;
+}
+
+int listen(int fd, int backlog)
+{
+    struct mesh_socket *existing = get_socket(fd);
+    int port = dmesh_served_port();
+    int family;
+
+    if (existing != NULL)
+        put_socket(existing);
+    /* The bind was the kernel's, which reserves the port: a second server on it
+     * fails. */
+    if (existing != NULL || port < 0 || bound_port(fd, &family) != port)
+        return real_listen(fd, backlog);
+    if (!ensure_channel())
+        return fail(EADDRNOTAVAIL);
+    struct mesh_socket *sock = new_socket(NULL, family);
+    if (sock == NULL)
+        return fail(ENOMEM);
+    sock->is_listener = true;
+    sock->is_nonblocking = is_fd_nonblocking(fd);
+    sock->local_port = (uint16_t)port;
+    if (take_over_fd(fd, sock) != 0) {
+        discard_socket(sock);
+        return fail(ENOMEM);
+    }
+    atomic_store(&was_listener_closed, false);
+    atomic_store(&listener, sock);
+    pthread_mutex_lock(&queue_lock);
+    bool has_streams = accepted_sockets.first != NULL; /* that signaled nobody */
+    pthread_mutex_unlock(&queue_lock);
+    if (has_streams)
+        signal_readable(sock);
+    return 0;
+}
+
+/* Writes a socket name in the socket's family. A socket has no IP address of its
+ * own to tell: ip 0 becomes loopback. */
+static int write_name(const struct mesh_socket *sock, uint32_t ip, uint16_t port,
+                      struct sockaddr *address, socklen_t *length)
+{
+    union {
+        struct sockaddr_in ipv4;
+        struct sockaddr_in6 ipv6;
+    } name = {0};
+    socklen_t size = sizeof(name.ipv4);
+
+    if (address == NULL || length == NULL)
+        return fail(EFAULT);
+    if (ip == 0)
+        ip = htonl(INADDR_LOOPBACK);
+    if (sock->family == AF_INET6) {
+        size = sizeof(name.ipv6);
+        name.ipv6.sin6_family = AF_INET6;
+        name.ipv6.sin6_port = htons(port);
+        memset(&name.ipv6.sin6_addr.s6_addr[10], 0xff, 2);
+        memcpy(&name.ipv6.sin6_addr.s6_addr[12], &ip, sizeof(ip));
+    } else {
+        name.ipv4.sin_family = AF_INET;
+        name.ipv4.sin_port = htons(port);
+        name.ipv4.sin_addr.s_addr = ip;
+    }
+    memcpy(address, &name, *length < size ? *length : size);
+    *length = size;
+    return 0;
+}
+
+/* The next stream, or NULL with errno. */
+static struct mesh_socket *wait_for_stream(struct mesh_socket *listening)
+{
+    struct mesh_socket *sock;
+
+    while ((sock = pop_socket(&accepted_sockets)) == NULL) {
+        /* What is queued after the clear signals again. */
+        clear_readable(listening);
+        if ((sock = pop_socket(&accepted_sockets)) != NULL)
+            break;
+        if (listening->is_nonblocking) {
+            errno = EAGAIN;
+            return NULL;
+        }
+        if (!take_in_call(listening) && wait_until_ready(listening, POLLIN, 0) != 0)
+            return NULL;
+    }
+    return sock;
+}
+
+static int accept_stream(struct mesh_socket *listening, struct sockaddr *address,
+                         socklen_t *length, int flags)
+{
+    if (!listening->is_listener)
+        return fail(EINVAL);
+    if (listening->is_orphaned)
+        return fail(listening->error);
+    struct mesh_socket *sock = wait_for_stream(listening);
+    if (sock == NULL)
+        return -1;
+    sock->is_nonblocking = (flags & SOCK_NONBLOCK) != 0;
+    sock->family = listening->family;
+    int duplicate = (flags & SOCK_CLOEXEC) != 0 ? F_DUPFD_CLOEXEC : F_DUPFD;
+    int fd = track_fd(sock, real_fcntl(sock->app_end, duplicate, 0));
+    if (fd < 0)
+        queue_close(sock);
+    else if (address != NULL && length != NULL)
+        (void)write_name(sock, 0, sock->peer_port, address, length);
+    return fd;
+}
+
+int accept4(int fd, struct sockaddr *address, socklen_t *length, int flags)
+{
+    struct mesh_socket *sock = get_socket(fd);
+
+    if (sock == NULL)
+        return real_accept4(fd, address, length, flags);
+    int accepted = accept_stream(sock, address, length, flags);
+    put_socket(sock);
+    return accepted;
+}
+
+int accept(int fd, struct sockaddr *address, socklen_t *length)
+{
+    return accept4(fd, address, length, 0);
+}
+
+/* ---- Receiving ---- */
+
+/* Copies out received bytes without waiting. Returns their number, 0 at the end
+ * of the stream, or -1. Under the socket's lock. */
+static ssize_t read_fragment(struct mesh_socket *sock, void *buffer, size_t bytes, bool peeks)
+{
+    struct fragment *fragment = sock->first_fragment;
+
+    if (sock->is_read_shut)
+        return 0;
+    if (fragment == NULL) {
+        if (sock->error != 0)
+            return fail(sock->error);
+        if (sock->has_peer_ended)
+            return 0;
+        /* Under the lock: what arrives from here on signals again. */
+        clear_readable(sock);
+        return fail(EAGAIN);
+    }
+    if (bytes > fragment->event.len - fragment->position)
+        bytes = fragment->event.len - fragment->position;
+    memcpy(buffer, fragment->event.buf + fragment->position, bytes);
+    if (!peeks)
+        fragment->position += (uint32_t)bytes;
+    if (fragment->position == fragment->event.len) {
+        sock->first_fragment = fragment->next;
+        dmesh_release_rx_buffer(channel, &fragment->event);
+        free(fragment);
+    }
+    /* Edge-triggered pollers need a new signal for what is left. */
+    if (sock->first_fragment != NULL || sock->has_peer_ended || sock->error != 0)
+        signal_readable(sock);
+    return (ssize_t)bytes;
+}
+
+static ssize_t receive(struct mesh_socket *sock, void *buffer, size_t bytes, int flags)
+{
+    bool peeks = (flags & MSG_PEEK) != 0;
+    bool waits_for_all = (flags & MSG_WAITALL) != 0 && !peeks;
+    bool blocks = !sock->is_nonblocking && (flags & MSG_DONTWAIT) == 0;
+    long timeout_ms = sock->receive_timeout_ms; /* of the whole call */
+    long deadline_ms = timeout_ms > 0 ? now_ms() + timeout_ms : 0;
+    size_t received = 0;
+    int drains_left = DRAINS_PER_RECEIVE;
+
+    if (sock->is_listener)
+        return fail(ENOTCONN);
+    if (bytes == 0)
+        return 0;
+    for (;;) {
+        pthread_mutex_lock(&sock->lock);
+        ssize_t count =
+            read_fragment(sock, (uint8_t *)buffer + received, bytes - received, peeks);
+        pthread_mutex_unlock(&sock->lock);
+        if (count > 0) {
+            received += (size_t)count;
+            if (!waits_for_all || received == bytes)
+                return (ssize_t)received;
+            drains_left = DRAINS_PER_RECEIVE;
+            continue;
+        }
+        int error = count < 0 ? errno : 0;
+        if (error == EAGAIN && drains_left > 0 && take_in_call(sock)) {
+            --drains_left;
+            continue;
+        }
+        if (error == EAGAIN && blocks) {
+            if (wait_until_ready(sock, POLLIN, deadline_ms) == 0) {
+                drains_left = DRAINS_PER_RECEIVE;
+                continue;
+            }
+            error = errno;
+        }
+        return error == 0 || received > 0 ? (ssize_t)received : fail(error);
+    }
+}
+
+static ssize_t receive_vector(struct mesh_socket *sock, const struct iovec *vector,
+                              size_t count, int flags)
+{
+    ssize_t received = 0;
+
+    for (size_t i = 0; i < count; ++i) {
+        ssize_t bytes = receive(sock, vector[i].iov_base, vector[i].iov_len,
+                                received > 0 ? flags | MSG_DONTWAIT : flags);
+        if (bytes < 0)
+            return received > 0 ? received : -1;
+        received += bytes;
+        if ((size_t)bytes < vector[i].iov_len)
+            break;
+    }
+    return received;
+}
+
+ssize_t read(int fd, void *buffer, size_t bytes)
+{
+    struct mesh_socket *sock = get_socket(fd);
+
+    if (sock == NULL)
+        return real_read(fd, buffer, bytes);
+    ssize_t received = receive(sock, buffer, bytes, 0);
+    put_socket(sock);
+    return received;
+}
+
+ssize_t recvfrom(int fd, void *buffer, size_t bytes, int flags, struct sockaddr *source,
+                 socklen_t *source_length)
+{
+    struct mesh_socket *sock = get_socket(fd);
+
+    if (sock == NULL)
+        return real_recvfrom(fd, buffer, bytes, flags, source, source_length);
+    if (source != NULL && source_length != NULL)
+        *source_length = 0;
+    ssize_t received = receive(sock, buffer, bytes, flags);
+    put_socket(sock);
+    return received;
+}
+
+ssize_t recv(int fd, void *buffer, size_t bytes, int flags)
+{
+    return recvfrom(fd, buffer, bytes, flags, NULL, NULL);
+}
+
+/* What a program built with _FORTIFY_SOURCE calls for these three: the last
+ * size is the buffer's, and a read past it ends the program. */
+_Noreturn void __chk_fail(void);
+
+static size_t checked_size(size_t bytes, size_t buffer_bytes)
+{
+    if (bytes > buffer_bytes)
+        __chk_fail();
+    return bytes;
+}
+
+ssize_t __read_chk(int fd, void *buffer, size_t bytes, size_t buffer_bytes)
+{
+    return read(fd, buffer, checked_size(bytes, buffer_bytes));
+}
+
+ssize_t __recv_chk(int fd, void *buffer, size_t bytes, size_t buffer_bytes, int flags)
+{
+    return recv(fd, buffer, checked_size(bytes, buffer_bytes), flags);
+}
+
+ssize_t __recvfrom_chk(int fd, void *buffer, size_t bytes, size_t buffer_bytes, int flags,
+                       struct sockaddr *source, socklen_t *source_length)
+{
+    return recvfrom(fd, buffer, checked_size(bytes, buffer_bytes), flags, source,
+                    source_length);
+}
+
+ssize_t recvmsg(int fd, struct msghdr *message, int flags)
+{
+    struct mesh_socket *sock = get_socket(fd);
+
+    if (sock == NULL)
+        return real_recvmsg(fd, message, flags);
+    message->msg_controllen = 0;
+    message->msg_flags = 0;
+    ssize_t received = receive_vector(sock, message->msg_iov, message->msg_iovlen, flags);
+    put_socket(sock);
+    return received;
+}
+
+ssize_t readv(int fd, const struct iovec *vector, int count)
+{
+    struct mesh_socket *sock = get_socket(fd);
+
+    if (sock == NULL)
+        return real_readv(fd, vector, count);
+    ssize_t received =
+        count >= 0 ? receive_vector(sock, vector, (size_t)count, 0) : fail(EINVAL);
+    put_socket(sock);
+    return received;
+}
+
+/* ---- Sending ---- */
+
+/* The next byte to send. */
+struct send_cursor {
+    const struct iovec *vector;
+    size_t offset;
+    size_t bytes_left;
+};
+
+static void gather(struct send_cursor *cursor, uint8_t *to, size_t bytes)
+{
+    cursor->bytes_left -= bytes;
+    while (bytes > 0) {
+        size_t part = cursor->vector->iov_len - cursor->offset;
+        if (part == 0) {
+            ++cursor->vector;
+            cursor->offset = 0;
+            continue;
+        }
+        if (part > bytes)
+            part = bytes;
+        memcpy(to, (const uint8_t *)cursor->vector->iov_base + cursor->offset, part);
+        cursor->offset += part;
+        to += part;
+        bytes -= part;
+    }
+}
+
+/* Posts as much as finds space. One post spans vector elements, so that a header
+ * and its payload go in one DMA copy. Returns 0, or the errno that stopped it;
+ * after EAGAIN the descriptor does not poll writable until there is space. Under
+ * the socket's lock. */
+static int post_bytes(struct mesh_socket *sock, struct send_cursor *cursor)
+{
+    if (sock->error != 0)
+        return sock->error;
+    if (sock->is_write_shut)
+        return EPIPE;
+    const size_t post_max = (size_t)channel->block_size;
+    while (cursor->bytes_left > 0) {
+        uint32_t bytes =
+            (uint32_t)(cursor->bytes_left < post_max ? cursor->bytes_left : post_max);
+        uint8_t *buffer = dmesh_alloc(sock->qp, bytes);
+        if (buffer == NULL) {
+            int error = errno;
+            return error == EAGAIN && block_sends(sock) != 0 ? sock->error : error;
+        }
+        unblock_sends(sock); /* the space came before its TX_READY */
+        gather(cursor, buffer, bytes);
+        if (dmesh_post_send(sock->qp, buffer, bytes) != 0) {
+            sock->error = errno;
+            return sock->error;
+        }
+    }
+    return 0;
+}
+
+static ssize_t send_vector(struct mesh_socket *sock, const struct iovec *vector, size_t count,
+                           int flags)
+{
+    struct send_cursor cursor = {.vector = vector};
+    int error;
+
+    if (sock->is_listener)
+        return fail(ENOTCONN);
+    for (size_t i = 0; i < count; ++i) {
+        if (vector[i].iov_len > SSIZE_MAX - cursor.bytes_left)
+            return fail(EINVAL);
+        cursor.bytes_left += vector[i].iov_len;
+    }
+    const size_t bytes = cursor.bytes_left;
+    if (bytes == 0)
+        return 0;
+
+    pthread_mutex_lock(&sock->send_lock);
+    bool blocks = !sock->is_nonblocking && (flags & MSG_DONTWAIT) == 0;
+    long timeout_ms = sock->send_timeout_ms; /* of the whole call */
+    long deadline_ms = timeout_ms > 0 ? now_ms() + timeout_ms : 0;
+    for (;;) {
+        pthread_mutex_lock(&sock->lock);
+        error = post_bytes(sock, &cursor);
+        pthread_mutex_unlock(&sock->lock);
+        if (error != EAGAIN || !blocks)
+            break;
+        if (!take_in_call(sock) && wait_until_ready(sock, POLLOUT, deadline_ms) != 0) {
+            error = errno;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&sock->send_lock);
+    if (error == 0 || cursor.bytes_left < bytes)
+        return (ssize_t)(bytes - cursor.bytes_left);
+    return fail(error);
+}
+
+static ssize_t send_bytes(struct mesh_socket *sock, const void *buffer, size_t bytes, int flags)
+{
+    struct iovec vector = {(void *)buffer, bytes};
+
+    return send_vector(sock, &vector, 1, flags);
+}
+
+ssize_t sendto(int fd, const void *buffer, size_t bytes, int flags,
+               const struct sockaddr *destination, socklen_t length)
+{
+    struct mesh_socket *sock = get_socket(fd);
+
+    if (sock == NULL)
+        return real_sendto(fd, buffer, bytes, flags, destination, length);
+    ssize_t sent = send_bytes(sock, buffer, bytes, flags); /* it is connected */
+    put_socket(sock);
+    return sent;
+}
+
+ssize_t send(int fd, const void *buffer, size_t bytes, int flags)
+{
+    return sendto(fd, buffer, bytes, flags, NULL, 0);
+}
+
+ssize_t write(int fd, const void *buffer, size_t bytes)
+{
+    struct mesh_socket *sock = get_socket(fd);
+
+    if (sock == NULL)
+        return real_write(fd, buffer, bytes);
+    ssize_t sent = send_bytes(sock, buffer, bytes, 0);
+    put_socket(sock);
+    return sent;
+}
+
+ssize_t sendmsg(int fd, const struct msghdr *message, int flags)
+{
+    struct mesh_socket *sock = get_socket(fd);
+
+    if (sock == NULL)
+        return real_sendmsg(fd, message, flags);
+    ssize_t sent = send_vector(sock, message->msg_iov, message->msg_iovlen, flags);
+    put_socket(sock);
+    return sent;
+}
+
+ssize_t writev(int fd, const struct iovec *vector, int count)
+{
+    struct mesh_socket *sock = get_socket(fd);
+
+    if (sock == NULL)
+        return real_writev(fd, vector, count);
+    ssize_t sent = count >= 0 ? send_vector(sock, vector, (size_t)count, 0) : fail(EINVAL);
+    put_socket(sock);
+    return sent;
+}
+
+/* With an offset the file's own position stays; without, it ends after the last
+ * byte that was sent. */
+static ssize_t send_file(struct mesh_socket *sock, int file, off_t *offset, size_t bytes)
+{
+    uint8_t buffer[8192];
+    size_t total = 0;
+    ssize_t sent = 0;
+
+    while (total < bytes) {
+        size_t wanted = bytes - total < sizeof(buffer) ? bytes - total : sizeof(buffer);
+        ssize_t count = offset != NULL ? pread(file, buffer, wanted, *offset)
+                                       : real_read(file, buffer, wanted);
+        sent = count > 0 ? send_bytes(sock, buffer, (size_t)count, 0) : count;
+        size_t taken = sent > 0 ? (size_t)sent : 0;
+        total += taken;
+        if (offset != NULL)
+            *offset += (off_t)taken;
+        else if (count > 0 && taken < (size_t)count)
+            (void)lseek(file, (off_t)taken - (off_t)count, SEEK_CUR);
+        if (taken == 0 || taken < (size_t)count)
+            break;
+    }
+    return total > 0 ? (ssize_t)total : sent;
+}
+
+ssize_t sendfile(int fd, int file, off_t *offset, size_t bytes)
+{
+    struct mesh_socket *sock = get_socket(fd);
+
+    if (sock == NULL)
+        return real_sendfile(fd, file, offset, bytes);
+    ssize_t sent = send_file(sock, file, offset, bytes);
+    put_socket(sock);
+    return sent;
+}
+
+/* ---- Closing ---- */
+
+int close(int fd)
+{
+    struct mesh_socket *sock = get_socket(fd);
+
+    if (sock == NULL)
+        return real_close(fd);
+    pthread_mutex_lock(&table_lock);
+    sockets[fd] = NULL;
+    bool was_last = --sock->descriptors == 0;
+    pthread_mutex_unlock(&table_lock);
+    real_close(fd);
+    if (was_last && sock->is_orphaned) {
+        discard_socket(sock);
+    } else if (was_last) {
+        if (atomic_load(&listener) == sock) {
+            atomic_store(&listener, NULL);
+            atomic_store(&was_listener_closed, true);
+            close_unaccepted();
+        }
+        queue_close(sock);
+    }
+    put_socket(sock);
+    return 0;
+}
+
+static int shut_write(struct mesh_socket *sock)
+{
+    pthread_mutex_lock(&sock->lock);
+    bool is_failed = !sock->is_write_shut && sock->qp != NULL && dmesh_send_fin(sock->qp) != 0;
+    sock->is_write_shut = true;
+    if (is_failed) {
+        /* Whether the peer sees the end is unknown, and a second try would not
+         * tell. The error stays, so that later calls and pollers see it. */
+        if (sock->error == 0)
+            sock->error = ECONNRESET;
+        unblock_sends(sock);
+        signal_readable(sock);
+    }
+    pthread_mutex_unlock(&sock->lock);
+    return is_failed ? fail(ECONNRESET) : 0;
+}
+
+static int shut_socket(struct mesh_socket *sock, int how)
+{
+    if (sock->is_listener)
+        return fail(ENOTCONN);
+    if (how != SHUT_RD && how != SHUT_WR && how != SHUT_RDWR)
+        return fail(EINVAL);
+    if (how != SHUT_RD && shut_write(sock) != 0)
+        return -1;
+    if (how != SHUT_WR) {
+        pthread_mutex_lock(&sock->lock);
+        sock->is_read_shut = true;
+        pthread_mutex_unlock(&sock->lock);
+        release_fragments(take_fragments(sock));
+        signal_readable(sock); /* readers find the end of the stream */
+    }
+    return 0;
+}
+
+int shutdown(int fd, int how)
+{
+    struct mesh_socket *sock = get_socket(fd);
+
+    if (sock == NULL)
+        return real_shutdown(fd, how);
+    int result = shut_socket(sock, how);
+    put_socket(sock);
+    return result;
+}
+
+/* ---- Descriptor flags and duplicates ---- */
+
+/* The application's descriptors share the flags of app_end, which has to stay
+ * nonblocking: O_NONBLOCK is kept beside it. */
+int fcntl(int fd, int command, ...)
+{
+    struct mesh_socket *sock = get_socket(fd);
+    va_list arguments;
+    int result;
+
+    /* Taken also when there is none, as libc does. */
+    va_start(arguments, command);
+    void *argument = va_arg(arguments, void *);
+    va_end(arguments);
+    if (sock == NULL)
+        return real_fcntl(fd, command, argument);
+
+    switch (command) {
     case F_GETFL:
-#ifdef F_GETOWN
-    case F_GETOWN:
-#endif
-#ifdef F_GETSIG
-    case F_GETSIG:
-#endif
-#ifdef F_GETLEASE
-    case F_GETLEASE:
-#endif
-#ifdef F_GETPIPE_SZ
-    case F_GETPIPE_SZ:
-#endif
-#ifdef F_GET_SEALS
-    case F_GET_SEALS:
-#endif
-        return 1;
-    default:
-        return 0;
-    }
-}
-
-static int fcntl_common(int fd, int cmd, void *arg, int no_arg,
-                        int (*realf)(int, int, ...)) {
-    pfd_t *e = pfd_get(fd);
-    if (!e) return no_arg ? realf(fd, cmd) : realf(fd, cmd, arg);
-
-    switch (cmd) {
-    case F_GETFL: {
-        int fl = realf(fd, F_GETFL);
-        if (fl >= 0) fl = e->nonblock ? (fl | O_NONBLOCK) : (fl & ~O_NONBLOCK);
-        pfd_put(e);
-        return fl;
-    }
+        result = real_fcntl(fd, F_GETFL);
+        if (result >= 0 && !sock->is_nonblocking)
+            result &= ~O_NONBLOCK;
+        break;
     case F_SETFL:
-        pthread_mutex_lock(&e->mu);
-        e->nonblock = ((long)(intptr_t)arg & O_NONBLOCK) ? 1 : 0;
-        pthread_mutex_unlock(&e->mu);
-        pfd_put(e);
-        return 0;
+        sock->is_nonblocking = ((intptr_t)argument & O_NONBLOCK) != 0;
+        result = 0;
+        break;
     case F_DUPFD:
-    case F_DUPFD_CLOEXEC: {
-        if ((long)(intptr_t)arg >= PRELOAD_MAX_FDS) {
-            pfd_put(e);
-            errno = EMFILE;
-            return -1;
-        }
-        int nf = realf(fd, cmd, arg);
-        if (nf >= PRELOAD_MAX_FDS) {
-            /* The returned descriptor is already an alias of the private
-             * socketpair.  Letting it escape the table would turn a mesh
-             * socket into a silent kernel socket on just this alias. */
-            real_close(nf);
-            nf = -1;
-            errno = EMFILE;
-        } else if (nf >= 0) {
-            pthread_mutex_lock(&g_tbl_mu);
-            g_fds[nf] = e;
-            e->refs++;
-            pthread_mutex_unlock(&g_tbl_mu);
-        }
-        pfd_put(e);
-        return nf;
+    case F_DUPFD_CLOEXEC:
+        result = (int)(intptr_t)argument < MAX_FDS
+                     ? track_fd(sock, real_fcntl(fd, command, argument))
+                     : fail(EMFILE);
+        break;
+    default:
+        result = real_fcntl(fd, command, argument);
+        break;
     }
-    default: {
-        int r = no_arg ? realf(fd, cmd) : realf(fd, cmd, arg);
-        pfd_put(e);
-        return r;
+    put_socket(sock);
+    return result;
+}
+
+/* On a 64-bit system these are the same functions. */
+int fcntl64(int fd, int command, ...) __attribute__((alias("fcntl")));
+ssize_t sendfile64(int fd, int file, off64_t *offset, size_t bytes)
+    __attribute__((alias("sendfile")));
+
+int dup(int fd)
+{
+    struct mesh_socket *sock = get_socket(fd);
+
+    if (sock == NULL)
+        return real_dup(fd);
+    int duplicate = track_fd(sock, real_dup(fd));
+    put_socket(sock);
+    return duplicate;
+}
+
+/* Closes the mesh socket that a dup2 onto its descriptor replaces. */
+static void make_room(int fd, int new_fd)
+{
+    struct mesh_socket *replaced = fd != new_fd ? get_socket(new_fd) : NULL;
+
+    if (replaced == NULL)
+        return;
+    put_socket(replaced);
+    close(new_fd);
+}
+
+int dup3(int fd, int new_fd, int flags)
+{
+    struct mesh_socket *sock = get_socket(fd);
+
+    make_room(fd, new_fd);
+    int duplicate = real_dup3(fd, new_fd, flags);
+    if (sock != NULL) {
+        duplicate = track_fd(sock, duplicate);
+        put_socket(sock);
     }
+    return duplicate;
+}
+
+int dup2(int fd, int new_fd)
+{
+    if (fd != new_fd)
+        return dup3(fd, new_fd, 0);
+    return fcntl(fd, F_GETFD) < 0 ? -1 : fd; /* where dup3 fails */
+}
+
+int ioctl(int fd, unsigned long request, ...)
+{
+    struct mesh_socket *sock = get_socket(fd);
+    size_t unread = 0;
+    va_list arguments;
+    int result = 0;
+
+    va_start(arguments, request);
+    int *argument = va_arg(arguments, void *);
+    va_end(arguments);
+    if (sock == NULL)
+        return real_ioctl(fd, request, argument);
+
+    if (request == FIONBIO && argument != NULL) {
+        sock->is_nonblocking = *argument != 0;
+    } else if (request == FIONREAD && argument != NULL) {
+        pthread_mutex_lock(&sock->lock);
+        for (const struct fragment *fragment = sock->first_fragment; fragment != NULL;
+             fragment = fragment->next)
+            unread += fragment->event.len - fragment->position;
+        pthread_mutex_unlock(&sock->lock);
+        *argument = unread < INT_MAX ? (int)unread : INT_MAX;
+    } else {
+        result = real_ioctl(fd, request, argument);
     }
+    put_socket(sock);
+    return result;
 }
 
-int fcntl(int fd, int cmd, ...) {
-    ENSURE_REAL();
-    int no_arg = fcntl_no_arg(cmd);
-    void *arg = NULL;
-    if (!no_arg) {
-        va_list ap;
-        va_start(ap, cmd);
-        arg = va_arg(ap, void *);
-        va_end(ap);
+/* ---- Options and names ---- */
+
+/* Options without a meaning here, such as TCP_NODELAY, are accepted. */
+int setsockopt(int fd, int level, int option, const void *value, socklen_t size)
+{
+    struct mesh_socket *sock = get_socket(fd);
+
+    if (sock == NULL)
+        return real_setsockopt(fd, level, option, value, size);
+    if (level == SOL_SOCKET && value != NULL && size >= sizeof(struct timeval) &&
+        (option == SO_RCVTIMEO || option == SO_SNDTIMEO)) {
+        const struct timeval *time = value;
+        long timeout_ms = time->tv_sec * 1000L + time->tv_usec / 1000L;
+        if (option == SO_RCVTIMEO)
+            sock->receive_timeout_ms = timeout_ms;
+        else
+            sock->send_timeout_ms = timeout_ms;
     }
-    return fcntl_common(fd, cmd, arg, no_arg, real_fcntl);
-}
-
-int fcntl64(int fd, int cmd, ...) {
-    ENSURE_REAL();
-    int no_arg = fcntl_no_arg(cmd);
-    void *arg = NULL;
-    if (!no_arg) {
-        va_list ap;
-        va_start(ap, cmd);
-        arg = va_arg(ap, void *);
-        va_end(ap);
+    if (level == SOL_SOCKET && value != NULL && size >= sizeof(struct linger) &&
+        option == SO_LINGER) {
+        const struct linger *linger = value;
+        sock->resets_on_close = linger->l_onoff != 0 && linger->l_linger == 0;
     }
-    return fcntl_common(fd, cmd, arg, no_arg,
-                        real_fcntl64 ? real_fcntl64 : real_fcntl);
+    put_socket(sock);
+    return 0;
 }
 
-int ioctl(int fd, unsigned long req, ...) {
-    ENSURE_REAL();
-    va_list ap;
-    va_start(ap, req);
-    void *arg = va_arg(ap, void *);
-    va_end(ap);
+union option_value {
+    int number;
+    struct timeval time;
+    struct linger linger;
+};
 
-    pfd_t *e = pfd_get(fd);
-    if (!e) return real_ioctl(fd, req, arg);
+/* Returns the option's size. An unknown option reads as off. */
+static socklen_t read_socket_option(const struct mesh_socket *sock, int option,
+                                    union option_value *value)
+{
+    long timeout_ms;
 
-    if (req == FIONBIO && arg) {
-        pthread_mutex_lock(&e->mu);
-        e->nonblock = *(int *)arg ? 1 : 0;
-        pthread_mutex_unlock(&e->mu);
-        pfd_put(e);
-        return 0;
+    switch (option) {
+    case SO_TYPE:
+        value->number = SOCK_STREAM;
+        break;
+    case SO_DOMAIN: /* some runtimes read addresses by it */
+        value->number = sock->family;
+        break;
+    case SO_PROTOCOL:
+        value->number = IPPROTO_TCP;
+        break;
+    case SO_ACCEPTCONN:
+        value->number = sock->is_listener;
+        break;
+    case SO_SNDBUF:
+    case SO_RCVBUF: /* programs size their buffers by it */
+        value->number = SOCKET_BUFFER_SIZE;
+        break;
+    case SO_RCVTIMEO:
+    case SO_SNDTIMEO:
+        timeout_ms = option == SO_RCVTIMEO ? sock->receive_timeout_ms : sock->send_timeout_ms;
+        value->time = (struct timeval){timeout_ms / 1000, timeout_ms % 1000 * 1000};
+        return sizeof(value->time);
+    case SO_LINGER:
+        value->linger = (struct linger){.l_onoff = sock->resets_on_close};
+        return sizeof(value->linger);
     }
-    if (req == FIONREAD && arg) {
-        size_t available = 0;
-        pthread_mutex_lock(&e->mu);
-        for (preload_rx_t *rx = e->rx_head; rx; rx = rx->next)
-            available += (size_t)rx->event.len - rx->pos;
-        pthread_mutex_unlock(&e->mu);
-        *(int *)arg = available > INT_MAX ? INT_MAX : (int)available;
-        pfd_put(e);
-        return 0;
+    return sizeof(value->number);
+}
+
+int getsockopt(int fd, int level, int option, void *value, socklen_t *size)
+{
+    struct mesh_socket *sock = get_socket(fd);
+    union option_value current = {0};
+    socklen_t current_size = sizeof(current.number);
+
+    if (sock == NULL)
+        return real_getsockopt(fd, level, option, value, size);
+    if (level == SOL_SOCKET)
+        current_size = read_socket_option(sock, option, &current);
+    if (value != NULL && size != NULL && *size >= current_size) {
+        memcpy(value, &current, current_size);
+        *size = current_size;
     }
-    int r = real_ioctl(fd, req, arg);
-    pfd_put(e);
-    return r;
+    put_socket(sock);
+    return 0;
 }
 
-int setsockopt(int fd, int level, int optname, const void *val, socklen_t len) {
-    ENSURE_REAL();
-    pfd_t *e = pfd_get(fd);
-    if (!e) return real_setsockopt(fd, level, optname, val, len);
-    if (level == SOL_SOCKET && val && len >= sizeof(struct timeval) &&
-        (optname == SO_RCVTIMEO || optname == SO_SNDTIMEO)) {
-        const struct timeval *tv = (const struct timeval *)val;
-        long timeout = tv->tv_sec * 1000L + tv->tv_usec / 1000L;
-        pthread_mutex_lock(&e->mu);
-        if (optname == SO_RCVTIMEO) e->rcv_timeout_ms = timeout;
-        else e->snd_timeout_ms = timeout;
-        pthread_mutex_unlock(&e->mu);
-    }
-    if (level == SOL_SOCKET && optname == SO_LINGER && val &&
-        len >= sizeof(struct linger)) {
-        const struct linger *linger = (const struct linger *)val;
-        pthread_mutex_lock(&e->mu);
-        e->abort_on_close = linger->l_onoff && linger->l_linger == 0;
-        pthread_mutex_unlock(&e->mu);
-    }
-    pfd_put(e);
-    return 0;                                       /* accepted no-op (TCP_NODELAY, …) */
+int getsockname(int fd, struct sockaddr *address, socklen_t *length)
+{
+    struct mesh_socket *sock = get_socket(fd);
+
+    if (sock == NULL)
+        return real_getsockname(fd, address, length);
+    int result = write_name(sock, 0, sock->local_port, address, length);
+    put_socket(sock);
+    return result;
 }
 
-int getsockopt(int fd, int level, int optname, void *val, socklen_t *len) {
-    ENSURE_REAL();
-    pfd_t *e = pfd_get(fd);
-    if (!e) return real_getsockopt(fd, level, optname, val, len);
-    if (level == SOL_SOCKET && val && len) {
-        switch (optname) {
-        case SO_ERROR:                              /* connect() is local: never pending */
-            if (*len >= sizeof(int)) { *(int *)val = 0; *len = sizeof(int); }
-            pfd_put(e);
-            return 0;
-        case SO_TYPE:                               /* apps sanity-check this */
-            if (*len >= sizeof(int)) { *(int *)val = SOCK_STREAM; *len = sizeof(int); }
-            pfd_put(e);
-            return 0;
-        case SO_DOMAIN:                             /* runtimes pick address parsing by it */
-            if (*len >= sizeof(int)) { *(int *)val = e->family; *len = sizeof(int); }
-            pfd_put(e);
-            return 0;
-        case SO_PROTOCOL:
-            if (*len >= sizeof(int)) { *(int *)val = IPPROTO_TCP; *len = sizeof(int); }
-            pfd_put(e);
-            return 0;
-        case SO_ACCEPTCONN:
-            if (*len >= sizeof(int)) { *(int *)val = e->listener; *len = sizeof(int); }
-            pfd_put(e);
-            return 0;
-        case SO_SNDBUF:
-        case SO_RCVBUF:                             /* NEVER 0 — apps size buffers by it */
-            if (*len >= sizeof(int)) { *(int *)val = 262144; *len = sizeof(int); }
-            pfd_put(e);
-            return 0;
-        case SO_RCVTIMEO:
-        case SO_SNDTIMEO: {                         /* mirror what setsockopt stored */
-            if (*len >= sizeof(struct timeval)) {
-                pthread_mutex_lock(&e->mu);
-                long timeout = optname == SO_RCVTIMEO ? e->rcv_timeout_ms
-                                                       : e->snd_timeout_ms;
-                pthread_mutex_unlock(&e->mu);
-                struct timeval tv = { timeout / 1000, (timeout % 1000) * 1000 };
-                memcpy(val, &tv, sizeof tv);
-                *len = sizeof tv;
-            }
-            pfd_put(e);
-            return 0;
-        }
-        case SO_LINGER:
-            if (*len >= sizeof(struct linger)) {
-                pthread_mutex_lock(&e->mu);
-                int abort_on_close = e->abort_on_close;
-                pthread_mutex_unlock(&e->mu);
-                struct linger linger = { .l_onoff = abort_on_close, .l_linger = 0 };
-                memcpy(val, &linger, sizeof linger);
-                *len = sizeof linger;
-            }
-            pfd_put(e);
-            return 0;
-        }
-    }
-    if (val && len && *len >= sizeof(int)) { *(int *)val = 0; *len = sizeof(int); }
-    pfd_put(e);
-    return 0;                                       /* unknown: report "off/disabled" */
-}
+int getpeername(int fd, struct sockaddr *address, socklen_t *length)
+{
+    struct mesh_socket *sock = get_socket(fd);
 
-int getsockname(int fd, struct sockaddr *addr, socklen_t *alen) {
-    ENSURE_REAL();
-    pfd_t *e = pfd_get(fd);
-    if (!e) return real_getsockname(fd, addr, alen);
-    int r = synth_name(e->family, 0, e->lport, addr, alen);   /* the socket has no pod-local IP */
-    pfd_put(e);
-    return r;
-}
-
-int getpeername(int fd, struct sockaddr *addr, socklen_t *alen) {
-    ENSURE_REAL();
-    pfd_t *e = pfd_get(fd);
-    if (!e) return real_getpeername(fd, addr, alen);
-    if (e->listener) { pfd_put(e); errno = ENOTCONN; return -1; }
-    int r = synth_name(e->family, e->paddr, e->pport, addr, alen);
-    pfd_put(e);
-    return r;
-}
-
-/* ------------------------------- dup calls ----------------------------- */
-
-static void track_alias(int oldfd, int newfd) {
-    if (newfd < 0 || newfd >= PRELOAD_MAX_FDS) return;
-    pfd_t *e = pfd_get(oldfd);
-    if (!e) return;
-    pthread_mutex_lock(&g_tbl_mu);
-    g_fds[newfd] = e;
-    e->refs++;
-    pthread_mutex_unlock(&g_tbl_mu);
-    pfd_put(e);
-}
-
-int dup(int fd) {
-    ENSURE_REAL();
-    int nf = real_dup(fd);
-    if (nf >= 0) track_alias(fd, nf);
-    return nf;
-}
-
-int dup2(int fd, int nfd) {
-    ENSURE_REAL();
-    pfd_t *target = pfd_get(nfd);
-    if (target) pfd_put(target);
-    if (target && nfd != fd) close(nfd);            /* our close semantics on the target */
-    int nf = real_dup2(fd, nfd);
-    if (nf >= 0 && nf != fd) track_alias(fd, nf);
-    return nf;
-}
-
-int dup3(int fd, int nfd, int flags) {
-    ENSURE_REAL();
-    pfd_t *target = pfd_get(nfd);
-    if (target) pfd_put(target);
-    if (target && nfd != fd) close(nfd);
-    int nf = real_dup3(fd, nfd, flags);
-    if (nf >= 0 && nf != fd) track_alias(fd, nf);
-    return nf;
+    if (sock == NULL)
+        return real_getpeername(fd, address, length);
+    int result = sock->is_listener
+                     ? fail(ENOTCONN)
+                     : write_name(sock, sock->peer_ip, sock->peer_port, address, length);
+    put_socket(sock);
+    return result;
 }

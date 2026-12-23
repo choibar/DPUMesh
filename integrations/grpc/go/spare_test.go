@@ -6,7 +6,6 @@ import (
 	"io"
 	"net"
 	"testing"
-	"time"
 )
 
 // The spare already sent the preface and read the server's first bytes: the
@@ -16,7 +15,7 @@ func TestSpareConnReplaysAndSwallowsPreface(t *testing.T) {
 	defer app.Close()
 	defer peer.Close()
 	settings := []byte{0, 0, 0, 4, 0, 0, 0, 0, 0}
-	sc := &spareConn{Conn: app, prefix: append([]byte(nil), settings...), skip: http2Preface}
+	sc := &spareConn{Conn: app, unreadPrefix: append([]byte(nil), settings...), unsentPreface: http2Preface}
 
 	got := make([]byte, 64)
 	n, err := sc.Read(got)
@@ -49,7 +48,7 @@ func TestSpareConnRejectsMissingPreface(t *testing.T) {
 	app, peer := net.Pipe()
 	defer app.Close()
 	defer peer.Close()
-	sc := &spareConn{Conn: app, skip: http2Preface}
+	sc := &spareConn{Conn: app, unsentPreface: http2Preface}
 	if _, err := sc.Write([]byte("GET / HTTP/1.1\r\n")); err == nil {
 		t.Fatal("a non-HTTP/2 first write must fail")
 	}
@@ -58,28 +57,14 @@ func TestSpareConnRejectsMissingPreface(t *testing.T) {
 // A spare no dial took belongs to the transport: closing the transport closes
 // it instead of reporting the transport busy.
 func TestTransportCloseClosesUntakenSpare(t *testing.T) {
-	fn := newFakeNet(1<<20, 8064, 64<<10)
-	srv := newTransport(fn.native(true))
-	defer srv.close()
-	l, err := srv.listen(&net.TCPAddr{Port: 1})
+	r := newRig(t, 1<<20, 8064, 64<<10, true)
+	c, err := r.dial(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer l.Close()
-	tr := newTransport(fn.native(false))
-	c, err := tr.dial(context.Background(), "svc:1", &net.TCPAddr{}, &net.TCPAddr{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	s := &spare{conn: &spareConn{Conn: c, skip: http2Preface}, expiry: time.AfterFunc(time.Hour, func() {})}
-	tr.mu.Lock()
-	tr.spares["svc:1"] = s
-	tr.mu.Unlock()
-	if err := tr.close(); err != nil {
+	r.client.addSpare("svc:9095", &spareConn{Conn: c, unsentPreface: http2Preface})
+	if err := r.client.close(); err != nil {
 		t.Fatalf("close with an untaken spare: %v", err)
-	}
-	if peer, err := l.Accept(); err == nil {
-		_ = peer.Close()
 	}
 }
 
@@ -87,56 +72,40 @@ func TestTransportCloseClosesUntakenSpare(t *testing.T) {
 // the HTTP/2 preface, takes the server's first bytes, reports itself ready,
 // and the next dial to the target returns it with those bytes.
 func TestPrepareEventOpensSpare(t *testing.T) {
-	fn := newFakeNet(1<<20, 8064, 64<<10)
-	srv := newTransport(fn.native(true))
-	defer srv.close()
-	l, err := srv.listen(&net.TCPAddr{Port: 1})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer l.Close()
-	cn := fn.native(false)
-	tr := newTransport(cn)
-	defer tr.close()
-	c, err := tr.dial(context.Background(), "svc:1", &net.TCPAddr{}, &net.TCPAddr{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	r := newRig(t, 1<<20, 8064, 64<<10, true)
+	c, s := r.pair(t)
 	defer c.Close()
-	own, err := l.Accept()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer own.Close()
+	defer s.Close()
 
 	const target = "10.0.0.7:8080"
-	cn.request(c.qp, nativeEvent{kind: evPrepare, target: target, token: -1})
+	r.clientNative.request(c.qp, nativeEvent{kind: eventPrepare, target: target, token: -1})
 	go func() { _, _ = c.Read(make([]byte, 1)) }() // a reader polls the stream, as gRPC's always does
-	sp, err := l.Accept()
+	spareServer, err := r.listener.Accept()
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer sp.Close()
+	defer spareServer.Close()
 	preface := make([]byte, len(http2Preface))
-	if _, err := io.ReadFull(sp, preface); err != nil || !bytes.Equal(preface, http2Preface) {
+	if _, err := io.ReadFull(spareServer, preface); err != nil || !bytes.Equal(preface, http2Preface) {
 		t.Fatalf("spare's first bytes %q, %v; want the HTTP/2 preface", preface, err)
 	}
 	settings := []byte{0, 0, 0, 4, 0, 0, 0, 0, 0}
-	if _, err := sp.Write(settings); err != nil {
+	if _, err := spareServer.Write(settings); err != nil {
 		t.Fatal(err)
 	}
 	eventually(t, "the spare reported ready", func() bool {
-		cn.mu.Lock()
-		defer cn.mu.Unlock()
-		return len(cn.spareReadies) == 1 && cn.spareReadies[0] != c.qp
+		r.net.mu.Lock()
+		defer r.net.mu.Unlock()
+		ready := r.clientNative.spareReadies
+		return len(ready) == 1 && ready[0] != c.qp
 	})
-	got := tr.takeSpare(target)
-	if got == nil {
+	taken := r.client.takeSpare(target)
+	if taken == nil {
 		t.Fatal("no spare for the target")
 	}
-	defer got.Close()
-	b := make([]byte, len(settings))
-	if _, err := io.ReadFull(got, b); err != nil || !bytes.Equal(b, settings) {
-		t.Fatalf("spare read %x, %v; want the held server bytes", b, err)
+	defer taken.Close()
+	got := make([]byte, len(settings))
+	if _, err := io.ReadFull(taken, got); err != nil || !bytes.Equal(got, settings) {
+		t.Fatalf("spare read %x, %v; want the held server bytes", got, err)
 	}
 }

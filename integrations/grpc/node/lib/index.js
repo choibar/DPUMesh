@@ -6,6 +6,7 @@
 const { Duplex } = require('node:stream');
 
 const EAGAIN = 11;
+// As EventKind in src/addon.cc.
 const EVENT = { ACCEPT: 1, CONNECT: 2, DATA: 3, WRITABLE: 4, EOF: 5, ERROR: 6, RELEASED: 7 };
 
 let addon = null;
@@ -28,8 +29,9 @@ function enabled() {
   return process.env.DPUMESH_ENABLE === '1';
 }
 
-function runtime() {
-  if (addon !== null) return addon;
+// Opens the process's DPUMesh channel on first use.
+function openRuntime() {
+  if (addon !== null) return;
   const loaded = require('../build/Release/dpumesh_grpc.node');
   postMax = loaded.open(dispatch);
   addon = loaded;
@@ -44,14 +46,14 @@ function runtime() {
       if (process.listenerCount('SIGTERM') === 0) process.kill(process.pid, 'SIGTERM');
     });
   }
-  return addon;
 }
 
-function dispatch(kind, id, value, extra) {
+// Every event of the addon. `value` is ACCEPT's nothing, CONNECT's stream id
+// (0 on failure), DATA's Buffer or ERROR's errno value.
+function dispatch(kind, id, value, message) {
   switch (kind) {
     case EVENT.ACCEPT: {
       const socket = new DpumeshSocket(id);
-      sockets.set(id, socket);
       if (onAccept !== null) onAccept(socket);
       else socket.destroy();
       break;
@@ -60,29 +62,24 @@ function dispatch(kind, id, value, extra) {
       const pending = pendingConnects.get(id);
       pendingConnects.delete(id);
       hold(-1);
-      if (value === 0) {
-        pending.reject(new Error(`DPUMesh connect failed: ${extra}`));
-        break;
-      }
-      const socket = new DpumeshSocket(value);
-      sockets.set(value, socket);
-      pending.resolve(socket);
+      if (value === 0) pending.reject(new Error(`DPUMesh connect failed: ${message}`));
+      else pending.resolve(new DpumeshSocket(value));
       break;
     }
     case EVENT.DATA:
-      sockets.get(id)?._onData(value);
+      sockets.get(id)._onData(value);
       break;
     case EVENT.WRITABLE:
-      sockets.get(id)?._onWritable();
+      sockets.get(id)._flush();
       break;
     case EVENT.EOF:
-      sockets.get(id)?._onEof();
+      sockets.get(id)._onEof();
       break;
     case EVENT.ERROR:
-      sockets.get(id)?._onError(value, extra);
+      sockets.get(id)._onError(value, message);
       break;
     case EVENT.RELEASED:
-      sockets.get(id)?._onReleased();
+      sockets.get(id)._onReleased();
       sockets.delete(id);
       break;
   }
@@ -95,15 +92,12 @@ class DpumeshSocket extends Duplex {
   constructor(id) {
     super();
     this._id = id;
-    this._ended = false;
-    this._pending = null;
-    this._released = false;
-    this._refed = true;
+    this._pendingWrite = null; // { chunk, offset, callback }
+    this._ended = false; // the native handle is gone
+    this._released = false; // no more events
+    this._referenced = true;
     hold(1);
-    this.remoteAddress = undefined;
-    this.remotePort = undefined;
-    this.localAddress = undefined;
-    this.localPort = undefined;
+    sockets.set(id, this);
   }
 
   _read() {
@@ -111,31 +105,31 @@ class DpumeshSocket extends Duplex {
   }
 
   _write(chunk, encoding, callback) {
-    this._pending = { chunk, offset: 0, callback };
+    this._pendingWrite = { chunk, offset: 0, callback };
     this._flush();
   }
 
   _writev(chunks, callback) {
-    const chunk = chunks.length === 1 ? chunks[0].chunk : Buffer.concat(chunks.map((c) => c.chunk));
-    this._write(chunk, null, callback);
+    this._write(Buffer.concat(chunks.map(({ chunk }) => chunk)), null, callback);
   }
 
+  // Continues the pending write.
   _flush() {
-    const pending = this._pending;
+    const pending = this._pendingWrite;
     if (pending === null) return;
     while (pending.offset < pending.chunk.length) {
-      const n = addon.write(this._id, pending.chunk, pending.offset);
-      if (n > 0) {
-        pending.offset += n;
-      } else if (n === -EAGAIN) {
+      const written = addon.write(this._id, pending.chunk, pending.offset);
+      if (written > 0) {
+        pending.offset += written;
+      } else if (written === -EAGAIN) {
         return; // resumes on the stream's writable event
       } else {
-        this._pending = null;
-        pending.callback(new Error(`DPUMesh write failed: errno ${-n}`));
+        this._pendingWrite = null;
+        pending.callback(new Error(`DPUMesh write failed: errno ${-written}`));
         return;
       }
     }
-    this._pending = null;
+    this._pendingWrite = null;
     pending.callback();
   }
 
@@ -158,11 +152,8 @@ class DpumeshSocket extends Duplex {
   }
 
   _onData(buffer) {
+    if (this._ended) return; // queued before the stream closed
     if (!this.push(buffer)) addon.pause(this._id, true);
-  }
-
-  _onWritable() {
-    this._flush();
   }
 
   _onEof() {
@@ -180,26 +171,18 @@ class DpumeshSocket extends Duplex {
 
   // As net.Socket: a referenced socket keeps the process alive.
   ref() {
-    if (!this._refed && !this._released) {
-      this._refed = true;
+    if (!this._referenced && !this._released) {
+      this._referenced = true;
       hold(1);
     }
     return this;
   }
 
   unref() {
-    if (this._refed) {
-      this._refed = false;
+    if (this._referenced) {
+      this._referenced = false;
       hold(-1);
     }
-    return this;
-  }
-
-  // net.Socket methods HTTP/2 may call; a DPUMesh stream has no such knobs.
-  setNoDelay() { return this; }
-  setKeepAlive() { return this; }
-  setTimeout(ms, callback) {
-    if (callback) this.once('timeout', callback);
     return this;
   }
 }
@@ -207,7 +190,7 @@ class DpumeshSocket extends Duplex {
 // Hands the streams the DPU routes to DPUMESH_SERVICE to `onSocket`. One
 // listener at a time; close() stops accepting.
 function listen(onSocket) {
-  runtime();
+  openRuntime();
   if (onAccept !== null) throw new Error('DPUMesh already has a listener');
   onAccept = onSocket;
   addon.listen(true);
@@ -238,7 +221,7 @@ function serve(server, credentials) {
 
 // Opens a DPUMesh stream to a "<host>:<port>" service address.
 function connect(service) {
-  runtime();
+  openRuntime();
   return new Promise((resolve, reject) => {
     const request = nextRequest++;
     pendingConnects.set(request, { resolve, reject });
@@ -254,7 +237,7 @@ module.exports = {
   connect,
   DpumeshSocket,
   get postMax() {
-    runtime();
+    openRuntime();
     return postMax;
   },
 };

@@ -8,71 +8,43 @@ namespace dpumesh::grpc {
 
 ThreadExecutor::ThreadExecutor()
     : state_(std::make_shared<State>()),
-      worker_([state = state_]() mutable { ThreadMain(std::move(state)); }) {}
+      worker_([state = state_] { ThreadMain(state); }) {}
 
 ThreadExecutor::~ThreadExecutor() {
   {
     std::lock_guard<std::mutex> lock(state_->mu);
     state_->stopping = true;
   }
-  state_->cv.notify_one();
-  /* Destruction from the worker itself detaches; the worker touches only the
-   * state it co-owns. */
+  state_->changed.notify_one();
+  // A task may drop the last reference to its own executor.
   if (worker_.get_id() == std::this_thread::get_id()) {
     worker_.detach();
-    return;
+  } else {
+    worker_.join();
   }
-  worker_.join();
 }
 
 void ThreadExecutor::Run(absl::AnyInvocable<void()> task) {
-  Entry entry;
-  entry.task = std::move(task);
-  Push(std::move(entry));
-}
-
-void ThreadExecutor::RunCompletion(
-    absl::AnyInvocable<void(absl::Status)> callback, absl::Status status) {
-  Entry entry;
-  entry.completion = std::move(callback);
-  entry.status = std::move(status);
-  Push(std::move(entry));
-}
-
-uint64_t ThreadExecutor::dropped_task_count() const {
-  return state_->dropped.load(std::memory_order_relaxed);
-}
-
-void ThreadExecutor::Push(Entry entry) {
   {
     std::lock_guard<std::mutex> lock(state_->mu);
-    if (state_->stopping) {
-      state_->dropped.fetch_add(1, std::memory_order_relaxed);
-      return;
-    }
-    state_->queue.push_back(std::move(entry));
+    if (state_->stopping) return;
+    state_->queue.push_back(std::move(task));
   }
-  state_->cv.notify_one();
+  state_->changed.notify_one();
 }
 
-void ThreadExecutor::ThreadMain(std::shared_ptr<State> state) {
+void ThreadExecutor::ThreadMain(const std::shared_ptr<State>& state) {
   pthread_setname_np(pthread_self(), "dmesh-callback");
-  std::deque<Entry> batch;
+  std::vector<absl::AnyInvocable<void()>> batch;
   for (;;) {
     {
       std::unique_lock<std::mutex> lock(state->mu);
-      state->cv.wait(lock,
-                     [&state] { return state->stopping || !state->queue.empty(); });
+      state->changed.wait(
+          lock, [&state] { return state->stopping || !state->queue.empty(); });
       if (state->queue.empty()) return;
       batch.swap(state->queue);
     }
-    for (auto& entry : batch) {
-      if (entry.completion) {
-        entry.completion(std::move(entry.status));
-      } else if (entry.task) {
-        entry.task();
-      }
-    }
+    for (auto& task : batch) task();
     batch.clear();
   }
 }

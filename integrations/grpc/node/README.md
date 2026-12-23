@@ -2,9 +2,9 @@
 
 `@dpumesh/grpc-js` serves a `@grpc/grpc-js` server (1.10 or later) over
 DPUMesh: the streams the DPU routes to the process's target (`DPUMESH_PORT` on
-the Pod IP, or `DPUMESH_SERVICE`) become the server's
-HTTP/2 connections through grpc-js's connection injector. An N-API addon
-binds the [stream C ABI](../README.md), loaded with `dlopen`.
+the Pod IP, or `DPUMESH_SERVICE`) become the server's HTTP/2 connections through
+grpc-js's connection injector. An N-API addon binds the
+[stream C ABI](../README.md), loaded with `dlopen`.
 
 ```js
 if (process.env.DPUMESH_ENABLE === '1') {
@@ -21,9 +21,11 @@ transport hook, so a grpc-js client cannot use DPUMesh yet.
 - Received bytes reach JavaScript as external `Buffer`s, one copy. When the
   socket's read buffer is full, or more than 1 MiB waits for it, the stream
   withholds its receive credit until the socket reads again.
+- `end()` closes the whole stream after the written bytes; bytes still arriving
+  are discarded.
 - Node's HTTP/2 runs over a non-`net.Socket` stream through its JavaScript
   stream wrapper, which costs CPU that a TCP socket does not; see the
-  [measurements](../../../bench-results/2026-09-29_online-boutique-e2e.md).
+  [measurements](../../../legacy/bench-results/2026-09-29_online-boutique-e2e.md).
 - The runtime opens on first use and closes on `exit` and on a SIGTERM that
   nothing else handles.
 - As with `net`, a listener, a pending connect and every referenced socket
@@ -38,8 +40,8 @@ npm test
 
 The tests run a grpc-js server and speak gRPC over `node:http2` on DPUMesh
 sockets: message sizes up to 4 MiB, 16 MiB of server streaming, 64 concurrent
-calls, deadlines, repeated connections, and a paused reader past the credit
-threshold.
+calls, deadlines, repeated connections, a paused reader past the credit
+threshold, and a socket ended while bytes arrive.
 
 ## Channel benchmark
 

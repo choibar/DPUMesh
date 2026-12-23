@@ -17,52 +17,47 @@ using Grpc.Net.Client;
 using Microsoft.AspNetCore.Server.Kestrel.Core;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 
-var raw = Marshallers.Create<byte[]>(bytes => bytes, bytes => bytes);
-var method = new Method<byte[], byte[]>(MethodType.Unary, "dmesh.ChannelBench", "Echo", raw, raw);
-
-Dictionary<string, string> flags;
 try
 {
-    flags = Flags.Parse(args);
+    var flags = ParseFlags(args);
+    var tcp = flags.GetValueOrDefault("tcp", "");
+    var mode = flags.GetValueOrDefault("mode", "client");
+    return mode switch
+    {
+        "server" => await RunServerAsync(tcp),
+        "client" => await new Client(Config.Parse(flags, tcp)).RunAsync(),
+        _ => throw new ArgumentException($"unknown mode {mode}"),
+    };
 }
-catch (ArgumentException e)
+catch (Exception error) when (error is ArgumentException or FormatException)
 {
-    Console.Error.WriteLine(e.Message);
+    Console.Error.WriteLine(error.Message);
     return 2;
 }
-var tcp = flags.GetValueOrDefault("tcp", "");
-var mode = flags.GetValueOrDefault("mode", "client");
-if (mode == "server") return await RunServer(tcp, method);
-if (mode != "client")
-{
-    Console.Error.WriteLine($"unknown mode {mode}");
-    return 2;
-}
-var config = new Config(
-    int.Parse(flags.GetValueOrDefault("connections", "1"), CultureInfo.InvariantCulture),
-    int.Parse(flags.GetValueOrDefault("concurrency", "64"), CultureInfo.InvariantCulture),
-    Flags.Duration(flags.GetValueOrDefault("warmup", "3s")),
-    Flags.Duration(flags.GetValueOrDefault("duration", "10s")),
-    Flags.Duration(flags.GetValueOrDefault("rpc-timeout", "5s")),
-    tcp);
-var ip = Environment.GetEnvironmentVariable("DPUMESH_SERVICE_IP");
-var port = Environment.GetEnvironmentVariable("DPUMESH_SERVICE_PORT");
-if ((tcp == "" && (string.IsNullOrEmpty(ip) || string.IsNullOrEmpty(port))) || config.Connections < 1 ||
-    config.Connections > 4 || config.Concurrency < config.Connections || config.Duration <= TimeSpan.Zero)
-{
-    Console.Error.WriteLine("set DPUMESH_SERVICE_IP/PORT for the client, connections 1..4, " +
-                            "concurrency >= connections, and valid durations");
-    return 2;
-}
-return await Client.Run(config, tcp != "" ? $"http://{tcp}" : $"http://{ip}:{port}", method);
 
-static async Task<int> RunServer(string tcp, Method<byte[], byte[]> method)
+// Accepts -name value, -name=value and the -- forms, as Go's flag package does.
+static Dictionary<string, string> ParseFlags(string[] args)
+{
+    var flags = new Dictionary<string, string>();
+    for (var i = 0; i < args.Length; i++)
+    {
+        if (!args[i].StartsWith('-')) throw new ArgumentException($"unexpected argument {args[i]}");
+        var flag = args[i].TrimStart('-');
+        var equals = flag.IndexOf('=');
+        if (equals >= 0) flags[flag[..equals]] = flag[(equals + 1)..];
+        else if (i + 1 < args.Length) flags[flag] = args[++i];
+        else throw new ArgumentException($"flag -{flag} needs a value");
+    }
+    return flags;
+}
+
+static async Task<int> RunServerAsync(string tcp)
 {
     var builder = WebApplication.CreateBuilder(new WebApplicationOptions { Args = [] });
     builder.Logging.ClearProviders();
     builder.Services.AddGrpc();
-    builder.Services.TryAddEnumerable(ServiceDescriptor.Singleton<IServiceMethodProvider<EchoService>>(
-        new EchoMethodProvider(method)));
+    builder.Services.TryAddEnumerable(
+        ServiceDescriptor.Singleton<IServiceMethodProvider<EchoService>, EchoMethodProvider>());
     if (tcp == "") builder.Services.AddDpumeshTransport();
     builder.WebHost.ConfigureKestrel(options =>
     {
@@ -81,36 +76,55 @@ static async Task<int> RunServer(string tcp, Method<byte[], byte[]> method)
     return 0;
 }
 
-record Config(int Connections, int Concurrency, TimeSpan Warmup, TimeSpan Duration, TimeSpan RpcTimeout, string Tcp);
-
-sealed class EchoService;
-
-sealed class EchoMethodProvider(Method<byte[], byte[]> method) : IServiceMethodProvider<EchoService>
+sealed class EchoService
 {
-    public void OnServiceMethodDiscovery(ServiceMethodProviderContext<EchoService> context) =>
-        context.AddUnaryMethod(method, new List<object>(), (_, request, _) => Task.FromResult(request));
+    public const int PayloadBytes = 64;
+
+    private static readonly Marshaller<byte[]> s_raw = Marshallers.Create<byte[]>(bytes => bytes, bytes => bytes);
+
+    public static readonly Method<byte[], byte[]> Echo =
+        new(MethodType.Unary, "dmesh.ChannelBench", "Echo", s_raw, s_raw);
 }
 
-static class Flags
+sealed class EchoMethodProvider : IServiceMethodProvider<EchoService>
 {
-    // Accepts -name value, -name=value and the -- forms, as Go's flag package does.
-    public static Dictionary<string, string> Parse(string[] args)
+    public void OnServiceMethodDiscovery(ServiceMethodProviderContext<EchoService> context) =>
+        context.AddUnaryMethod(EchoService.Echo, [], (_, request, _) => Task.FromResult(request));
+}
+
+// The client's flags.
+sealed record Config(
+    int Connections, int Concurrency, TimeSpan Warmup, TimeSpan Duration, TimeSpan RpcTimeout,
+    string Tcp, string Target)
+{
+    public static Config Parse(Dictionary<string, string> flags, string tcp)
     {
-        var flags = new Dictionary<string, string>();
-        for (var i = 0; i < args.Length; i++)
+        var ip = Environment.GetEnvironmentVariable("DPUMESH_SERVICE_IP");
+        var port = Environment.GetEnvironmentVariable("DPUMESH_SERVICE_PORT");
+        var config = new Config(
+            int.Parse(flags.GetValueOrDefault("connections", "1"), CultureInfo.InvariantCulture),
+            int.Parse(flags.GetValueOrDefault("concurrency", "64"), CultureInfo.InvariantCulture),
+            ParseDuration(flags.GetValueOrDefault("warmup", "3s")),
+            ParseDuration(flags.GetValueOrDefault("duration", "10s")),
+            ParseDuration(flags.GetValueOrDefault("rpc-timeout", "5s")),
+            tcp,
+            tcp != "" ? $"http://{tcp}" : $"http://{ip}:{port}");
+        if ((tcp == "" && (string.IsNullOrEmpty(ip) || string.IsNullOrEmpty(port)))
+            || config.Connections is < 1 or > 4
+            || config.Concurrency < config.Connections
+            || config.Duration <= TimeSpan.Zero)
         {
-            if (!args[i].StartsWith('-')) throw new ArgumentException($"unexpected argument {args[i]}");
-            var body = args[i].TrimStart('-');
-            var eq = body.IndexOf('=');
-            if (eq >= 0) flags[body[..eq]] = body[(eq + 1)..];
-            else if (i + 1 < args.Length) flags[body] = args[++i];
-            else throw new ArgumentException($"flag -{body} needs a value");
+            throw new ArgumentException("set DPUMESH_SERVICE_IP/PORT for the client, connections 1..4, "
+                + "concurrency >= connections, and valid durations");
         }
-        return flags;
+        return config;
     }
 
+    public int[] LoopsPerConnection() => Enumerable.Range(0, Connections)
+        .Select(i => Concurrency / Connections + (i < Concurrency % Connections ? 1 : 0)).ToArray();
+
     // Go time.ParseDuration for one number and one unit of ns, us, ms, s, m or h.
-    public static TimeSpan Duration(string text)
+    private static TimeSpan ParseDuration(string text)
     {
         var unit = text.TrimStart("0123456789.".ToCharArray());
         var value = double.Parse(text[..^unit.Length], CultureInfo.InvariantCulture);
@@ -127,37 +141,52 @@ static class Flags
     }
 }
 
-static class Client
+// The measurement window, in Stopwatch timestamps.
+readonly record struct Window(long Start, long End)
 {
-    const int PayloadBytes = 64;
+    public double Seconds => (double)(End - Start) / Stopwatch.Frequency;
 
-    sealed class Worker
+    public bool Contains(long timestamp) => timestamp >= Start && timestamp < End;
+}
+
+// A channel on its own HTTP/2 connection, and how often it dialed.
+sealed class Connection : IDisposable
+{
+    private readonly GrpcChannel _channel;
+    private readonly CallInvoker _invoker;
+    private readonly TimeSpan _rpcTimeout;
+    private long _dials;
+
+    public Connection(Config config)
     {
-        public readonly List<long> Latencies = new(16384);
-        public long Completed;
-        public long Errors;
-        public string? Error;
-    }
-
-    static long Now => Stopwatch.GetTimestamp();
-
-    static DateTime Wall(long timestamp) =>
-        DateTime.UtcNow + Stopwatch.GetElapsedTime(Now, timestamp);
-
-    static string Rfc3339(DateTime time) => time.ToString("yyyy-MM-dd'T'HH:mm:ss.fffffff'Z'", CultureInfo.InvariantCulture);
-
-    static void Marker(string name, long at)
-    {
-        Console.Out.WriteLine(JsonSerializer.Serialize(new Dictionary<string, object>
+        _rpcTimeout = config.RpcTimeout;
+        var handler = config.Tcp == "" ? DpumeshHttpHandler.Create() : new SocketsHttpHandler();
+        var connect = handler.ConnectCallback ?? ConnectTcpAsync;
+        handler.ConnectCallback = (context, cancellationToken) =>
         {
-            ["event"] = name,
-            ["timestamp"] = Rfc3339(Wall(at)),
-            ["emitted_at"] = Rfc3339(DateTime.UtcNow),
-        }));
-        Console.Out.Flush();
+            Interlocked.Increment(ref _dials);
+            return connect(context, cancellationToken);
+        };
+        _channel = GrpcChannel.ForAddress(config.Target, new GrpcChannelOptions { HttpHandler = handler });
+        _invoker = _channel.CreateCallInvoker();
     }
 
-    static async ValueTask<Stream> TcpConnect(SocketsHttpConnectionContext context, CancellationToken cancellationToken)
+    public long Dials => Volatile.Read(ref _dials);
+
+    public async Task EchoAsync(byte[] payload, CancellationToken cancellationToken)
+    {
+        var options = new CallOptions(deadline: DateTime.UtcNow + _rpcTimeout, cancellationToken: cancellationToken);
+        var reply = await _invoker.AsyncUnaryCall(EchoService.Echo, null, options, payload).ConfigureAwait(false);
+        if (!reply.AsSpan().SequenceEqual(payload))
+        {
+            throw new InvalidDataException($"payload mismatch: {payload.Length} bytes sent, {reply.Length} received");
+        }
+    }
+
+    public void Dispose() => _channel.Dispose();
+
+    private static async ValueTask<Stream> ConnectTcpAsync(
+        SocketsHttpConnectionContext context, CancellationToken cancellationToken)
     {
         var socket = new Socket(SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
         try
@@ -171,155 +200,201 @@ static class Client
             throw;
         }
     }
+}
 
-    public static async Task<int> Run(Config c, string target, Method<byte[], byte[]> method)
+// One closed RPC loop.
+sealed class RpcLoop(int id, Connection connection)
+{
+    public List<long> Latencies { get; } = new(16384);
+    public long Completed { get; private set; }
+    public string? Error { get; private set; }
+
+    // Runs until the window ends. The first failure cancels every loop.
+    public async Task RunAsync(Window window, CancellationTokenSource cancellation)
     {
-        var perConn = Enumerable.Range(0, c.Connections)
-            .Select(i => c.Concurrency / c.Connections + (i < c.Concurrency % c.Connections ? 1 : 0)).ToArray();
-        var dials = new long[c.Connections];
-        var channels = new List<GrpcChannel>();
-        var errors = new List<string>();
-        long rpcErrors = 0;
-        var workers = new List<Worker>();
-        long start = 0, end = 0;
-        double cpuPct = 0, cpuSeconds = 0;
-
-        for (var i = 0; i < c.Connections && errors.Count == 0; i++)
+        var payload = Payload.Create(id);
+        BinaryPrimitives.WriteUInt64LittleEndian(payload.AsSpan(8), (ulong)id);
+        for (ulong sequence = 1; !cancellation.IsCancellationRequested; sequence++)
         {
-            // One handler per channel: each channel holds its own HTTP/2 connection.
-            var handler = c.Tcp == "" ? DpumeshHttpHandler.Create() : new SocketsHttpHandler();
-            Func<SocketsHttpConnectionContext, CancellationToken, ValueTask<Stream>> connect =
-                handler.ConnectCallback ?? TcpConnect;
-            var index = i;
-            handler.ConnectCallback = (context, cancellationToken) =>
-            {
-                Interlocked.Increment(ref dials[index]);
-                return connect(context, cancellationToken);
-            };
-            var channel = GrpcChannel.ForAddress(target, new GrpcChannelOptions { HttpHandler = handler });
-            channels.Add(channel);
-            var payload = Enumerable.Repeat((byte)(i + 1), PayloadBytes).ToArray();
+            BinaryPrimitives.WriteUInt64LittleEndian(payload, sequence);
+            var issued = Stopwatch.GetTimestamp();
+            if (issued >= window.End) return;
             try
             {
-                var reply = await channel.CreateCallInvoker().AsyncUnaryCall(method, null,
-                    new CallOptions(deadline: DateTime.UtcNow + c.RpcTimeout), payload);
-                if (!reply.AsSpan().SequenceEqual(payload)) throw new InvalidDataException("payload mismatch");
-            }
-            catch (Exception e)
-            {
-                rpcErrors++;
-                errors.Add($"connection {i + 1} preflight: {e.Message}");
-            }
-        }
-
-        if (errors.Count == 0)
-        {
-            Console.Error.WriteLine($"PREFLIGHT_OK connections={c.Connections} concurrency=[{string.Join(' ', perConn)}] payload={PayloadBytes}B");
-            using var cancel = new CancellationTokenSource();
-            var begin = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            var tasks = new List<Task>();
-            var id = 0;
-            for (var conn = 0; conn < c.Connections; conn++)
-            {
-                var invoker = channels[conn].CreateCallInvoker();
-                for (var j = 0; j < perConn[conn]; j++, id++)
+                await connection.EchoAsync(payload, cancellation.Token).ConfigureAwait(false);
+                if (connection.Dials != 1)
                 {
-                    var w = new Worker();
-                    workers.Add(w);
-                    var workerId = id;
-                    var connIndex = conn;
-                    tasks.Add(Task.Run(async () =>
-                    {
-                        var payload = Enumerable.Repeat((byte)(workerId + 1), PayloadBytes).ToArray();
-                        BinaryPrimitives.WriteUInt64LittleEndian(payload.AsSpan(8), (ulong)workerId);
-                        await begin.Task.ConfigureAwait(false);
-                        for (ulong sequence = 1; !cancel.IsCancellationRequested && Now < end; sequence++)
-                        {
-                            BinaryPrimitives.WriteUInt64LittleEndian(payload, sequence);
-                            var started = Now;
-                            try
-                            {
-                                var reply = await invoker.AsyncUnaryCall(method, null,
-                                    new CallOptions(deadline: DateTime.UtcNow + c.RpcTimeout,
-                                                    cancellationToken: cancel.Token), payload).ConfigureAwait(false);
-                                if (!reply.AsSpan().SequenceEqual(payload))
-                                    throw new InvalidDataException($"payload mismatch: {PayloadBytes} bytes sent, {reply.Length} received");
-                                if (Volatile.Read(ref dials[connIndex]) != 1)
-                                    throw new InvalidOperationException($"unexpected reconnect: {dials[connIndex]} dial attempts");
-                            }
-                            catch (Exception e)
-                            {
-                                w.Errors++;
-                                w.Error = $"worker {workerId} request {sequence}: {e.Message}";
-                                cancel.Cancel();
-                                return;
-                            }
-                            var completed = Now;
-                            w.Completed++;
-                            if (completed >= start && completed < end) w.Latencies.Add(completed - started);
-                        }
-                    }));
+                    throw new InvalidOperationException($"unexpected reconnect: {connection.Dials} dial attempts");
                 }
             }
-            var loadStart = Now;
-            start = loadStart + (long)(c.Warmup.TotalSeconds * Stopwatch.Frequency);
-            end = start + (long)(c.Duration.TotalSeconds * Stopwatch.Frequency);
-            begin.SetResult();
-            await Task.Delay(Stopwatch.GetElapsedTime(Now, start));
-            var process = Process.GetCurrentProcess();
-            var cpuStart = process.TotalProcessorTime;
-            var cpuStartAt = Now;
-            Marker("measure_start", start);
-            await Task.Delay(Stopwatch.GetElapsedTime(Now, end));
-            process.Refresh();
-            cpuSeconds = Stopwatch.GetElapsedTime(cpuStartAt).TotalSeconds;
-            cpuPct = 100 * (process.TotalProcessorTime - cpuStart).TotalSeconds / cpuSeconds;
-            Marker("measure_end", end);
-            await Task.WhenAll(tasks);
+            catch (Exception error)
+            {
+                Error = $"worker {id} request {sequence}: {error.Message}";
+                cancellation.Cancel();
+                return;
+            }
+            var completed = Stopwatch.GetTimestamp();
+            Completed++;
+            if (window.Contains(completed)) Latencies.Add(completed - issued);
         }
+    }
+}
 
-        var latencies = workers.SelectMany(w => w.Latencies).ToList();
-        latencies.Sort();
-        foreach (var w in workers)
+static class Payload
+{
+    public static byte[] Create(int index)
+    {
+        var payload = new byte[EchoService.PayloadBytes];
+        Array.Fill(payload, (byte)(index + 1));
+        return payload;
+    }
+}
+
+sealed class Client(Config config)
+{
+    private readonly List<Connection> _connections = [];
+    private readonly List<RpcLoop> _loops = [];
+    private readonly List<string> _errors = [];
+    private long _rpcErrors;
+    private Window _window;
+    private double _cpuPercent;
+    private double _cpuSampleSeconds;
+
+    // Prints the result line; returns the exit status.
+    public async Task<int> RunAsync()
+    {
+        await ConnectAsync();
+        if (_errors.Count == 0) await RunLoadAsync();
+        foreach (var error in _loops.Select(loop => loop.Error).OfType<string>())
         {
-            rpcErrors += w.Errors;
-            if (w.Error != null) errors.Add(w.Error);
+            _rpcErrors++;
+            _errors.Add(error);
         }
-        foreach (var channel in channels) channel.Dispose();
-        foreach (var d in dials.Where(d => d != 1)) errors.Add($"expected one dial per connection, got {d}");
-        var elapsed = (double)(end - start) / Stopwatch.Frequency;
-        if (errors.Count == 0 && latencies.Count == 0) errors.Add("no successful RPC completions in measurement window");
-        double Us(long ticks) => ticks * 1e6 / Stopwatch.Frequency;
-        double Pct(double p) => latencies.Count == 0 ? 0 : Us(latencies[(int)Math.Ceiling(p * latencies.Count) - 1]);
+        foreach (var connection in _connections)
+        {
+            connection.Dispose();
+            if (connection.Dials != 1) _errors.Add($"expected one dial per connection, got {connection.Dials}");
+        }
+        PrintResult();
+        return _errors.Count == 0 ? 0 : 1;
+    }
+
+    // Opens each connection with one RPC, before the load.
+    private async Task ConnectAsync()
+    {
+        for (var i = 0; i < config.Connections && _errors.Count == 0; i++)
+        {
+            var connection = new Connection(config);
+            _connections.Add(connection);
+            try
+            {
+                await connection.EchoAsync(Payload.Create(i), CancellationToken.None);
+            }
+            catch (Exception error)
+            {
+                _rpcErrors++;
+                _errors.Add($"connection {i + 1} preflight: {error.Message}");
+            }
+        }
+    }
+
+    private async Task RunLoadAsync()
+    {
+        var loopsPerConnection = config.LoopsPerConnection();
+        Console.Error.WriteLine($"PREFLIGHT_OK connections={config.Connections} "
+            + $"concurrency=[{string.Join(' ', loopsPerConnection)}] payload={EchoService.PayloadBytes}B");
+        foreach (var (connection, count) in _connections.Zip(loopsPerConnection))
+        {
+            for (var i = 0; i < count; i++) _loops.Add(new RpcLoop(_loops.Count, connection));
+        }
+        var start = Stopwatch.GetTimestamp() + (long)(config.Warmup.TotalSeconds * Stopwatch.Frequency);
+        _window = new Window(start, start + (long)(config.Duration.TotalSeconds * Stopwatch.Frequency));
+        using var cancellation = new CancellationTokenSource();
+        var running = _loops.Select(loop => Task.Run(() => loop.RunAsync(_window, cancellation))).ToList();
+        await SampleCpuAsync();
+        await Task.WhenAll(running);
+    }
+
+    // Marks the window's start and end on stdout, for a harness to take its own
+    // samples, and records this process's CPU use between them.
+    private async Task SampleCpuAsync()
+    {
+        await DelayUntilAsync(_window.Start);
+        var startCpu = Environment.CpuUsage.TotalTime;
+        var startedAt = Stopwatch.GetTimestamp();
+        PrintMarker("measure_start", _window.Start);
+        await DelayUntilAsync(_window.End);
+        _cpuSampleSeconds = Stopwatch.GetElapsedTime(startedAt).TotalSeconds;
+        _cpuPercent = 100 * (Environment.CpuUsage.TotalTime - startCpu).TotalSeconds / _cpuSampleSeconds;
+        PrintMarker("measure_end", _window.End);
+    }
+
+    private static Task DelayUntilAsync(long timestamp)
+    {
+        var left = Stopwatch.GetElapsedTime(Stopwatch.GetTimestamp(), timestamp);
+        return left > TimeSpan.Zero ? Task.Delay(left) : Task.CompletedTask;
+    }
+
+    private void PrintResult()
+    {
+        var latencies = _loops.SelectMany(loop => loop.Latencies).Order().ToList();
+        if (_errors.Count == 0 && latencies.Count == 0)
+        {
+            _errors.Add("no successful RPC completions in measurement window");
+        }
+        var dials = _connections.Select(connection => connection.Dials).ToArray();
         var result = new Dictionary<string, object>
         {
             ["event"] = "result",
-            ["ok"] = errors.Count == 0,
-            ["connections"] = c.Connections,
-            ["concurrency"] = c.Concurrency,
-            ["concurrency_per_conn"] = perConn,
-            ["payload_bytes"] = PayloadBytes,
-            ["warmup_seconds"] = c.Warmup.TotalSeconds,
-            ["duration_seconds"] = c.Duration.TotalSeconds,
-            ["elapsed_secs"] = elapsed,
-            ["client_process_cpu_pct"] = cpuPct,
-            ["client_cpu_sample_seconds"] = cpuSeconds,
-            ["measurement_start"] = Rfc3339(Wall(start)),
-            ["measurement_end"] = Rfc3339(Wall(end)),
+            ["ok"] = _errors.Count == 0,
+            ["connections"] = config.Connections,
+            ["concurrency"] = config.Concurrency,
+            ["concurrency_per_conn"] = config.LoopsPerConnection(),
+            ["payload_bytes"] = EchoService.PayloadBytes,
+            ["warmup_seconds"] = config.Warmup.TotalSeconds,
+            ["duration_seconds"] = config.Duration.TotalSeconds,
+            ["elapsed_secs"] = _window.Seconds,
+            ["client_process_cpu_pct"] = _cpuPercent,
+            ["client_cpu_sample_seconds"] = _cpuSampleSeconds,
+            ["measurement_start"] = WallTime(_window.Start),
+            ["measurement_end"] = WallTime(_window.End),
             ["completed"] = latencies.Count,
-            ["total_completed_including_warmup_and_drain"] = workers.Sum(w => w.Completed),
-            ["rpc_errors"] = rpcErrors,
+            ["total_completed_including_warmup_and_drain"] = _loops.Sum(loop => loop.Completed),
+            ["rpc_errors"] = _rpcErrors,
             ["native_dials"] = dials,
-            ["reconnects"] = dials.Sum(d => Math.Max(0, d - 1)),
-            ["qps"] = elapsed > 0 ? latencies.Count / elapsed : 0,
-            ["latency_mean_us"] = latencies.Count == 0 ? 0 : latencies.Average(l => Us(l)),
-            ["latency_p50_us"] = Pct(0.5),
-            ["latency_p99_us"] = Pct(0.99),
+            ["reconnects"] = dials.Sum(count => Math.Max(0, count - 1)),
+            ["qps"] = _window.Seconds > 0 ? latencies.Count / _window.Seconds : 0,
+            ["latency_mean_us"] = latencies.Count == 0 ? 0 : Microseconds(latencies.Average()),
+            ["latency_p50_us"] = Percentile(latencies, 0.5),
+            ["latency_p99_us"] = Percentile(latencies, 0.99),
         };
-        if (errors.Count > 0) result["error"] = string.Join("\n", errors);
-        Console.Out.WriteLine(JsonSerializer.Serialize(result));
-        Console.Out.Flush();
-        if (errors.Count > 0) Console.Error.WriteLine(string.Join("\n", errors));
-        return errors.Count == 0 ? 0 : 1;
+        var error = string.Join("\n", _errors);
+        if (error != "") result["error"] = error;
+        PrintJson(result);
+        if (error != "") Console.Error.WriteLine(error);
     }
+
+    private static double Microseconds(double ticks) => ticks * 1e6 / Stopwatch.Frequency;
+
+    // Nearest rank, in microseconds.
+    private static double Percentile(List<long> sorted, double fraction) =>
+        sorted.Count == 0 ? 0 : Microseconds(sorted[(int)Math.Ceiling(fraction * sorted.Count) - 1]);
+
+    private static void PrintMarker(string name, long timestamp) => PrintJson(new Dictionary<string, object>
+    {
+        ["event"] = name,
+        ["timestamp"] = WallTime(timestamp),
+        ["emitted_at"] = WallTime(Stopwatch.GetTimestamp()),
+    });
+
+    private static void PrintJson(Dictionary<string, object> line)
+    {
+        Console.Out.WriteLine(JsonSerializer.Serialize(line));
+        Console.Out.Flush();
+    }
+
+    // RFC 3339 wall time of a Stopwatch timestamp.
+    private static string WallTime(long timestamp) =>
+        (DateTime.UtcNow + Stopwatch.GetElapsedTime(Stopwatch.GetTimestamp(), timestamp))
+        .ToString("yyyy-MM-dd'T'HH:mm:ss.fffffff'Z'", CultureInfo.InvariantCulture);
 }

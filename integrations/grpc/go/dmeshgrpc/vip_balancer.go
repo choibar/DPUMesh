@@ -24,9 +24,9 @@ func (vipPickerBuilder) Build(info base.PickerBuildInfo) balancer.Picker {
 	// The static resolver keeps the original VIP as ServerName on every
 	// connection to it, including addresses with a conn/<k>/ prefix.
 	byVIP := make(map[string][]balancer.SubConn)
-	for conn, ready := range info.ReadySCs {
+	for connection, ready := range info.ReadySCs {
 		vip := ready.Address.ServerName
-		byVIP[vip] = append(byVIP[vip], conn)
+		byVIP[vip] = append(byVIP[vip], connection)
 	}
 	picker := &vipPicker{groups: make([][]balancer.SubConn, 0, len(byVIP))}
 	for _, connections := range byVIP {
@@ -38,14 +38,14 @@ func (vipPickerBuilder) Build(info base.PickerBuildInfo) balancer.Picker {
 type vipPicker struct {
 	// gRPC may call Pick concurrently. The groups are immutable once published.
 	groups [][]balancer.SubConn
-	next   atomic.Uint64
+	picks  atomic.Uint64
 }
 
 func (p *vipPicker) Pick(balancer.PickInfo) (balancer.PickResult, error) {
-	ticket := p.next.Add(1) - 1
+	pick := p.picks.Add(1) - 1
 	vipCount := uint64(len(p.groups))
-	connections := p.groups[ticket%vipCount]
+	connections := p.groups[pick%vipCount]
 	// Each complete pass over the VIPs advances the connection within each VIP.
-	round := ticket / vipCount
+	round := pick / vipCount
 	return balancer.PickResult{SubConn: connections[round%uint64(len(connections))]}, nil
 }

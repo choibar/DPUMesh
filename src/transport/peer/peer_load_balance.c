@@ -5,7 +5,6 @@
 
 uint64_t peer_lb_add(uint64_t a, uint64_t b)
 { return b > UINT64_MAX-a ? UINT64_MAX : a+b; }
-static uint64_t maximum(uint64_t a, uint64_t b) { return a>b?a:b; }
 int peer_lb_snapshot(struct peer_lb_local_snapshot *s,const struct dmesh_worker_load *w,
                      size_t count,uint64_t period,uint64_t sequence)
 {
@@ -57,53 +56,4 @@ int peer_lb_fresh(const struct peer_lb_remote_cache *c,uint64_t now,uint64_t loc
     if (!c || !c->remote_sample.remote_sequence || !local_period || now<c->remote_received_ns) return 0;
     uint64_t period=c->remote_sample.remote_period_ns<local_period?c->remote_sample.remote_period_ns:local_period;
     return period && period<=UINT64_MAX/3 && now-c->remote_received_ns<3*period;
-}
-void peer_lb_merge(struct peer_lb_remote_snapshot *out,const struct peer_lb_remote_snapshot *s,int first)
-{
-    if (first) { *out=*s;return; }
-    for (unsigned i=0;i<out->count;i++) {
-        struct peer_lb_remote_worker *a=&out->remote_worker[i];const struct peer_lb_remote_worker *b=&s->remote_worker[i];
-        a->remote_flow_instr_ps=maximum(a->remote_flow_instr_ps,b->remote_flow_instr_ps);
-        a->remote_worker_instr_ps=maximum(a->remote_worker_instr_ps,b->remote_worker_instr_ps);
-        a->remote_pending_instr_ps=maximum(a->remote_pending_instr_ps,b->remote_pending_instr_ps);
-        a->remote_busy_permille=(uint32_t)maximum(a->remote_busy_permille,b->remote_busy_permille);
-        a->remote_valid &= b->remote_valid;
-    }
-}
-int peer_lb_select(const struct dmesh_worker_load *w,const struct peer_lb_remote_snapshot *remote,size_t n,size_t cursor)
-{
-    if (!w || !remote || !n || n!=remote->count || n>PEER_RDMA_MAX_WORKERS) return -2;
-    for (size_t i=0;i<n;i++) if (w[i].eligible && w[i].assigned<w[i].capacity) {
-        if (!(remote->remote_worker[i].remote_valid&PEER_LB_INSTR)) return -2;
-    }
-    int chosen=-1;uint64_t best=0,sum_best=0,flow_best=0;
-    for (size_t o=0;o<n;o++) {
-        size_t i=(cursor+o)%n;if (!w[i].eligible || w[i].assigned>=w[i].capacity) continue;
-        const struct peer_lb_remote_worker *r=&remote->remote_worker[i];
-        uint64_t local=peer_lb_add(w[i].flow_instr_ps,w[i].pending_instr_ps);
-        uint64_t remote_load=peer_lb_add(r->remote_worker_instr_ps,r->remote_pending_instr_ps);
-        uint64_t score=maximum(local,remote_load),sum=peer_lb_add(local,remote_load);
-        if (chosen<0 || score<best || (score==best && (sum<sum_best ||
-            (sum==sum_best && (local<flow_best || (local==flow_best && w[i].assigned<w[chosen].assigned)))))) {
-            chosen=(int)i;best=score;sum_best=sum;flow_best=local;
-        }
-    }
-    return chosen;
-}
-int peer_lb_select_migration(const struct dmesh_worker_load *w,
-                             const struct peer_lb_remote_snapshot *remote,
-                             size_t n,size_t cursor,size_t current)
-{
-    if (!w || !remote || current>=n || n!=remote->count || n>PEER_RDMA_MAX_WORKERS)
-        return -2;
-    if (!(remote->remote_worker[current].remote_valid&PEER_LB_INSTR)) return -2;
-    int chosen=peer_lb_select(w,remote,n,cursor);
-    if (chosen<0) return chosen;
-    const struct peer_lb_remote_worker *from=&remote->remote_worker[current];
-    const struct peer_lb_remote_worker *to=&remote->remote_worker[chosen];
-    uint64_t current_score=maximum(peer_lb_add(w[current].flow_instr_ps,w[current].pending_instr_ps),
-        peer_lb_add(from->remote_worker_instr_ps,from->remote_pending_instr_ps));
-    uint64_t target_score=maximum(peer_lb_add(w[chosen].flow_instr_ps,w[chosen].pending_instr_ps),
-        peer_lb_add(to->remote_worker_instr_ps,to->remote_pending_instr_ps));
-    return target_score<current_score ? chosen : -1;
 }

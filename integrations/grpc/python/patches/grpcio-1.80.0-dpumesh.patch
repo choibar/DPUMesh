@@ -5,7 +5,7 @@ diff -ruN a/setup.py b/setup.py
      )
      ABSL_INCLUDE = (os.path.join("/usr", "include"),)
  
-+# DPUMesh: gRPC over DPUMesh. integrations/grpc/python/build_wheel.sh copies
++# DPUMesh: gRPC over DPUMesh. integrations/grpc/python/build-wheel.sh copies
 +# the DPUMesh sources into dpumesh/.
 +GRPCIO_CC_SRCS += (
 +    os.path.join("dpumesh", "dpumesh_grpcio.cc"),

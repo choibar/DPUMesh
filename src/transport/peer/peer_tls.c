@@ -32,44 +32,37 @@ struct peer_tls_conn {
     BIO *wbio; /* ciphertext out; owned by ssl */
     uint8_t peer_key[32];
     uint8_t local_key[32];
-    uint8_t established;
-    uint8_t faulted;
-    uint8_t pinned;
-    int node_h2;
+    int established;
+    int faulted;
+    int pinned;
+    int node_h2; /* the node-H2 ALPN is mandatory */
 };
 
-static const unsigned char node_alpn[] = "\017dmesh-node-h2/3";
-static int select_node_alpn(SSL *ssl, const unsigned char **out, unsigned char *len,
-                          const unsigned char *in, unsigned int in_len, void *arg)
+/* ALPN protocol list with one entry: its length, then its name. */
+static const unsigned char NODE_H2_ALPN[] = "\017dmesh-node-h2/3";
+#define NODE_H2_ALPN_LEN (sizeof(NODE_H2_ALPN) - 1)
+
+static int fault(struct peer_tls_conn *conn)
 {
-    (void)ssl; (void)arg;
-    unsigned char *selected;
-    if (SSL_select_next_proto(&selected, len, node_alpn, sizeof(node_alpn)-1,
-                              in, in_len) != OPENSSL_NPN_NEGOTIATED)
-        return SSL_TLSEXT_ERR_ALERT_FATAL;
-    *out = selected;
-    return SSL_TLSEXT_ERR_OK;
-}
-int peer_tls_ctx_node_h2(struct peer_tls_ctx *ctx)
-{
-    if (!ctx) return -1;
-    ctx->node_h2 = 1;
-    SSL_CTX_set_alpn_select_cb(ctx->ssl_ctx, select_node_alpn, NULL);
-    return 0;
+    conn->faulted = 1;
+    return -1;
 }
 
-#define PEER_TLS_ERROR(...)                                                                        \
-    do {                                                                                           \
-        if (error && error_len)                                                                    \
-            snprintf(error, error_len, __VA_ARGS__);                                               \
-    } while (0)
+/* Whether TLS only needs more bytes to continue after `result`. */
+static int is_waiting(const struct peer_tls_conn *conn, int result)
+{
+    int error = SSL_get_error(conn->ssl, result);
+    return error == SSL_ERROR_WANT_READ || error == SSL_ERROR_WANT_WRITE;
+}
+
+/* ---- Node credential ------------------------------------------------------ */
 
 /* The chain and certificate lifetime are not the reason to believe a peer, so
  * a self-signed certificate and clock skew are not errors here. Every other
  * failure still is: a malformed or unusable certificate cannot produce the
  * key the caller needs to pin. CertificateVerify proves possession, and the
  * caller pins that key against the held topology generation. */
-static int peer_tls_verify(int preverified, X509_STORE_CTX *store)
+static int accept_self_signed(int preverified, X509_STORE_CTX *store)
 {
     if (preverified)
         return 1;
@@ -80,20 +73,19 @@ static int peer_tls_verify(int preverified, X509_STORE_CTX *store)
     case X509_V_ERR_CERT_NOT_YET_VALID:
     case X509_V_ERR_CERT_HAS_EXPIRED:
         return 1;
-
     default:
         return 0;
     }
 }
 
-static X509 *peer_tls_certificate(EVP_PKEY *key, const char *node_name)
+static X509 *self_sign(EVP_PKEY *key, const char *node_name)
 {
     X509 *cert = X509_new();
     if (!cert)
         return NULL;
 
     char cn[PEER_TLS_CN_MAX + 1];
-    snprintf(cn, sizeof(cn), "%s", node_name && node_name[0] ? node_name : "dpumesh-node");
+    snprintf(cn, sizeof(cn), "%s", node_name);
 
     X509_NAME *subject = X509_get_subject_name(cert);
 
@@ -103,8 +95,8 @@ static X509 *peer_tls_certificate(EVP_PKEY *key, const char *node_name)
         !X509_gmtime_adj(X509_getm_notBefore(cert), 0) ||
         !X509_time_adj_ex(X509_getm_notAfter(cert), PEER_TLS_CERT_DAYS, 0, NULL) ||
         !X509_set_pubkey(cert, key) ||
-        !X509_NAME_add_entry_by_txt(
-            subject, "CN", MBSTRING_ASC, (const unsigned char *)cn, -1, -1, 0) ||
+        !X509_NAME_add_entry_by_txt(subject, "CN", MBSTRING_ASC, (const unsigned char *)cn, -1,
+                                    -1, 0) ||
         !X509_set_issuer_name(cert, subject) ||
         /* Ed25519 signs the message itself; OpenSSL wants a NULL digest. */
         X509_sign(cert, key, NULL) == 0) {
@@ -115,130 +107,116 @@ static X509 *peer_tls_certificate(EVP_PKEY *key, const char *node_name)
     return cert;
 }
 
-int peer_tls_ctx_new(const uint8_t seed[32],
-                     const char *node_name,
-                     struct peer_tls_ctx **out,
-                     char *error,
-                     size_t error_len)
+/* Fills `ctx`. Returns NULL, or what failed. */
+static const char *load_credential(struct peer_tls_ctx *ctx, EVP_PKEY *key,
+                                   const char *node_name)
 {
-    if (!seed || !out)
-        return -1;
+    size_t len = sizeof(ctx->public_key);
+    if (EVP_PKEY_get_raw_public_key(key, ctx->public_key, &len) != 1 ||
+        len != sizeof(ctx->public_key))
+        return "cannot derive the node public key";
 
-    *out = NULL;
+    ctx->ssl_ctx = SSL_CTX_new(TLS_method());
+    if (!ctx->ssl_ctx)
+        return "cannot create the TLS context";
+    if (!SSL_CTX_set_min_proto_version(ctx->ssl_ctx, TLS1_3_VERSION) ||
+        !SSL_CTX_set_max_proto_version(ctx->ssl_ctx, TLS1_3_VERSION))
+        return "cannot restrict the context to TLS 1.3";
+
+    X509 *cert = self_sign(key, node_name);
+    if (!cert)
+        return "cannot self-sign the node certificate";
+    int is_loaded = SSL_CTX_use_certificate(ctx->ssl_ctx, cert) == 1 &&
+                    SSL_CTX_use_PrivateKey(ctx->ssl_ctx, key) == 1 &&
+                    SSL_CTX_check_private_key(ctx->ssl_ctx) == 1;
+    X509_free(cert);
+    return is_loaded ? NULL : "the node credential does not match its certificate";
+}
+
+int peer_tls_ctx_new(const uint8_t seed[32], const char *node_name, struct peer_tls_ctx **out,
+                     char *error, size_t error_len)
+{
     ERR_clear_error();
+    *out = NULL;
 
     struct peer_tls_ctx *ctx = calloc(1, sizeof(*ctx));
     EVP_PKEY *key = EVP_PKEY_new_raw_private_key(EVP_PKEY_ED25519, NULL, seed, 32);
-    X509 *cert = NULL;
-    if (!ctx || !key) {
-        PEER_TLS_ERROR("cannot load the node credential");
-        goto fail;
-    }
-
-    size_t len = sizeof(ctx->public_key);
-    if (EVP_PKEY_get_raw_public_key(key, ctx->public_key, &len) != 1 ||
-        len != sizeof(ctx->public_key)) {
-        PEER_TLS_ERROR("cannot derive the node public key");
-        goto fail;
-    }
-
-    cert = peer_tls_certificate(key, node_name);
-    if (!cert) {
-        PEER_TLS_ERROR("cannot self-sign the node certificate");
-        goto fail;
-    }
-
-    ctx->ssl_ctx = SSL_CTX_new(TLS_method());
-    if (!ctx->ssl_ctx) {
-        PEER_TLS_ERROR("cannot create the TLS context");
-        goto fail;
-    }
-    if (!SSL_CTX_set_min_proto_version(ctx->ssl_ctx, TLS1_3_VERSION) ||
-        !SSL_CTX_set_max_proto_version(ctx->ssl_ctx, TLS1_3_VERSION)) {
-        PEER_TLS_ERROR("cannot restrict the context to TLS 1.3");
-        goto fail;
-    }
-    if (SSL_CTX_use_certificate(ctx->ssl_ctx, cert) != 1 ||
-        SSL_CTX_use_PrivateKey(ctx->ssl_ctx, key) != 1 ||
-        SSL_CTX_check_private_key(ctx->ssl_ctx) != 1) {
-        PEER_TLS_ERROR("the node credential does not match its certificate");
-        goto fail;
+    const char *failure =
+        ctx && key ? load_credential(ctx, key, node_name) : "cannot load the node credential";
+    EVP_PKEY_free(key);
+    if (failure) {
+        if (error)
+            snprintf(error, error_len, "%s", failure);
+        peer_tls_ctx_free(ctx);
+        return -1;
     }
 
     /* Both ends present a certificate: this is the mutual half. The verdict is
-     * still the caller's, from the key peer_tls_peer_key hands back. */
-    SSL_CTX_set_verify(
-        ctx->ssl_ctx, SSL_VERIFY_PEER | SSL_VERIFY_FAIL_IF_NO_PEER_CERT, peer_tls_verify);
+     * the caller's, from the key peer_tls_peer_key hands back. */
+    SSL_CTX_set_verify(ctx->ssl_ctx, SSL_VERIFY_PEER | SSL_VERIFY_FAIL_IF_NO_PEER_CERT,
+                       accept_self_signed);
 
     /* No resumption: a channel that reconnects agrees a new key rather than
      * reviving the one a previous incarnation used. */
     SSL_CTX_set_options(ctx->ssl_ctx, SSL_OP_NO_TICKET);
     SSL_CTX_set_session_cache_mode(ctx->ssl_ctx, SSL_SESS_CACHE_OFF);
     SSL_CTX_set_num_tickets(ctx->ssl_ctx, 0);
-
-    X509_free(cert);
-    EVP_PKEY_free(key);
     *out = ctx;
     return 0;
-
-fail:
-    if (cert)
-        X509_free(cert);
-
-    if (key)
-        EVP_PKEY_free(key);
-    if (ctx) {
-        if (ctx->ssl_ctx)
-            SSL_CTX_free(ctx->ssl_ctx);
-        OPENSSL_cleanse(ctx, sizeof(*ctx));
-        free(ctx);
-    }
-
-    return -1;
 }
 
 void peer_tls_ctx_free(struct peer_tls_ctx *ctx)
 {
     if (!ctx)
         return;
-
-    if (ctx->ssl_ctx)
-        SSL_CTX_free(ctx->ssl_ctx);
-    OPENSSL_cleanse(ctx, sizeof(*ctx));
+    SSL_CTX_free(ctx->ssl_ctx);
     free(ctx);
+}
+
+static int select_node_alpn(SSL *ssl, const unsigned char **out, unsigned char *len,
+                            const unsigned char *offered, unsigned offered_len, void *arg)
+{
+    (void)ssl;
+    (void)arg;
+    unsigned char *selected;
+    if (SSL_select_next_proto(&selected, len, NODE_H2_ALPN, NODE_H2_ALPN_LEN, offered,
+                              offered_len) != OPENSSL_NPN_NEGOTIATED)
+        return SSL_TLSEXT_ERR_ALERT_FATAL;
+    *out = selected;
+    return SSL_TLSEXT_ERR_OK;
+}
+
+int peer_tls_ctx_node_h2(struct peer_tls_ctx *ctx)
+{
+    ctx->node_h2 = 1;
+    SSL_CTX_set_alpn_select_cb(ctx->ssl_ctx, select_node_alpn, NULL);
+    return 0;
 }
 
 void peer_tls_ctx_public_key(const struct peer_tls_ctx *ctx, uint8_t key[32])
 {
-    if (ctx && key)
-        memcpy(key, ctx->public_key, sizeof(ctx->public_key));
+    memcpy(key, ctx->public_key, sizeof(ctx->public_key));
 }
+
+/* ---- Connection ------------------------------------------------------------ */
 
 int peer_tls_conn_new(struct peer_tls_ctx *ctx, int initiator, struct peer_tls_conn **out)
 {
-    if (!ctx || !out)
-        return -1;
-
-    *out = NULL;
     ERR_clear_error();
+    *out = NULL;
 
     struct peer_tls_conn *conn = calloc(1, sizeof(*conn));
     if (!conn)
         return -1;
-
     memcpy(conn->local_key, ctx->public_key, sizeof(conn->local_key));
     conn->node_h2 = ctx->node_h2;
     conn->ssl = SSL_new(ctx->ssl_ctx);
     conn->rbio = BIO_new(BIO_s_mem());
     conn->wbio = BIO_new(BIO_s_mem());
     if (!conn->ssl || !conn->rbio || !conn->wbio) {
-        if (conn->ssl)
-            SSL_free(conn->ssl);
-        if (conn->rbio)
-            BIO_free(conn->rbio);
-        if (conn->wbio)
-            BIO_free(conn->wbio);
-        free(conn);
+        BIO_free(conn->rbio);
+        BIO_free(conn->wbio);
+        peer_tls_conn_free(conn);
         return -1;
     }
 
@@ -248,7 +226,7 @@ int peer_tls_conn_new(struct peer_tls_ctx *ctx, int initiator, struct peer_tls_c
     BIO_set_mem_eof_return(conn->rbio, -1);
     SSL_set_bio(conn->ssl, conn->rbio, conn->wbio); /* ssl owns them now */
     if (initiator && ctx->node_h2 &&
-        SSL_set_alpn_protos(conn->ssl, node_alpn, sizeof(node_alpn)-1)) {
+        SSL_set_alpn_protos(conn->ssl, NODE_H2_ALPN, NODE_H2_ALPN_LEN)) {
         peer_tls_conn_free(conn);
         return -1;
     }
@@ -257,9 +235,7 @@ int peer_tls_conn_new(struct peer_tls_ctx *ctx, int initiator, struct peer_tls_c
         SSL_set_connect_state(conn->ssl);
     else
         SSL_set_accept_state(conn->ssl);
-
     *out = conn;
-
     return 0;
 }
 
@@ -267,17 +243,14 @@ void peer_tls_conn_free(struct peer_tls_conn *conn)
 {
     if (!conn)
         return;
-
-    if (conn->ssl)
-        SSL_free(conn->ssl); /* frees both BIOs */
-    OPENSSL_cleanse(conn, sizeof(*conn));
+    SSL_free(conn->ssl); /* frees both BIOs */
     free(conn);
 }
 
 /* The peer's key is read once, when the handshake completes. A certificate
  * that cannot yield a raw Ed25519 key is a fault rather than a refusal: the
  * caller has nothing to pin, so there is no decision left to make. */
-static int peer_tls_capture_key(struct peer_tls_conn *conn)
+static int capture_peer_key(struct peer_tls_conn *conn)
 {
     X509 *cert = SSL_get1_peer_certificate(conn->ssl);
     if (!cert)
@@ -293,47 +266,34 @@ static int peer_tls_capture_key(struct peer_tls_conn *conn)
     return ok ? 0 : -1;
 }
 
+static int is_node_h2_selected(const struct peer_tls_conn *conn)
+{
+    const unsigned char *selected;
+    unsigned int len;
+    SSL_get0_alpn_selected(conn->ssl, &selected, &len);
+    return len == NODE_H2_ALPN[0] && !memcmp(selected, NODE_H2_ALPN + 1, len);
+}
+
 int peer_tls_handshake(struct peer_tls_conn *conn)
 {
-    if (!conn || conn->faulted)
+    if (peer_tls_faulted(conn))
         return -1;
     if (conn->established)
         return 1;
 
     ERR_clear_error();
-
     int rc = SSL_do_handshake(conn->ssl);
-    if (rc == 1) {
-        if (conn->node_h2) {
-            const unsigned char *selected;
-            unsigned int length;
-            SSL_get0_alpn_selected(conn->ssl, &selected, &length);
-            if (length != sizeof(node_alpn)-2 || memcmp(selected, node_alpn+1, length)) {
-                conn->faulted = 1;
-                return -1;
-            }
-        }
-        if (peer_tls_capture_key(conn) != 0) {
-            conn->faulted = 1;
-            return -1;
-        }
-
-        conn->established = 1;
-        return 1;
-    }
-
-    int err = SSL_get_error(conn->ssl, rc);
-    if (err == SSL_ERROR_WANT_READ || err == SSL_ERROR_WANT_WRITE)
-        return 0;
-
-    conn->faulted = 1;
-
-    return -1;
+    if (rc != 1)
+        return is_waiting(conn, rc) ? 0 : fault(conn);
+    if ((conn->node_h2 && !is_node_h2_selected(conn)) || capture_peer_key(conn))
+        return fault(conn);
+    conn->established = 1;
+    return 1;
 }
 
 int peer_tls_established(const struct peer_tls_conn *conn)
 {
-    return conn && conn->established && !conn->faulted;
+    return !peer_tls_faulted(conn) && conn->established;
 }
 
 int peer_tls_faulted(const struct peer_tls_conn *conn)
@@ -343,153 +303,96 @@ int peer_tls_faulted(const struct peer_tls_conn *conn)
 
 int peer_tls_peer_key(const struct peer_tls_conn *conn, uint8_t key[32])
 {
-    if (!conn || !key || !conn->established || conn->faulted)
+    if (!peer_tls_established(conn))
         return -1;
-
     memcpy(key, conn->peer_key, sizeof(conn->peer_key));
-    return 0;
-}
-
-int peer_tls_pin(struct peer_tls_conn *conn, const uint8_t expected[32])
-{
-    if (!peer_tls_established(conn) || !expected)
-        return -1;
-    if (CRYPTO_memcmp(conn->peer_key, expected, 32) != 0) {
-        conn->faulted = 1;
-        conn->pinned = 0;
-        return -1;
-    }
-
-    conn->pinned = 1;
-
     return 0;
 }
 
 int peer_tls_local_key(const struct peer_tls_conn *conn, uint8_t key[32])
 {
-    if (!conn || conn->faulted || !key)
+    if (peer_tls_faulted(conn))
         return -1;
-
-    memcpy(key, conn->local_key, 32);
+    memcpy(key, conn->local_key, sizeof(conn->local_key));
     return 0;
 }
 
-int peer_tls_export_ipsec(struct peer_tls_conn *conn,
-                          const void *context,
-                          size_t context_len,
-                          uint8_t out[20])
+int peer_tls_pin(struct peer_tls_conn *conn, const uint8_t expected[32])
 {
-    static const char label[] = "EXPORTER-DPUmesh-IPsec-v1";
-    if (!out)
+    if (!peer_tls_established(conn))
         return -1;
-
-    /* Derive into a temporary so failure cannot expose partial key material. */
-    uint8_t material[20] = {0};
-    int ok = peer_tls_established(conn) && conn->pinned && context && context_len > 0 &&
-             context_len <= PEER_TLS_IPSEC_CONTEXT_MAX;
-    if (ok) {
-        ERR_clear_error();
-        ok = SSL_export_keying_material(conn->ssl,
-                                        material,
-                                        sizeof(material),
-                                        label,
-                                        sizeof(label) - 1,
-                                        context,
-                                        context_len,
-                                        1) == 1;
-    }
-    if (ok)
-        memcpy(out, material, sizeof(material));
-    else
-        OPENSSL_cleanse(out, sizeof(material));
-
-    OPENSSL_cleanse(material, sizeof(material));
-
-    return ok ? 0 : -1;
+    if (CRYPTO_memcmp(conn->peer_key, expected, sizeof(conn->peer_key)))
+        return fault(conn);
+    conn->pinned = 1;
+    return 0;
 }
+
+int peer_tls_export_ipsec(struct peer_tls_conn *conn, const void *context, size_t context_len,
+                          uint8_t out[PEER_TLS_IPSEC_MATERIAL_LEN])
+{
+    static const char LABEL[] = "EXPORTER-DPUmesh-IPsec-v1";
+    if (peer_tls_established(conn) && conn->pinned && context_len > 0 &&
+        context_len <= PEER_TLS_IPSEC_CONTEXT_MAX) {
+        ERR_clear_error();
+        if (SSL_export_keying_material(conn->ssl, out, PEER_TLS_IPSEC_MATERIAL_LEN, LABEL,
+                                       sizeof(LABEL) - 1, context, context_len, 1) == 1)
+            return 0;
+    }
+    OPENSSL_cleanse(out, PEER_TLS_IPSEC_MATERIAL_LEN);
+    return -1;
+}
+
+/* ---- Bytes ------------------------------------------------------------------ */
 
 int peer_tls_write(struct peer_tls_conn *conn, const void *buf, size_t len)
 {
-    if (!conn || conn->faulted || !conn->established || !buf || len == 0 || len > INT_MAX)
+    if (!peer_tls_established(conn) || len == 0 || len > INT_MAX)
         return -1;
-
     ERR_clear_error();
-
-    if (SSL_write(conn->ssl, buf, (int)len) == (int)len)
-        return 0;
-
-    conn->faulted = 1;
-
-    return -1;
+    return SSL_write(conn->ssl, buf, (int)len) == (int)len ? 0 : fault(conn);
 }
 
 long peer_tls_read(struct peer_tls_conn *conn, void *buf, size_t cap)
 {
-    if (!conn || conn->faulted)
+    if (peer_tls_faulted(conn))
         return -1;
-    if (!conn->established || !buf || cap == 0)
+    if (!conn->established || cap == 0)
         return 0;
 
-    if (cap > INT_MAX)
-        cap = INT_MAX;
     ERR_clear_error();
-
-    int got = SSL_read(conn->ssl, buf, (int)cap);
+    int got = SSL_read(conn->ssl, buf, cap > INT_MAX ? INT_MAX : (int)cap);
     if (got > 0)
         return got;
-
-    int err = SSL_get_error(conn->ssl, got);
-    if (err == SSL_ERROR_WANT_READ || err == SSL_ERROR_WANT_WRITE)
-        return 0;
-
-    /* A clean close is a fault too: the seam surfaces a lost peer as a lost
+    /* A clean close is a fault too: the caller sees a lost peer as a lost
      * channel, and there is no half-open state above this. */
-    conn->faulted = 1;
-
-    return -1;
+    return is_waiting(conn, got) ? 0 : fault(conn);
 }
 
 long peer_tls_out(struct peer_tls_conn *conn, void *buf, size_t cap)
 {
-    if (!conn || conn->faulted)
+    if (peer_tls_faulted(conn))
         return -1;
-    if (!buf || cap == 0)
-        return 0;
-
-    if (cap > INT_MAX)
-        cap = INT_MAX;
-
-    int got = BIO_read(conn->wbio, buf, (int)cap);
+    int got = BIO_read(conn->wbio, buf, cap > INT_MAX ? INT_MAX : (int)cap);
     return got > 0 ? got : 0;
-}
-
-size_t peer_tls_out_pending(struct peer_tls_conn *conn)
-{
-    if (!conn || conn->faulted)
-        return 0;
-
-    long pending = BIO_pending(conn->wbio);
-    return pending > 0 ? (size_t)pending : 0;
 }
 
 int peer_tls_in(struct peer_tls_conn *conn, const void *buf, size_t len)
 {
-    if (!conn || conn->faulted)
+    if (peer_tls_faulted(conn))
         return -1;
-    if (!buf || len == 0)
-        return 0;
-    if (len > INT_MAX || BIO_write(conn->rbio, buf, (int)len) != (int)len) {
-        conn->faulted = 1;
-        return -1;
-    }
-
+    if (len > INT_MAX || BIO_write(conn->rbio, buf, (int)len) != (int)len)
+        return fault(conn);
     return 0;
+}
+
+size_t peer_tls_out_pending(struct peer_tls_conn *conn)
+{
+    return peer_tls_faulted(conn) ? 0 : BIO_ctrl_pending(conn->wbio);
 }
 
 size_t peer_tls_in_pending(struct peer_tls_conn *conn)
 {
-    if (!conn || conn->faulted)
+    if (peer_tls_faulted(conn))
         return 0;
-
     return BIO_ctrl_pending(conn->rbio) + (size_t)SSL_pending(conn->ssl);
 }

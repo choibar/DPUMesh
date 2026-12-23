@@ -1,46 +1,23 @@
 #ifndef DPUMESH_GRPC_DMESH_ENDPOINT_H
 #define DPUMESH_GRPC_DMESH_ENDPOINT_H
 
-#include <cstddef>
-#include <cstdint>
 #include <memory>
 
 #include <grpc/event_engine/event_engine.h>
 #include <grpc/event_engine/memory_allocator.h>
 
-#include "absl/functional/function_ref.h"
+#include "absl/functional/any_invocable.h"
 #include "absl/status/status.h"
-#include "absl/types/span.h"
 #include "endpoint_transport.h"
 #include "executor.h"
 
 namespace dpumesh::grpc {
 
-class DmeshEndpointState;
-
-// A reactor locks a weak reference to this object for each QP event. A driver
-// already locked by the reactor keeps the shared endpoint state valid for that
-// event, while the public destructor still transitions it to closing immediately.
-class DmeshEndpointDriver final : public ConnectionSink {
- public:
-  explicit DmeshEndpointDriver(std::shared_ptr<DmeshEndpointState> state);
-
-  // Copies `length` bytes into one gRPC slice: one slice, one endpoint lock,
-  // one queue entry per reactor run.
-  using ConnectionSink::OnIncomingData;
-  ReceiveOutcome OnIncomingData(
-      size_t length, absl::FunctionRef<void(uint8_t*)> fill) override;
-  // Adopts the buffer as a gRPC slice, without a copy.
-  ReceiveOutcome OnIncomingBuffer(uint8_t* data, size_t length,
-                                  void (*release)(void*), void* arg) override;
-  void OnWritable() override;
-  void OnRemoteEof() override;
-  void OnTransportError(absl::Status status) override;
-
- private:
-  std::shared_ptr<DmeshEndpointState> state_;
-};
-
+// One DPUmesh connection as a gRPC EventEngine endpoint. Read and write
+// completions run on the thread that finishes the operation: the writer, or
+// the reactor that delivers the event. The callback executor carries only the
+// failures raised by Read()/Write() themselves, by EOF, by a transport error
+// and by destruction.
 class DmeshEndpoint final
     : public grpc_event_engine::experimental::EventEngine::Endpoint {
  public:
@@ -48,8 +25,6 @@ class DmeshEndpoint final
   using MemoryAllocator = grpc_event_engine::experimental::MemoryAllocator;
   using SliceBuffer = grpc_event_engine::experimental::SliceBuffer;
 
-  // Shares ownership of the executor for as long as the endpoint or a retained
-  // driver can schedule on it.
   DmeshEndpoint(std::unique_ptr<EndpointTransport> transport,
                 std::shared_ptr<Executor> callback_executor,
                 MemoryAllocator allocator,
@@ -60,8 +35,8 @@ class DmeshEndpoint final
   DmeshEndpoint(const DmeshEndpoint&) = delete;
   DmeshEndpoint& operator=(const DmeshEndpoint&) = delete;
 
-  bool Read(absl::AnyInvocable<void(absl::Status)> on_read,
-            SliceBuffer* buffer, ReadArgs args) override;
+  bool Read(absl::AnyInvocable<void(absl::Status)> on_read, SliceBuffer* buffer,
+            ReadArgs args) override;
   bool Write(absl::AnyInvocable<void(absl::Status)> on_writable,
              SliceBuffer* data, WriteArgs args) override;
 
@@ -69,14 +44,17 @@ class DmeshEndpoint final
   const EventEngine::ResolvedAddress& GetLocalAddress() const override;
   std::shared_ptr<TelemetryInfo> GetTelemetryInfo() const override;
 
-  std::shared_ptr<DmeshEndpointDriver> driver() const { return driver_; }
-
  private:
-  std::shared_ptr<DmeshEndpointState> state_;
-  std::shared_ptr<DmeshEndpointDriver> driver_;
-  EventEngine::ResolvedAddress peer_address_;
-  EventEngine::ResolvedAddress local_address_;
+  class State;
+
+  const std::shared_ptr<State> state_;
+  const EventEngine::ResolvedAddress peer_address_;
+  const EventEngine::ResolvedAddress local_address_;
 };
+
+// Exact-size malloc slices under no memory quota, for endpoints gRPC hands no
+// allocator.
+grpc_event_engine::experimental::MemoryAllocator MakeUnlimitedAllocator();
 
 }  // namespace dpumesh::grpc
 

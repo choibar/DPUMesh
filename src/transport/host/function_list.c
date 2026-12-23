@@ -12,25 +12,28 @@
 
 int main(void)
 {
-	struct doca_devinfo **list;
-	uint32_t count = 0;
+    struct doca_devinfo **list;
+    uint32_t count = 0;
 
-	if (doca_devinfo_create_list(&list, &count) != DOCA_SUCCESS) {
-		fprintf(stderr, "dpumesh-functions: no DOCA devices\n");
-		return 1;
-	}
-	for (uint32_t i = 0; i < count; i++) {
-		char ibdev[DOCA_DEVINFO_IBDEV_NAME_SIZE] = "";
-		enum doca_pci_func_type type;
-		uint16_t vhca;
+    if (doca_devinfo_create_list(&list, &count) != DOCA_SUCCESS) {
+        fprintf(stderr, "dpumesh-functions: no DOCA devices\n");
+        return 1;
+    }
+    for (uint32_t i = 0; i < count; i++) {
+        char ibdev[DOCA_DEVINFO_IBDEV_NAME_SIZE] = "";
+        enum doca_pci_func_type type;
+        uint16_t vhca;
 
-		if (doca_devinfo_get_ibdev_name(list[i], ibdev, sizeof(ibdev)) != DOCA_SUCCESS ||
-		    doca_devinfo_get_pci_func_type(list[i], &type) != DOCA_SUCCESS ||
-		    doca_devinfo_get_vhca_id(list[i], &vhca) != DOCA_SUCCESS)
-			continue;
-		printf("%s %s %u\n", ibdev,
-		       type == DOCA_PCI_FUNC_TYPE_SF ? "sf" : type == DOCA_PCI_FUNC_TYPE_VF ? "vf" : "pf", vhca);
-	}
-	doca_devinfo_destroy_list(list);
-	return 0;
+        if (doca_devinfo_get_ibdev_name(list[i], ibdev, sizeof(ibdev)) != DOCA_SUCCESS ||
+            doca_devinfo_get_pci_func_type(list[i], &type) != DOCA_SUCCESS ||
+            doca_devinfo_get_vhca_id(list[i], &vhca) != DOCA_SUCCESS)
+            continue;
+        printf("%s %s %u\n", ibdev,
+               type == DOCA_PCI_FUNC_TYPE_SF   ? "sf"
+               : type == DOCA_PCI_FUNC_TYPE_VF ? "vf"
+                                               : "pf",
+               vhca);
+    }
+    doca_devinfo_destroy_list(list);
+    return 0;
 }

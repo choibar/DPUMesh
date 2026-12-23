@@ -1,5 +1,5 @@
 #include "peer_config.h"
-#include "../common/dpa_runtime.h"
+#include "../dpu/dpa_runtime.h"
 #include "peer_dpa_owner.h"
 #include "peer_dpa_abi.h"
 #include "peer_write_imm_dpa.h"

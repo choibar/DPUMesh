@@ -1,4 +1,3 @@
-#define _GNU_SOURCE
 #include "peer_imm_native.h"
 #include "peer_write_imm_dpa.h"
 #include <doca_ctx.h>

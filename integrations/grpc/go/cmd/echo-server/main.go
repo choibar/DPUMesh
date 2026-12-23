@@ -1,11 +1,10 @@
-// gRPC echo (health) server listening ON THE DMA CHANNEL: it registers itself
-// with the DPU proxy as the backend for its DPUMESH_SERVICE target, and serves
-// h2 connections the proxy opens through the channel.
+// echo-server serves the standard gRPC health RPC, for service "echo", on the
+// DPUMesh streams the DPU routes to this process (DPUMESH_SERVICE, or
+// DPUMESH_PORT on the Pod IP).
 package main
 
 import (
 	"log"
-	"os"
 	"time"
 
 	"google.golang.org/grpc"
@@ -16,19 +15,17 @@ import (
 )
 
 func main() {
-
-	lis, err := dmeshgo.ListenService()
+	listener, err := dmeshgo.ListenService()
 	if err != nil {
 		log.Fatalf("dmesh listen: %v", err)
 	}
-	log.Printf("echo-server: backend channel registered for %s (configured DPUMESH_SERVER)", os.Getenv("DPUMESH_SERVICE"))
+	log.Printf("echo-server: serving %s", listener.Addr())
 
-	s := grpc.NewServer(grpc.ConnectionTimeout(24 * time.Hour))
-	h := health.NewServer()
-	h.SetServingStatus("echo", healthpb.HealthCheckResponse_SERVING)
-	healthpb.RegisterHealthServer(s, h)
-
-	if err := s.Serve(lis); err != nil {
+	server := grpc.NewServer(grpc.ConnectionTimeout(24 * time.Hour))
+	status := health.NewServer()
+	status.SetServingStatus("echo", healthpb.HealthCheckResponse_SERVING)
+	healthpb.RegisterHealthServer(server, status)
+	if err := server.Serve(listener); err != nil {
 		log.Fatalf("serve: %v", err)
 	}
 }

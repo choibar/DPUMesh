@@ -10,14 +10,13 @@ import io.netty.channel.ChannelOutboundBuffer;
 import io.netty.channel.ChannelPromise;
 import io.netty.channel.DefaultChannelConfig;
 import io.netty.channel.EventLoop;
-import io.netty.util.ReferenceCountUtil;
 import java.io.IOException;
 import java.net.SocketAddress;
 import java.nio.ByteBuffer;
 import java.nio.channels.ClosedChannelException;
 import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.concurrent.RejectedExecutionException;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
@@ -33,23 +32,26 @@ public final class DpumeshChannel extends AbstractChannel {
   private static final long HOLD_BYTES = 1 << 20;
 
   private final DefaultChannelConfig config = new StreamConfig(this);
-  // Reused by doWrite: the native write copies it before returning.
-  private byte[] gathered = new byte[0];
   private volatile boolean open = true;
   private volatile boolean active;
-  private SocketAddress local;
-  private SocketAddress remote;
+  private volatile SocketAddress local;
+  private volatile SocketAddress remote;
 
   // Event loop only.
-  private long unbound; // an accepted stream, bound once registered
-  private long stream; // the bound stream; 0 once ended
+  private long accepted; // an accepted stream, until registration binds it
+  private long stream; // the bound stream; 0 before and after
   private final ArrayDeque<ByteBuf> inbound = new ArrayDeque<>();
   private boolean readPending;
   private boolean eofPending;
   private boolean writePending;
+  // gather()'s result: the first gatheredLength bytes of `gathered`, which the
+  // native write copies before it returns. gatheredBuffers is its workspace.
+  private byte[] gathered = new byte[0];
+  private int gatheredLength;
+  private final ArrayList<ByteBuf> gatheredBuffers = new ArrayList<>();
 
-  private final AtomicLong queued = new AtomicLong();
-  private final AtomicBoolean held = new AtomicBoolean();
+  private final AtomicLong inboundBytes = new AtomicLong();
+  private volatile boolean creditHeld;
 
   /** A client channel, for {@code NettyChannelBuilder.channelType}. */
   public DpumeshChannel() {
@@ -58,7 +60,7 @@ public final class DpumeshChannel extends AbstractChannel {
 
   DpumeshChannel(Channel parent, long accepted, SocketAddress local) {
     super(parent);
-    this.unbound = accepted;
+    this.accepted = accepted;
     this.local = local;
     this.active = true;
   }
@@ -104,164 +106,138 @@ public final class DpumeshChannel extends AbstractChannel {
   }
 
   @Override
-  protected void doRegister() throws Exception {
-    if (unbound != 0) {
-      long accepted = unbound;
-      unbound = 0;
-      attach(accepted);
-    }
+  protected void doRegister() throws IOException {
+    if (accepted == 0) return;
+    long handle = accepted;
+    accepted = 0;
+    stream = NativeBridge.bindStream(handle, new Sink());
   }
 
   @Override
-  protected void doBind(SocketAddress address) throws Exception {
+  protected void doBind(SocketAddress address) {
     throw new UnsupportedOperationException("a DPUMesh stream has no local address to bind");
   }
 
   @Override
-  protected void doDisconnect() throws Exception {
+  protected void doDisconnect() {
     doClose();
   }
 
   @Override
-  protected void doClose() throws Exception {
+  protected void doClose() {
     open = false;
     active = false;
-    if (unbound != 0) {
-      NativeBridge.nativeAbortUnbound(unbound);
-      unbound = 0;
+    if (accepted != 0) {
+      NativeBridge.abortUnbound(accepted);
+      accepted = 0;
     }
-    end(false);
-    ByteBuf buffer;
-    while ((buffer = inbound.poll()) != null) {
-      queued.addAndGet(-buffer.readableBytes());
-      ReferenceCountUtil.release(buffer);
+    if (stream != 0) {
+      long closing = stream;
+      stream = 0;
+      NativeBridge.closeStream(closing);
     }
+    inbound.forEach(ByteBuf::release);
+    inbound.clear();
   }
 
   @Override
-  protected void doBeginRead() throws Exception {
+  protected void doBeginRead() {
     readPending = true;
-    drain();
+    drainInbound();
   }
 
   @Override
-  protected void doWrite(ChannelOutboundBuffer in) throws Exception {
+  protected void doWrite(ChannelOutboundBuffer outbound) throws Exception {
     if (stream == 0) throw new ClosedChannelException();
     while (true) {
-      // Frames flushed together go out in one write. The native library holds
-      // a partial unit written while an earlier one is in flight until its
-      // tail deadline, so a frame written separately after the first would
-      // wait for it.
-      if (in.size() > 1) {
-        int gatheredBytes = gather(in);
-        if (gatheredBytes > 0) {
-          int n = NativeBridge.nativeWriteArray(stream, gathered, 0, gatheredBytes);
-          if (n > 0) {
-            in.removeBytes(n);
-            continue;
-          } else if (n == -NativeBridge.EAGAIN) {
-            writePending = true; // flushed again on the stream's writable event
-            return;
-          }
-          throw new IOException("DPUMesh write failed: errno " + -n);
+      int written;
+      if (gather(outbound)) {
+        written = NativeBridge.writeArray(stream, gathered, 0, gatheredLength);
+      } else {
+        Object message = outbound.current();
+        if (message == null) return;
+        if (!(message instanceof ByteBuf)) {
+          outbound.remove(new UnsupportedOperationException("DPUMesh writes only ByteBuf"));
+          continue;
         }
+        ByteBuf buffer = (ByteBuf) message;
+        if (!buffer.isReadable()) {
+          outbound.remove();
+          continue;
+        }
+        written = write(buffer);
       }
-      Object message = in.current();
-      if (message == null) return;
-      if (!(message instanceof ByteBuf)) {
-        in.remove(new UnsupportedOperationException("DPUMesh writes only ByteBuf"));
-        continue;
-      }
-      ByteBuf buffer = (ByteBuf) message;
-      if (!buffer.isReadable()) {
-        in.remove();
-        continue;
-      }
-      int n = write(buffer);
-      if (n > 0) {
-        in.removeBytes(n);
-      } else if (n == -NativeBridge.EAGAIN) {
+      if (written == -NativeBridge.EAGAIN) {
         writePending = true; // flushed again on the stream's writable event
         return;
-      } else {
-        throw new IOException("DPUMesh write failed: errno " + -n);
       }
+      if (written < 0) throw new IOException("DPUMesh write failed: errno " + -written);
+      outbound.removeBytes(written);
     }
   }
 
   // Copies the leading flushed ByteBufs that fit in one native post into
-  // `gathered`; returns their byte count, or 0 when fewer than two fit.
-  private int gather(ChannelOutboundBuffer in) throws Exception {
+  // `gathered`, so frames flushed together take one post; false when fewer
+  // than two fit.
+  private boolean gather(ChannelOutboundBuffer outbound) throws Exception {
+    if (outbound.size() < 2) return false;
     int limit = NativeBridge.postMax();
-    int[] total = {0};
-    int[] count = {0};
-    in.forEachFlushedMessage(message -> {
+    gatheredLength = 0;
+    outbound.forEachFlushedMessage(message -> {
       if (!(message instanceof ByteBuf)) return false;
-      int readable = ((ByteBuf) message).readableBytes();
-      if (total[0] + readable > limit) return false;
-      total[0] += readable;
-      count[0]++;
+      ByteBuf buffer = (ByteBuf) message;
+      if (gatheredLength + buffer.readableBytes() > limit) return false;
+      gatheredBuffers.add(buffer);
+      gatheredLength += buffer.readableBytes();
       return true;
     });
-    if (count[0] < 2 || total[0] == 0) return 0;
-    if (gathered.length < total[0]) gathered = new byte[limit];
-    int[] at = {0};
-    int[] left = {count[0]};
-    in.forEachFlushedMessage(message -> {
-      ByteBuf buffer = (ByteBuf) message;
-      int readable = buffer.readableBytes();
-      buffer.getBytes(buffer.readerIndex(), gathered, at[0], readable);
-      at[0] += readable;
-      return --left[0] > 0;
-    });
-    return total[0];
+    boolean gathers = gatheredBuffers.size() > 1 && gatheredLength > 0;
+    if (gathers) {
+      if (gathered.length < gatheredLength) gathered = new byte[limit];
+      int offset = 0;
+      for (ByteBuf buffer : gatheredBuffers) {
+        int length = buffer.readableBytes();
+        buffer.getBytes(buffer.readerIndex(), gathered, offset, length);
+        offset += length;
+      }
+    }
+    gatheredBuffers.clear();
+    return gathers;
   }
 
-  // Posts the start of `buffer`; returns the count accepted or -errno.
+  // Writes the start of `buffer`; returns the count accepted or a negative
+  // errno value.
   private int write(ByteBuf buffer) {
     int index = buffer.readerIndex();
-    int readable = buffer.readableBytes();
+    int length = buffer.readableBytes();
     if (buffer.hasArray()) {
-      return NativeBridge.nativeWriteArray(
-          stream, buffer.array(), buffer.arrayOffset() + index, readable);
+      return NativeBridge.writeArray(stream, buffer.array(), buffer.arrayOffset() + index, length);
     }
-    ByteBuffer part =
-        buffer.nioBufferCount() == 1
-            ? buffer.internalNioBuffer(index, readable)
-            : buffer.nioBuffers(index, readable)[0];
+    ByteBuffer part = buffer.nioBufferCount() == 1
+        ? buffer.internalNioBuffer(index, length)
+        : buffer.nioBuffers(index, length)[0];
     if (part.isDirect()) {
-      return NativeBridge.nativeWriteDirect(stream, part, part.position(), part.remaining());
+      return NativeBridge.writeDirect(stream, part, part.position(), part.remaining());
     }
-    return NativeBridge.nativeWriteArray(
+    return NativeBridge.writeArray(
         stream, part.array(), part.arrayOffset() + part.position(), part.remaining());
-  }
-
-  private void attach(long accepted) throws IOException {
-    stream = NativeBridge.nativeBind(accepted, new Sink());
-  }
-
-  private void end(boolean abort) {
-    if (stream == 0) return;
-    long ending = stream;
-    stream = 0;
-    NativeBridge.nativeEnd(ending, abort);
   }
 
   // Delivers queued inbound bytes while a read is pending, then the end of
   // input once they are all delivered.
-  private void drain() {
+  private void drainInbound() {
     if (readPending && !inbound.isEmpty()) {
       if (!config.isAutoRead()) readPending = false;
       ByteBuf buffer;
       while ((buffer = inbound.poll()) != null) {
-        queued.addAndGet(-buffer.readableBytes());
+        inboundBytes.addAndGet(-buffer.readableBytes());
         pipeline().fireChannelRead(buffer);
       }
       pipeline().fireChannelReadComplete();
     }
-    if (held.get() && queued.get() < HOLD_BYTES / 2 && stream != 0) {
-      held.set(false);
-      NativeBridge.nativeResume(stream);
+    if (creditHeld && inboundBytes.get() < HOLD_BYTES / 2 && stream != 0) {
+      creditHeld = false;
+      NativeBridge.resumeReceive(stream);
     }
     if (eofPending && inbound.isEmpty()) {
       eofPending = false;
@@ -269,65 +245,70 @@ public final class DpumeshChannel extends AbstractChannel {
     }
   }
 
-  private void onEventLoop(Runnable task) {
+  // Runs `task` on the event loop; false when the loop is gone, and with it
+  // everything the task would touch.
+  private boolean onEventLoop(Runnable task) {
     try {
       eventLoop().execute(task);
+      return true;
     } catch (RejectedExecutionException e) {
-      // The event loop is gone; so is everything the task would touch.
+      return false;
     }
   }
 
   // Accepts and ignores the TCP options gRPC sets: a DPUMesh stream has no
   // TCP socket.
-  static final class StreamConfig extends DefaultChannelConfig {
+  private static final class StreamConfig extends DefaultChannelConfig {
     StreamConfig(Channel channel) {
       super(channel);
     }
 
     @Override
     public <T> boolean setOption(ChannelOption<T> option, T value) {
-      if (option == ChannelOption.SO_KEEPALIVE || option == ChannelOption.TCP_NODELAY) {
-        return true;
-      }
+      if (option == ChannelOption.SO_KEEPALIVE || option == ChannelOption.TCP_NODELAY) return true;
       return super.setOption(option, value);
     }
   }
 
   private final class DpumeshUnsafe extends AbstractUnsafe {
     @Override
-    public void connect(SocketAddress remoteAddress, SocketAddress localAddress, ChannelPromise promise) {
+    public void connect(SocketAddress address, SocketAddress localAddress, ChannelPromise promise) {
       if (!promise.setUncancellable() || !ensureOpen(promise)) return;
-      if (!(remoteAddress instanceof DpumeshAddress)) {
-        promise.setFailure(new IllegalArgumentException(remoteAddress + " is not a DpumeshAddress"));
+      if (!(address instanceof DpumeshAddress)) {
+        promise.setFailure(new IllegalArgumentException(address + " is not a DpumeshAddress"));
         return;
       }
-      NativeBridge.connect(((DpumeshAddress) remoteAddress).service())
-          .whenComplete(
-              (connected, error) ->
-                  onEventLoop(
-                      () -> {
-                        if (error != null) {
-                          promise.tryFailure(error);
-                          close(voidPromise());
-                          return;
-                        }
-                        if (!isOpen()) {
-                          NativeBridge.nativeAbortUnbound(connected);
-                          promise.tryFailure(new ClosedChannelException());
-                          return;
-                        }
-                        try {
-                          attach(connected);
-                        } catch (IOException e) {
-                          promise.tryFailure(e);
-                          close(voidPromise());
-                          return;
-                        }
-                        remote = remoteAddress;
-                        local = remoteAddress;
-                        active = true;
-                        if (promise.trySuccess()) pipeline().fireChannelActive();
-                      }));
+      NativeBridge.connect(((DpumeshAddress) address).service())
+          .whenComplete((handle, error) ->
+              onEventLoop(() -> finishConnect(handle, error, address, promise)));
+    }
+
+    private void finishConnect(
+        Long handle, Throwable error, SocketAddress address, ChannelPromise promise) {
+      if (error != null) {
+        failConnect(error, promise);
+        return;
+      }
+      if (!isOpen()) {
+        NativeBridge.abortUnbound(handle);
+        promise.tryFailure(new ClosedChannelException());
+        return;
+      }
+      try {
+        stream = NativeBridge.bindStream(handle, new Sink());
+      } catch (IOException e) {
+        failConnect(e, promise);
+        return;
+      }
+      remote = address;
+      local = address;
+      active = true;
+      if (promise.trySuccess()) pipeline().fireChannelActive();
+    }
+
+    private void failConnect(Throwable error, ChannelPromise promise) {
+      promise.tryFailure(error);
+      close(voidPromise());
     }
 
     void flushAgain() {
@@ -337,71 +318,57 @@ public final class DpumeshChannel extends AbstractChannel {
 
   // The stream's native events, on the runtime's reactor thread.
   private final class Sink implements NativeBridge.StreamSink {
-    private ByteBuf allocating;
+    private ByteBuf receiving;
 
     @Override
-    public ByteBuffer allocate(int len) {
-      allocating = config.getAllocator().directBuffer(len);
-      return allocating.nioBuffer(0, len);
+    public ByteBuffer allocate(int length) {
+      receiving = config.getAllocator().directBuffer(length);
+      return receiving.nioBuffer(0, length);
     }
 
     @Override
-    public boolean received(int len) {
-      ByteBuf buffer = allocating;
-      allocating = null;
-      buffer.writerIndex(len);
-      boolean hold = queued.addAndGet(len) > HOLD_BYTES;
-      if (hold) held.set(true);
-      try {
-        eventLoop()
-            .execute(
-                () -> {
-                  if (!open) {
-                    queued.addAndGet(-buffer.readableBytes());
-                    buffer.release();
-                    return;
-                  }
-                  inbound.add(buffer);
-                  drain();
-                });
-      } catch (RejectedExecutionException e) {
-        buffer.release();
-        return false;
-      }
-      return hold;
+    public boolean received(int length) {
+      ByteBuf buffer = receiving;
+      receiving = null;
+      buffer.writerIndex(length);
+      boolean hold = inboundBytes.addAndGet(length) > HOLD_BYTES;
+      if (hold) creditHeld = true;
+      boolean queued = onEventLoop(() -> {
+        if (!open) {
+          buffer.release();
+          return;
+        }
+        inbound.add(buffer);
+        drainInbound();
+      });
+      if (!queued) buffer.release();
+      return queued && hold;
     }
 
     @Override
     public void writable() {
-      onEventLoop(
-          () -> {
-            if (!writePending) return;
-            writePending = false;
-            ((DpumeshUnsafe) unsafe()).flushAgain();
-          });
+      onEventLoop(() -> {
+        if (!writePending) return;
+        writePending = false;
+        ((DpumeshUnsafe) unsafe()).flushAgain();
+      });
     }
 
     @Override
     public void eof() {
-      onEventLoop(
-          () -> {
-            eofPending = true;
-            drain();
-          });
+      onEventLoop(() -> {
+        eofPending = true;
+        drainInbound();
+      });
     }
 
     @Override
-    public void error(int err, String message) {
-      onEventLoop(
-          () -> {
-            pipeline()
-                .fireExceptionCaught(
-                    new IOException("DPUMesh stream failed: " + message + " (errno " + err + ")"));
-            unsafe().close(unsafe().voidPromise());
-          });
+    public void error(int errno, String message) {
+      onEventLoop(() -> {
+        pipeline().fireExceptionCaught(
+            new IOException("DPUMesh stream failed: " + message + " (errno " + errno + ")"));
+        unsafe().close(unsafe().voidPromise());
+      });
     }
-
-    @Override
-    public void released() {}
   }
 }

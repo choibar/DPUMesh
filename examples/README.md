@@ -19,13 +19,21 @@ build/bin/hello_dpumesh hello-dpumesh:9095 hello      # another configured proce
 
 ## POSIX preload
 
-`preload/tcp_echo.c` and `preload/tcp_client.c` are ordinary socket programs.
-Under `LD_PRELOAD` the shim carries the client's connections to the targets in
-`DPUMESH_TARGETS` over the transport; the server also sets `DPUMESH_PORT` to
-its listening port.
+Under `LD_PRELOAD` the shim carries an ordinary socket program's connections to
+the targets in `DPUMESH_TARGETS` over the transport; a server also sets
+`DPUMESH_PORT` to its listening port. The proxy opens connections to a server
+for HTTP/2 only, so both ends speak it:
 
 ```sh
-LD_PRELOAD=build/lib/libdpumesh_preload.so DPUMESH_SERVICE=hello-dpumesh:9095 DPUMESH_PORT=9095 build/bin/tcp_echo 9095
+LD_PRELOAD=build/lib/libdpumesh_preload.so DPUMESH_SERVICE=hello-dpumesh:9095 DPUMESH_PORT=9095 nghttpd --no-tls 9095
+LD_PRELOAD=build/lib/libdpumesh_preload.so DPUMESH_TARGETS=hello-dpumesh:9095 h2load -n1000 http://<service-ip>:9095/
+```
+
+`preload/tcp_client.c` is plain TCP and compares every reply. Its server is
+`preload/tcp_echo.c` over kernel TCP, and over the transport the DPU's echo program (`DMESH_MODE=echo dpumesh_dpu`,
+[bench/dma](../bench/dma)):
+
+```sh
 printf 'RUN 100 64 1\nQUIT\n' | LD_PRELOAD=build/lib/libdpumesh_preload.so DPUMESH_TARGETS=hello-dpumesh:9095 build/bin/tcp_client <service-ip> 9095
 ```
 

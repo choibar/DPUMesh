@@ -18,7 +18,7 @@ request echoed unchanged, bytes 0–7 the little-endian sequence number and
 8–15 the worker ID — so a fixture in another language interoperates with
 this one in either role.
 
-`-connections` accepts 1 through 4. `-concurrency` is the total number of RPC
+`-connections` accepts 1 through 16. `-concurrency` is the total number of RPC
 loops, distributed as evenly as possible across the connections. At 64 total
 loops, 3 connections receive 22, 21, and 21 loops. Each connection completes a
 verified preflight RPC before warmup begins. Every request carries a worker ID
@@ -34,8 +34,8 @@ the specified time before starting warmup. Measurement begins at the common
 start time plus `-warmup` and ends after `-duration`. Timestamps that are invalid
 or already past when read fail the run. The overall `-timeout` bounds both waits;
 cancellation also releases waiting workers and closes native connections.
-Without `-start-file`, startup behavior is unchanged. Connection limits remain
-1 through 4 per process, and concurrency is still a per-process total.
+Without `-start-file` the load starts at once. The connection limit and the
+concurrency are per process.
 
 The measurement counts successful RPC completions in the fixed monotonic
 interval `[measurement_start, measurement_end)`. Calls crossing the warmup
@@ -66,8 +66,8 @@ records `allow_reconnects`, `native_dials` and `reconnects`. Confirm migration
 events and DPU health separately; this option does not prove that every
 reconnect was caused by migration.
 
-Measured single-ARM-core results for both reverse modes and 1–4 connections:
-[2026-09-25 benchmark report](../../../../../bench-results/2026-09-25_grpc-go-64b-1core.md).
+Measured single-ARM-core results for 1–4 connections:
+[2026-09-25 benchmark report](../../../../../legacy/bench-results/2026-09-25_grpc-go-64b-1core.md).
 
 ## Deterministic MUX overlap probe
 

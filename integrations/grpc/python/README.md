@@ -4,7 +4,7 @@ grpcio does its I/O inside gRPC C-core, and the grpcio wheels on PyPI hide
 every C-core symbol, so DPUMesh support is compiled into grpcio itself:
 [`patches/grpcio-1.80.0-dpumesh.patch`](patches/grpcio-1.80.0-dpumesh.patch)
 adds [`src/dpumesh_grpcio.cc`](src/dpumesh_grpcio.cc) and the C++ adapter's
-EventEngine endpoint to the build. The endpoint runs over the
+client EventEngine and endpoint to the build. They run over the
 [stream C ABI](../README.md), loaded with `dlopen` on first use, so the wheel
 behaves as stock grpcio until a DPUMesh channel or listener is used.
 
@@ -12,8 +12,7 @@ behaves as stock grpcio until a DPUMesh channel or listener is used.
   delegates everything but `Connect()`, which opens a DPUMesh stream; gRPC
   keeps its connection management and reconnects.
 - A server takes the streams the DPU routes to `DPUMESH_PORT` on the Pod IP (or
-  `DPUMESH_SERVICE`) through a
-  C-core passive listener.
+  `DPUMESH_SERVICE`) through a C-core passive listener.
 - Received bytes become gRPC slices without a further copy; writes fill native
   transmit space directly (`dms_stream_post`).
 
@@ -33,7 +32,7 @@ Build the wheel (a few minutes; needs a C++17 compiler and Python headers) and
 install it over the pinned grpcio, then the package:
 
 ```sh
-integrations/grpc/python/build_wheel.sh            # build/grpcio/wheels/
+integrations/grpc/python/build-wheel.sh            # build/grpcio/wheels/
 pip install --force-reinstall --no-deps build/grpcio/wheels/grpcio-1.80.0-*.whl
 pip install --no-deps integrations/grpc/python
 python -m unittest discover integrations/grpc/python/tests   # needs the loopback
