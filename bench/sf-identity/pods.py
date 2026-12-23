@@ -19,6 +19,13 @@ RUNTIME = "/opt/dpumesh"
 LIBRARY_PATH = f"{RUNTIME}/lib:/opt/mellanox/doca/lib/x86_64-linux-gnu"
 PORTS = {"grpc": 50051, "hello": 9095}
 
+# What Linkerd needs (design/LINKERD.md): it knows only Pods with the label, and
+# must not expect a sidecar on the ports the Pods serve.
+LINKERD_LABELS = {"linkerd.io/control-plane-ns": "linkerd"}
+LINKERD_ANNOTATIONS = {
+    "config.linkerd.io/skip-inbound-ports": ",".join(map(str, PORTS.values()))
+}
+
 
 def namespace(is_restricted):
     metadata = {"name": NAMESPACE}
@@ -93,7 +100,12 @@ def pod(name, app, script, env, args):
     return {
         "apiVersion": "v1",
         "kind": "Pod",
-        "metadata": {"name": name, "namespace": NAMESPACE, "labels": {"app": app}},
+        "metadata": {
+            "name": name,
+            "namespace": NAMESPACE,
+            "labels": {"app": app, **LINKERD_LABELS},
+            "annotations": LINKERD_ANNOTATIONS,
+        },
         "spec": spec,
     }
 

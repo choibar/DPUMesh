@@ -17,4 +17,4 @@ export RUSTFLAGS='--cfg tokio_unstable -C target-cpu=native'
 export CARGO_INCREMENTAL=0 CARGO_PROFILE_RELEASE_LTO=thin CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16
 export JEMALLOC_SYS_WITH_LG_PAGE=16
 cd "$root/linkerd2-proxy"
-cargo +1.90.0 build --locked --release -j "$jobs" -p linkerd2-proxy
+cargo build --locked --release -j "$jobs" -p linkerd2-proxy

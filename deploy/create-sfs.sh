@@ -67,28 +67,29 @@ if [[ $DRY -eq 0 && $EUID -ne 0 ]]; then echo "error: run as root" >&2; exit 1; 
 
 run() { if [[ $DRY -eq 1 ]]; then echo "+ $*"; else "$@"; fi; }
 
-# One snapshot of the port table; every lookup below parses it.
+# The lookups below read it with <<<, not through a pipe: awk stops at the line it
+# looks for, and mlxdevm, still writing, would die of SIGPIPE and end this script.
 port_table() { "$MLXDEVM" port show 2>/dev/null; }
 
 # PCI address of the host-facing PF <pfnum> on this controller.
-PCI_ADDR=$(port_table | awk -v c="$CONTROLLER" -v p="$PF_IDX" '
-    /flavour pcipf/ && $0 ~ ("controller " c " pfnum " p " ") { split($1, a, "/"); print a[2]; exit }')
+PCI_ADDR=$(awk -v c="$CONTROLLER" -v p="$PF_IDX" '
+    /flavour pcipf/ && $0 ~ ("controller " c " pfnum " p " ") { split($1, a, "/"); print a[2]; exit }' <<<"$(port_table)")
 [[ -n "$PCI_ADDR" ]] || { echo "error: no pcipf port with controller $CONTROLLER pfnum $PF_IDX in '$MLXDEVM port show'" >&2; exit 1; }
 echo "PF $PF_IDX -> pci/$PCI_ADDR (controller $CONTROLLER)"
 
 # Port index of SF <sfnum> under this PF, empty if it does not exist.
 sf_port_index() {
-    port_table | awk -v c="$CONTROLLER" -v p="$PF_IDX" -v s="$1" '
-        /flavour pcisf/ && $0 ~ ("controller " c " pfnum " p " sfnum " s " ") { split($1, a, "/"); sub(":", "", a[3]); print a[3]; exit }'
+    awk -v c="$CONTROLLER" -v p="$PF_IDX" -v s="$1" '
+        /flavour pcisf/ && $0 ~ ("controller " c " pfnum " p " sfnum " s " ") { split($1, a, "/"); sub(":", "", a[3]); print a[3]; exit }' <<<"$(port_table)"
 }
 
 # state of an SF port ("active", "inactive", ...) from the "function:" line
 # that follows its port line in `port show` (there is no `function show`).
 sf_state() {
-    port_table | awk -v port="pci/$PCI_ADDR/$1:" '
+    awk -v port="pci/$PCI_ADDR/$1:" '
         $1 == port { hit = 1; next }
         hit && /^pci\// { exit }
-        hit { for (i = 1; i < NF; i++) if ($i == "state") { print $(i+1); exit } }'
+        hit { for (i = 1; i < NF; i++) if ($i == "state") { print $(i+1); exit } }' <<<"$(port_table)"
 }
 
 sf_mac() {

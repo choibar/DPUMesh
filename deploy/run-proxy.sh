@@ -44,16 +44,20 @@ export DPUMESH_PEER_CRYPTO=${DPUMESH_PEER_CRYPTO:-unix:/run/dpumesh-runtime/cryp
 export DMESH_SHARDED=1 DMESH_NUM_WORKERS=${DMESH_NUM_WORKERS:-1} LINKERD2_PROXY_CORES=1
 export LINKERD2_PROXY_DOCA_SERVER_NAME=${LINKERD2_PROXY_DOCA_SERVER_NAME:-DPUMesh0}
 
+# Until Linkerd has answered for a Pod, nobody may call it.
+export LINKERD2_PROXY_INBOUND_DEFAULT_POLICY=${LINKERD2_PROXY_INBOUND_DEFAULT_POLICY:-deny}
+
 # Who brings the feeds: this DPU asks the controller (`controller`), the host's daemon
 # delivers them (`host`), or something else keeps the topology file (`none`).
+# The program ends when the proxy does.
 case ${FEEDS:-controller} in
     controller)
-        python3 "$root/control/dpu/feed_fetcher.py" --controller "${CONTROLLER:?https://<address>:18443}" \
+        setpriv --pdeathsig TERM python3 "$root/control/dpu/feed_fetcher.py" --controller "${CONTROLLER:?https://<address>:18443}" \
             --ca "$ETC/local-tls/ca.crt" --cert "$ETC/local-tls/node.crt" --key "$ETC/local-tls/node.key" \
             --node-name "$DPUMESH_NODE_NAME" --node-rdma "${NODE_RDMA:-192.168.100.2:4790}" \
             --node-public-key "$ETC/node-static.pub" --root "$ETC/feeds" --interval 1 >"$RUN/feeds.log" 2>&1 & ;;
     host)
-        python3 "$root/control/dpu/feed_receiver.py" --bind "$DPUMESH_LOCAL_ADDRESS" --port 4788 \
+        setpriv --pdeathsig TERM python3 "$root/control/dpu/feed_receiver.py" --bind "$DPUMESH_LOCAL_ADDRESS" --port 4788 \
             --root "$ETC/feeds" --node-public-key "$ETC/node-static.pub" >"$RUN/feeds.log" 2>&1 & ;;
     none) ;;
     *) echo "FEEDS is controller, host or none" >&2; exit 2 ;;

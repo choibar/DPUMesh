@@ -31,7 +31,8 @@ sudo deploy/create-sfs.sh -p 1 -s 32 -o 100 -R
 
 Proxy and driver read the SFs once, when they start. Create them first.
 
-**3. Build.** On the DPU: `deploy/build-proxy.sh`. On the host:
+**3. Build.** On the DPU: `deploy/build-proxy.sh`. It needs the Rust version of
+`linkerd2-proxy/rust-toolchain` and, for the crates, the internet. On the host:
 
 ```sh
 make lib examples
@@ -48,7 +49,8 @@ NODE=<node> deploy/create-keys.sh      # writes ~/dpumesh-kit
 It serves one node, with a CA that lasts 30 days. Copy the directory to the DPU without
 `controller-keys`, `feed-keys`, `pki/ca.key` and `pki/controller.key`.
 
-**5. Cluster objects.** Accounts, roles and the DeviceClass `sf.dpumesh.io`:
+**5. Cluster objects.** Accounts, roles and the DeviceClass `sf.dpumesh.io`. The names are fixed: a
+cluster holds one DPUMesh, and a host one driver, since its kubelet keeps one driver per name.
 
 ```sh
 kubectl apply -f deploy/cluster.yaml
@@ -81,23 +83,36 @@ What a sidecar gets from the injector is set by hand:
 | `LINKERD2_PROXY_` | Value |
 |---|---|
 | `IDENTITY_LOCAL_NAME` | `<account>.<namespace>.serviceaccount.identity.linkerd.cluster.local` |
-| `IDENTITY_DIR` | a directory with a private key (`key.p8`) and a request for that name (`csr.der`) |
+| `IDENTITY_DIR` | a directory with a private key (`key.p8`) and a request for that name (`csr.der`), below |
 | `IDENTITY_TOKEN_FILE` | a token of the account: `kubectl create token --audience identity.l5d.io` |
 | `IDENTITY_TRUST_ANCHORS` | the text of `ca-bundle.crt` in the ConfigMap `linkerd-identity-trust-roots` |
 | `IDENTITY_SVC_ADDR`, `IDENTITY_SVC_NAME` | the Service `linkerd-identity`, port 8080; `linkerd-identity.linkerd.serviceaccount.identity.linkerd.cluster.local` |
 | `DESTINATION_SVC_ADDR`, `DESTINATION_SVC_NAME` | the Service `linkerd-dst`, port 8086; `linkerd-destination.linkerd.serviceaccount.identity.linkerd.cluster.local` |
 | `POLICY_SVC_ADDR`, `POLICY_SVC_NAME` | the Pod behind `linkerd-policy` (the Service has no address of its own), port 8090; the name of `linkerd-destination` again |
-| `POLICY_WORKLOAD`, `DESTINATION_CONTEXT` | `{"ns":"<namespace>","pod":"<pod>"}`: the Pod in whose place it asks |
+| `POLICY_WORKLOAD`, `DESTINATION_CONTEXT` | `{"ns":"<namespace>","pod":"<pod>"}`: the Pod in whose place it asks. Until that Pod exists, the proxy serves the Pods but its own port 4191 (`/ready`, `/metrics`) refuses |
 | `POLICY_CLUSTER_NETWORKS`, `DESTINATION_PROFILE_NETWORKS` | the cluster's networks |
+| `INBOUND_DEFAULT_POLICY` | what holds while Linkerd gives no answer: `deny` unless set |
+
+```sh
+openssl ecparam -name prime256v1 -genkey -noout -out key.pem
+openssl pkcs8 -topk8 -nocrypt -in key.pem -outform DER -out key.p8
+openssl req -new -key key.pem -subj / -addext "subjectAltName=DNS:<IDENTITY_LOCAL_NAME>" \
+    -outform DER -out csr.der
+```
 
 The DPU must reach those three services; it is not a node of the cluster, so their addresses need a
-route or a forwarding. [`design/LINKERD.md`](../design/LINKERD.md) says what the proxy asks them.
+route or a forwarding, such as NodePorts of the host. [`design/LINKERD.md`](../design/LINKERD.md) says
+what the proxy asks them.
 
 **8. Pods.** From here on nothing is done by hand. A Pod asks for an SF with a ResourceClaimTemplate of
 the class `sf.dpumesh.io`; the driver adds the SF and the libraries. It needs the capability
 `IPC_LOCK`, or a containerd that grants unlimited locked memory (`LimitMEMLOCK=infinity`).
 `bench/sf-identity/pods.py server` prints an example;
 [`design/LINKERD.md`](../design/LINKERD.md#what-pods-and-services-need) lists the labels Linkerd needs.
+
+A Pod made while its DPU does not serve waits, and the kubelet tries again after a minute or so. When the
+proxy stops, the processes that were connected exit, and the kubelet restarts them: leave the Pods'
+`restartPolicy` at `Always`.
 
 ## More than one node
 
