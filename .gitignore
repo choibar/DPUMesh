@@ -1,5 +1,6 @@
 .vscode/*
 .claude/
+CLAUDE.md
 /measurement/two_node/ob/scripts/dpumesh/signer.seed
 
 # output of benchmark runs
