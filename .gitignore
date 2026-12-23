@@ -11,7 +11,7 @@
 # host library build tree
 /build/
 /src/transport/build/
-/bench/dma_bench/build/
+/bench/dma/build/
 
 # Python interpreter caches
 __pycache__/

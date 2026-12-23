@@ -1,5 +1,5 @@
 #!/bin/bash
-# build_wheel.sh [out dir]: builds grpcio 1.80.0 with gRPC over DPUMesh
+# build-wheel.sh [out dir]: builds grpcio 1.80.0 with gRPC over DPUMesh
 # (patches/grpcio-1.80.0-dpumesh.patch) into <out dir>/wheels, default
 # build/grpcio of this checkout. Needs a C++17 compiler and Python headers; the
 # build compiles all of gRPC C-core, a few minutes with JOBS=32.

@@ -6,7 +6,7 @@ project('dpumesh-transport', 'c',
 )
 
 # The DPU side of the DOCA transport, as three static archives. The Rust proxy
-# (linkerd2-proxy/linkerd/doca) and bench/dma_bench link them, whole: dpu and
+# (linkerd2-proxy/linkerd/doca) and bench/dma link them, whole: dpu and
 # peer use each other.
 #
 #   libdmesh_dpu.a         sessions, dispatcher, workers and their copies (dpu/),

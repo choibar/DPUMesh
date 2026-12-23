@@ -26,7 +26,7 @@
 
 # Compiles DPA kernels into an archive that also holds the stub registering them.
 #
-#   build_dpacc.sh <output archive> <DOCA library directory> <device source>...
+#   build-dpacc.sh <output archive> <DOCA library directory> <device source>...
 set -e
 
 OUTPUT=$1

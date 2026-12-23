@@ -6,7 +6,7 @@
 #include <string.h>
 #include "src/transport/peer/peer_write_imm_dpa.c"
 #include "device/peer_write_imm_dpa_internal.h"
-#include "dpa_sdk/peer_dpa_sdk.h"
+#include "dpa-sdk/peer_dpa_sdk.h"
 static void *zero_cache_aligned(size_t bytes)
 {
     void *p = aligned_alloc(64, (bytes + 63u) & ~(size_t)63u);

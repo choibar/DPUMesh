@@ -1,6 +1,6 @@
 """A grpcio server and channel over libdpumesh_stream_loopback.so, which routes
 the process's streams to its own listener. Needs the DPUMesh grpcio wheel
-(build_wheel.sh) and the loopback library in build/grpc."""
+(build-wheel.sh) and the loopback library in build/grpc."""
 
 import os
 import pathlib

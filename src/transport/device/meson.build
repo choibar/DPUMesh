@@ -11,7 +11,7 @@ custom_target('dpa_kernel',
                        '../peer/peer_write_imm_dpa.h',
                        '../peer/peer_write_protocol.h',
                        '../peer/device/peer_write_imm_dpa_internal.h'),
-  command : [meson.project_source_root() / 'build_dpacc.sh', '@OUTPUT@',
+  command : [meson.project_source_root() / 'build-dpacc.sh', '@OUTPUT@',
              dependency('doca-dpa').get_variable(pkgconfig : 'libdir'), '@INPUT@'],
   build_by_default : true,
 )

@@ -58,7 +58,7 @@ $(BINDIR)/hello_dpumesh $(BINDIR)/hello_dpumesh_server: $(BINDIR)/%: examples/na
 $(BINDIR)/tcp_echo $(BINDIR)/tcp_client: $(BINDIR)/%: examples/preload/%.c | $(BINDIR)
 	$(CC) $(HOST_CFLAGS) $< -lpthread -o $@
 
-# The DMA benchmark (dpumesh_host over this library) is bench/dma_bench, a meson
+# The DMA benchmark (dpumesh_host over this library) is bench/dma, a meson
 # project that links build/lib/libdpumesh.so: run `make lib` first.
 
 include tests/tests.mk

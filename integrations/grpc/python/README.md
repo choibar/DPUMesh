@@ -32,7 +32,7 @@ Build the wheel (a few minutes; needs a C++17 compiler and Python headers) and
 install it over the pinned grpcio, then the package:
 
 ```sh
-integrations/grpc/python/build_wheel.sh            # build/grpcio/wheels/
+integrations/grpc/python/build-wheel.sh            # build/grpcio/wheels/
 pip install --force-reinstall --no-deps build/grpcio/wheels/grpcio-1.80.0-*.whl
 pip install --no-deps integrations/grpc/python
 python -m unittest discover integrations/grpc/python/tests   # needs the loopback

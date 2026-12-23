@@ -47,7 +47,7 @@ peer_function_test_SRCS := $(CONTROL_SRCS)
 peer_function_test_LIBS := -lssl -lcrypto
 
 # peer. The DPA sources are compiled against a stand-in SDK.
-DPA_SDK := -Itests/peer/dpa_sdk
+DPA_SDK := -Itests/peer/dpa-sdk
 peer_dpa_runtime_test_FLAGS := $(DPA_SDK)
 peer_write_completion_dpa_test_FLAGS := $(DPA_SDK)
 peer_imm_bootstrap_test_LIBS := -libverbs

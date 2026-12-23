@@ -86,7 +86,7 @@ copied. `streams.h` has the steps those tests share.
 | `fence_stats_test.py` | Batch-weighted fence summaries, duplicate log suppression, whole-window trimming and histogram percentile ranges |
 
 `peer_write_completion_dpa_test` and `peer_dpa_runtime_test` compile the DPA sources
-against the stand-in SDK of `dpa_sdk/`.
+against the stand-in SDK of `dpa-sdk/`.
 
 ## Rust
 

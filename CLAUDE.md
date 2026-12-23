@@ -27,7 +27,7 @@ conventions: read it before writing code here):
 - `deploy/` — what an administrator runs to set DPUMesh up ([deploy/README.md](deploy/README.md)):
   SFs, keys, controller, DRA driver, proxy. The benchmarks call these scripts; whatever a deployment
   needs belongs here, not in `bench/`.
-- `bench/` — benchmarks ([bench/README.md](bench/README.md) says which one measures what). `dma_bench/`
+- `bench/` — benchmarks ([bench/README.md](bench/README.md) says which one measures what). `dma/`
   is a pair of C programs with its own meson project; the others drive the proxy and gRPC.
 - `legacy/` — old measurements, plans and benches, kept as records. Nothing builds or uses them.
 - `linkerd2-proxy/` — a git submodule (Rust), a fork whose `linkerd/doca` crate plugs the DMA path
@@ -37,12 +37,12 @@ conventions: read it before writing code here):
 ## Build & run (DOCA C program)
 
 The DPU side builds with **meson + ninja**; DPA kernels are compiled by a separate `dpacc` pass
-(`build_dpacc.sh`, from `device/meson.build`). The host library builds with the root `Makefile`.
+(`build-dpacc.sh`, from `device/meson.build`). The host library builds with the root `Makefile`.
 
 ```bash
 cd src/transport && meson setup build && ninja -C build   # DPU archives, incl. the DPA kernels
 make lib examples                                         # host library, from the root
-cd bench/dma_bench && meson setup build && ninja -C build  # DPU: dpu/dpumesh_dpu, host: host/dpumesh_host
+cd bench/dma && meson setup build && ninja -C build  # DPU: dpu/dpumesh_dpu, host: host/dpumesh_host
 ```
 
 `src/transport` produces only archives (`libdmesh_dpu.a`, `peer/libdmesh_peer.a`,
@@ -76,7 +76,7 @@ addresses from `LINKERD2_PROXY_DOCA_DEV_PCI_ADDR` (`03:00.1`) and
 
 ### DMA benchmark pair — `dpumesh_host` + `dpumesh_dpu`
 
-`bench/dma_bench`: `dpumesh_host` streams fixed-size messages through `libdpumesh` (one QP per
+`bench/dma`: `dpumesh_host` streams fixed-size messages through `libdpumesh` (one QP per
 thread; `BENCH_MODE=sink|echo`, `BENCH_THREADS`, `BENCH_SIZE`, `BENCH_DURATION`, `BENCH_WINDOW`);
 `dpumesh_dpu` (`DMESH_MODE=sink|echo`, `DMESH_BUSY_POLL`) serves the flows with one worker, counting
 every forward copy and, in echo mode, sending the bytes back. Both print a per-second line and a
@@ -127,8 +127,8 @@ Host = `192.168.100.1` (rapids4, x86); DPU = `192.168.100.2` (BF-3, where
 sessions run). DOCA 3.1 both ends. The host keeps its own copy of this repo at
 `~/bf-workspace` (same git history — pull + `ninja` there after changing host code).
 
-- DPU: `DMESH_DEV_PCI=03:00.1 DMESH_REP_PCI=94:00.1 bench/dma_bench/build/dpu/dpumesh_dpu`
-- Host: `DPUMESH_PCI_ADDR=94:00.1 DPUMESH_POD_IP=<ip> ~/bf-workspace/bench/dma_bench/build/host/dpumesh_host`
+- DPU: `DMESH_DEV_PCI=03:00.1 DMESH_REP_PCI=94:00.1 bench/dma/build/dpu/dpumesh_dpu`
+- Host: `DPUMESH_PCI_ADDR=94:00.1 DPUMESH_POD_IP=<ip> ~/bf-workspace/bench/dma/build/host/dpumesh_host`
 
 DPU DOCA devices are `03:00.0/03:00.1`; the host-side BlueField PF is
 `94:00.0/94:00.1` (`94:00.2` is the SoC management interface and returns

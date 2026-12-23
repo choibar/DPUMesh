@@ -49,7 +49,7 @@ def _prepare():
     if not _DPUMESH_GRPCIO:
         raise ImportError(
             "grpcio %s lacks DPUMesh support; install the wheel from "
-            "integrations/grpc/python/build_wheel.sh" % grpc.__version__
+            "integrations/grpc/python/build-wheel.sh" % grpc.__version__
         )
     _close_on_sigterm()
 
