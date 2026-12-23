@@ -46,6 +46,9 @@ is the mock one of the proxy repository. How the inter-node path works is in
 | `DMESH_ROUTES` | unset | a routing file for the mock control plane, to call a Service address instead of a Pod |
 | `DPU_PCI`, `REP_PCI` | `03:00.0`, `0b:00.0` | the DPU's function and the host's |
 
+Without node-H2, a worker connects one Pod pair at a time to each peer node, and the next pair waits until
+that one closes. Use node-H2 when several Pods call another node.
+
 With node-H2, `/ready` on port 17191 answers 503 until every connection to every peer is up. Start the
 Pods after both DPUs answer 200. The proxy log then has one `PINNED_CONTROL_READY` per peer and one
 `RDMA_BOOTSTRAP_READY` per peer and worker, and creating more Pods adds none.

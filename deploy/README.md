@@ -129,7 +129,8 @@ proxy stops, the processes that were connected exit, and the kubelet restarts th
 
 - **Controller.** `LISTEN` must be an address every DPU reaches. Pairs of nodes are given as
   `run-controller.sh --node-pools-file <file> --call-graph-file <file>`.
-- **Proxy.** `DPUMESH_PEER_RDMA_DEVICE`, `DPUMESH_PEER_GID_INDEX`, `DPUMESH_PEER_POOL=node-h2`.
+- **Proxy.** `DPUMESH_PEER_RDMA_DEVICE`, `DPUMESH_PEER_GID_INDEX`, `DPUMESH_PEER_POOL=node-h2`. Without
+  the last one, a worker connects only one Pod pair at a time to each other node.
 
 [`bench/peer-e2e`](../bench/peer-e2e/README.md) has the format of both files and all settings.
 
