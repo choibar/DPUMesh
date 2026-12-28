@@ -1,0 +1,30 @@
+geo dies now and then as soon as load arrives ("concurrent map writes"): go-geoindex fills a map of the process while
+it answers a query. So one query at a time; a query takes about 55 us.
+
+--- a/services/geo/server.go
++++ b/services/geo/server.go
+@@ -4,6 +4,7 @@
+ 	"context"
+ 	"fmt"
+ 	"net"
++	"sync"
+ 	"time"
+ 
+ 	"github.com/delimitrou/DeathStarBench/tree/master/hotelReservation/registry"
+@@ -31,6 +32,7 @@
+ 	pb.UnimplementedGeoServer
+ 
+ 	index *geoindex.ClusteringIndex
++	query sync.Mutex // go-geoindex fills a map of the process while it answers
+ 	uuid  string
+ 
+ 	Registry    *registry.Client
+@@ -120,6 +122,8 @@
+ 		Plon: lon,
+ 	}
+ 
++	s.query.Lock()
++	defer s.query.Unlock()
+ 	return s.index.KNearest(
+ 		center,
+ 		maxSearchResults,
