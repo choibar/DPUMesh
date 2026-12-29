@@ -101,7 +101,7 @@ def pw():
     return open(f'{H}/helpers/.pw').read().strip()
 
 
-# RPC1_CP=mock (user 2026-12-08: as youngmin's repro-23k): each DPU's mock control plane (start-inter.sh mocks up) instead
+# RPC1_CP=mock (user 2026-12-08: as the run repro-23k): each DPU's mock control plane (start-inter.sh mocks up) instead
 # of the cluster's Linkerd; MOCK_POLICY_ECHO_TARGET=1 forwards every flow to its original destination (the Service address,
 # which the peer path resolves through the signed topology)
 MOCK_CP = os.environ.get('RPC1_CP') == 'mock'

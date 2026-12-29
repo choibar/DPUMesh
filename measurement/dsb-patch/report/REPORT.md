@@ -1,6 +1,6 @@
 # Baseline 측정: DeathStarBench hotelReservation (choibar fork) 30 pod, 노드 하나
 
-choibar fork(youngmin, commit 0c51ca2)의 DeathStarBench(DSB) hotelReservation을 그 fork의 Dockerfile과 helm chart로 pod 30개로 jet2 한 대에 띄우고, no sidecar(mesh를 쓰지 않는 구성)와 Linkerd, Istio sidecar, Istio ambient, Cilium에서 host CPU와 지연을 쟀다. 2026-11-13에 jet2(측정 대상)와 jet1(부하 생성)에서 쟀다. 그림은 `measurement/plot_figs.py`로 그렸고, 그림의 설명은 `fig/README.md`에 있다. 실험 조건은 `raw/conditions.csv`에도 같은 내용이 있다.
+choibar fork(commit 0c51ca2)의 DeathStarBench(DSB) hotelReservation을 그 fork의 Dockerfile과 helm chart로 pod 30개로 jet2 한 대에 띄우고, no sidecar(mesh를 쓰지 않는 구성)와 Linkerd, Istio sidecar, Istio ambient, Cilium에서 host CPU와 지연을 쟀다. 2026-11-13에 jet2(측정 대상)와 jet1(부하 생성)에서 쟀다. 그림은 `measurement/plot_figs.py`로 그렸고, 그림의 설명은 `fig/README.md`에 있다. 실험 조건은 `raw/conditions.csv`에도 같은 내용이 있다.
 
 ## 1. 설정
 

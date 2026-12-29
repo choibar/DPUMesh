@@ -226,7 +226,7 @@ L7 proxy CPU의 75–83%가 networking + kernel, L7 parsing, runtime이다. 표 
 ## 4. 간섭과 처리
 
 **다른 CPU 사용 감시:**
-- 측정 내내 20초마다 jet2의 로그인 세션 CPU, pod 밖 프로세스, jihoon의 프로세스를 기록했고, 3분마다 jet1의 부하도 기록했다.
+- 측정 내내 20초마다 jet2의 로그인 세션 CPU, pod 밖 프로세스, 다른 사용자의 프로세스를 기록했고, 3분마다 jet1의 부하도 기록했다.
 - 점마다 CPU 구간(2.5–10 s)의 로그인 세션 CPU를 확인했다.
 
 **CPU 구간에 로그인 세션이 0.3 core 이상 겹친 점** (host 값은 로그인 세션을 빼지만, core를 나눠 쓰므로 지연에 영향이 있을 수 있다)
@@ -236,14 +236,14 @@ L7 proxy CPU의 75–83%가 networking + kernel, L7 parsing, runtime이다. 표 
 | Linkerd L7 부하 곡선 2,250 req/s | 0.93 core | jukebox 계정의 VS Code 서버가 새로 뜸 | 다시 잼: p50 98.2 → 81.9 ms. 다시 잰 값을 씀 |
 | ambient L7 2 × 4 부하 곡선 2,500 req/s | 0.84 | 다른 Claude 세션의 명령 | 다시 잼: 134.9 → 121.7 ms. 다시 잰 값을 씀 |
 | ambient L7 2 × 4 부하 곡선 3,250 req/s | 0.50 | 같음 | 다시 잼: 328.0 → 281.8 ms. 다시 잰 값을 씀 |
-| ambient L7 2 × 4 다시 재기의 2,250 req/s | 4.08 | jihoon의 VS Code와 Codex | 원래 점(0.09 core)을 씀 |
+| ambient L7 2 × 4 다시 재기의 2,250 req/s | 4.08 | 다른 사용자의 로그인 세션 | 원래 점(0.09 core)을 씀 |
 | Istio sidecar traffic split 1,000 req/s | 0.55 | Claude 세션 | 그림에 없는 점. 그대로 둠 |
 | Istio sidecar 정책 모두, ambient L4 인가의 250 req/s | 0.36, 0.43 | 같음 | warm-up 점. 쓰지 않음 |
 | ambient 정책 모두 3 × 4의 3,750 – 4,500 req/s | 0.47–0.61 | 같음 | 이 부하에서는 2 × 4를 써서 그림에 없음 |
 
 - 1–6단계의 나머지 점(약 500개)은 로그인 세션이 0.3 core 아래였다.
-- **무릎 반복(7단계):** 로그인 세션이 0.3 core 이상 겹친 점이 첫 반복 80점 중 28점, 두 번째 80점 중 11점이었다(최대 0.71 core). 주로 jihoon 세션의 VS Code 서버(node)였다. 이 점들은 다시 재지 않고 평균에서 뺐다.
-- jet1에서는 측정 내내 k6 말고 다른 사용자의 큰 CPU 사용이 없었다. youngmin의 DeathStarBench 컨테이너 14개가 7일째 떠 있지만, 합쳐서 0.05 core 이하다.
+- **무릎 반복(7단계):** 로그인 세션이 0.3 core 이상 겹친 점이 첫 반복 80점 중 28점, 두 번째 80점 중 11점이었다(최대 0.71 core). 주로 다른 사용자의 로그인 세션이었다. 이 점들은 다시 재지 않고 평균에서 뺐다.
+- jet1에서는 측정 내내 k6 말고 다른 사용자의 큰 CPU 사용이 없었다. 다른 실험의 DeathStarBench 컨테이너 14개가 7일째 떠 있지만, 합쳐서 0.05 core 이하다.
 
 **조건 유지:** 단계가 시작할 때마다 SMT off와 jet2 C6 끔을 확인한 뒤 시작했다. jet2와 jet1의 설정은 단계마다 `chain.log`에 남아 있다.
 

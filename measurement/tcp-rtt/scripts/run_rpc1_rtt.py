@@ -45,7 +45,7 @@ LIB = os.environ.get('RPC1_LIB', f'{HOME}/DPUMesh-allpr/build/lib')
 PORT = 9000
 SVC, SVC_IP = 'rpcsrv', '10.99.7.1'
 TARGET = f'{SVC_IP}:{PORT}'
-# RPC1_CP=mock (nodpainter-20261208, user: as youngmin's repro-23k): the DPU's mock control plane (start.sh mocks, CP=mock,
+# RPC1_CP=mock (nodpainter-20261208, user: as the run repro-23k): the DPU's mock control plane (start.sh mocks, CP=mock,
 # MOCK_POLICY_ECHO_TARGET=1: every flow forwarded to its original destination, no Service balancer, no destination
 # inbound role); the server serves the Service address (DPUMESH_SERVICE) so the forward lands on its DMA backend
 MOCK_CP = os.environ.get('RPC1_CP') == 'mock'

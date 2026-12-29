@@ -10,7 +10,7 @@ PR #13–#16을 모두 합친 DPUMesh(지금 main과 같은 datapath)를 노드 
 | DSB 부하 곡선 | hotelReservation(choibar fork) 30 pod (`measurement/dsb-patch`와 같은 배치) | `measurement/dsb-patch`의 no sidecar와 mesh 네 개 | 11-18 | `dsb-dpu-20261118-noc6` (`D2-l7`) |
 | rpc-size | grpc-go unary echo, client pod 1개와 server pod 1개, 메시지 64 B – 256 KiB | no sidecar(TCP), TCP로 닿는 DPU proxy | 11-18 | `rpcsize-allpr-20261118-noc6` |
 
-- **DPUMesh build:** DPUMesh `test/all-prs` a777e23(main + PR #13–#16), proxy 2291fa80(proxy PR #2–#5)이다. 지금 main(DPUMesh c384214, proxy 6f808e2b)과 비교하면 proxy 쪽 PR #6(close-fixes)과 Youngmin의 proxy commit 7개(f435c206)가 빠져 있다.
+- **DPUMesh build:** DPUMesh `test/all-prs` a777e23(main + PR #13–#16), proxy 2291fa80(proxy PR #2–#5)이다. 지금 main(DPUMesh c384214, proxy 6f808e2b)과 비교하면 proxy 쪽 PR #6(close-fixes)과 proxy commit 7개(f435c206)가 빠져 있다.
   - 이 commit 7개를 더한 OB 곡선(`dpumesh-allpr-ym-curve-20261118-noc6`)도 쟀다. 최대 처리량은 같고(7,250 req/s) DPU CPU는 3–4% 적었다. 여기에는 a777e23 곡선만 넣었다. 그래야 DSB, rpc-size와 build가 같다.
 - **DPU proxy 설정:** worker 15개를 DPU CPU 1–15에 하나씩 둔다. `DMESH_DPA_MUX=64`이고 event-driven이다. main runtime과 인터럽트는 CPU 0에 둔다. 부하 곡선은 실제 Linkerd control plane에 붙었고, rpc-size는 mock control plane을 썼다.
 - **정책:** L7 경로만 켰다(baseline의 `base`와 같다). 정책 모두(`all`)는 이 build로 재지 않았다.

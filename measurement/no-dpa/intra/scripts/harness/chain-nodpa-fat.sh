@@ -100,7 +100,7 @@ C6_FOUND=$(cat /sys/devices/system/cpu/cpu0/cpuidle/state3/disable)
 trap fin EXIT
 trap 'exit 143' TERM INT HUP
 SMT_BEFORE=$(cat $SMT)
-log "jet2 before: $(show2) | users: $(who | awk '{print $1}' | sort -u | tr '\n' ' ')| jihoon processes: $(pgrep -u jihoon | wc -l)"
+log "jet2 before: $(show2) | users: $(who | awk '{print $1}' | sort -u | tr '\n' ' ')"
 sudo2 sh -c "echo off > $SMT"
 knobs_on
 log "jet2 set: $(show2)"
@@ -134,7 +134,7 @@ run() {   # run <results dir> <cfg> <step>
 }
 nodpa_env() {   # nodpa_env <mode>: the D3-l7 step of the aligned chain on ONE core (CPU 1), and what this run changes
     local base="DMESH_DPA_MUX=64 $RST DPU_NETNS=strawman SF_IRQ_CPUS=1 $CPADDR" w=1 irq=1 dpu pod= rates conns=${NODPA_CONNS:-1}
-    # NODPA_CP=mock (user 2026-12-08: as youngmin's repro-23k): the DPU's mocks, the proxy in the DPU's root namespace
+    # NODPA_CP=mock (user 2026-12-08: as the run repro-23k): the DPU's mocks, the proxy in the DPU's root namespace
     [ "${NODPA_CP:-l5d}" = mock ] && base="DMESH_DPA_MUX=64 $RST"
     case $1 in
     M)   dpu="DMESH_BUSY_POLL=0" ;;                                  # main + PR: the DPA both ways (the published setting)

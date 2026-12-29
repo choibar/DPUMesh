@@ -165,7 +165,7 @@ manifest의 다른 부분(pod 구성, port, annotation, container `captured`·`u
 - **경로:** 두 서버에서 `ip route | grep 10.244`로 flannel route를 확인한다. jet1의 10.200.0.1과 flannel annotation도 본다.
 - **이미지:** Fortio 이미지를 한 release로 받아 두 서버의 digest를 맞춘다. `shell` container의 이미지(`cfmanteiga/alpine-bash-curl-jq`)도 받는다. mesh 이미지는 OB 두 노드 때 jet1에 넣었는데, 남아 있는지 본다.
 - **manifest:** `istio/tools`를 한 commit으로 고정해 `templates/fortio.yaml`과 `values.yaml`을 받고, 5절의 차이만 바꿔 render한다.
-- **다른 사용:** jihoon, youngmin, 같은 rig를 쓰는 다른 세션(`pgrep -fa 'chain|run_'`), 가장 최근 결과 폴더.
+- **다른 사용:** 다른 사용자, 같은 rig를 쓰는 다른 세션(`pgrep -fa 'chain|run_'`), 가장 최근 결과 폴더.
 
 **스크립트** (`microservices-demo/mesh-bench/overhead/`, 새로 쓰는 것)
 
@@ -182,5 +182,5 @@ manifest의 다른 부분(pod 구성, port, annotation, container `captured`·`u
 - **지금 코드로는 잴 수 없다.** bench/all에는 노드 사이 DPU↔DPU 경로가 없다. 최종 설계는 `~/DPUmesh`의 RDMA + inline IPsec이다.
 - **그때 할 일:**
   - Fortio의 gRPC client와 server에 DPUMesh Go adapter(`dmeshgrpc`)를 붙인다.
-  - jet1 DPU는 PF1만 쓰고, PF0과 jihoon의 것은 건드리지 않는다.
+  - jet1 DPU는 PF1만 쓰고, PF0과 다른 사용자의 것은 건드리지 않는다.
   - 두 DPU의 Arm busy와 DPU proxy CPU를 더 기록한다.

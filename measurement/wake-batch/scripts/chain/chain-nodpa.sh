@@ -90,7 +90,7 @@ quiet 2
 trap fin EXIT
 trap 'exit 143' TERM INT HUP
 SMT_BEFORE=$(cat $SMT)
-log "jet2 before: $(show2) | users: $(who | awk '{print $1}' | sort -u | tr '\n' ' ')| jihoon processes: $(pgrep -u jihoon | wc -l)"
+log "jet2 before: $(show2) | users: $(who | awk '{print $1}' | sort -u | tr '\n' ' ')"
 sudo2 sh -c "echo off > $SMT"
 knobs_on
 log "jet2 set: $(show2)"

@@ -1,5 +1,5 @@
 #!/bin/bash
-# nodpainter-mock-intra.sh (user 2026-12-08 17:0x): intra with the mock control plane as youngmin's repro-23k (CP=mock,
+# nodpainter-mock-intra.sh (user 2026-12-08 17:0x): intra with the mock control plane as the run repro-23k (CP=mock,
 # MOCK_POLICY_ECHO_TARGET=1, the proxy in the DPU's root namespace), the rest as our runs: k8s pods, fat-LTO DPU proxy,
 # one connection, busy-poll on (Mbp, Bbp, A), one rate sweep (500, then 1,000..40,000 by 1,000), then each limit at
 # 500 steps (the sweep's last valid L -> L-500, L+500). No repeats, no instruction pass.

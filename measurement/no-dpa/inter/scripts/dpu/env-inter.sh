@@ -18,7 +18,7 @@ export LINKERD2_PROXY_IDENTITY_SVC_ADDR=${CP_ID_ADDR:?} LINKERD2_PROXY_IDENTITY_
 export LINKERD2_PROXY_DESTINATION_SVC_ADDR=${CP_DST_ADDR:?} LINKERD2_PROXY_DESTINATION_SVC_NAME=linkerd-destination.$L5D
 export LINKERD2_PROXY_POLICY_SVC_ADDR=${CP_POL_ADDR:?} LINKERD2_PROXY_POLICY_SVC_NAME=linkerd-destination.$L5D
 export LINKERD2_PROXY_POLICY_WORKLOAD=${CP_POLICY_WORKLOAD:?} LINKERD2_PROXY_DESTINATION_CONTEXT=${CP_DESTINATION_CONTEXT:?}
-# CP_MODE=mock (user 2026-12-08: as youngmin's repro-23k): this DPU's mocks (start-inter.sh mocks up, CP_*_ADDR on loopback):
+# CP_MODE=mock (user 2026-12-08: as the run repro-23k): this DPU's mocks (start-inter.sh mocks up, CP_*_ADDR on loopback):
 # identity from the integration fixtures, discovery and policy from the mocks (MOCK_POLICY_ECHO_TARGET=1), no service names
 if [ "${CP_MODE:-l5d}" = mock ]; then
     MD=$B/proxy-root/linkerd/app/integration/src/data
