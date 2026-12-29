@@ -1,0 +1,5 @@
+key,value
+app_name,hotelReservation
+fig_alternatives_xmax,2.0
+load_curve_p99_end_ms,1000
+load_curve_p50_end_ms,500

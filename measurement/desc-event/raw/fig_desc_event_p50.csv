@@ -1,0 +1,24 @@
+configuration,offered_calls_per_s,p50_ms
+DPUMesh (ring + wake),500,0.9631430000000001
+DPUMesh (ring + wake),2000,0.5708200000000001
+DPUMesh (ring + wake),4000,0.682569
+DPUMesh (ring + wake),6000,1.102091
+DPUMesh (ring + wake),8000,1.3027829999999998
+DPUMesh (ring + wake),10000,1.5314770000000002
+DPUMesh (ring + wake),12000,1.878183
+DPUMesh (ring + wake),14000,2.20807
+DPUMesh (ring + wake),16000,2.785708
+DPUMesh (ring + wake),18000,3.5531729999999997
+DPUMesh (ring + wake),20000,4.743537999999999
+DPUMesh (ring + wake),22000,6.257335
+Descriptor events,500,0.971985
+Descriptor events,2000,0.47707
+Descriptor events,4000,0.675164
+Descriptor events,6000,1.0927660000000001
+Descriptor events,8000,1.343765
+Descriptor events,10000,1.577624
+Descriptor events,12000,1.8799480000000002
+Descriptor events,14000,2.261288
+Descriptor events,16000,2.740995
+Descriptor events,18000,3.6658519999999997
+Descriptor events,20000,4.676395

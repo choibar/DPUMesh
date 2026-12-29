@@ -1,0 +1,97 @@
+panel,row,size_bytes,mesh,config,x_rate_cps,y_added_both_cores,marker,waypoint
+(a),L7 proxy path only,64,Linkerd,L2-l7,1000,0.1781535834745691,circle,
+(a),L7 proxy path only,64,Linkerd,L2-l7,2500,0.28120850836138134,circle,
+(a),L7 proxy path only,64,Linkerd,L2-l7,5000,0.706841351722681,circle,
+(a),L7 proxy path only,64,Linkerd,L2-l7,10000,1.628262481698731,circle,
+(a),L7 proxy path only,64,Istio sidecar,I2-l7,1000,0.30471981475316157,circle,
+(a),L7 proxy path only,64,Istio sidecar,I2-l7,2500,0.6081799550244571,circle,
+(a),L7 proxy path only,64,Istio sidecar,I2-l7,5000,1.2459822214882124,circle,
+(a),L7 proxy path only,64,Istio sidecar,I2-l7,10000,2.5267110565544604,circle,
+(a),L7 proxy path only,64,Istio ambient,A2-l7,1000,0.3141583690200207,circle,1x2
+(a),L7 proxy path only,64,Istio ambient,A2-l7,2500,0.7328887738250516,circle,1x2
+(a),L7 proxy path only,64,Istio ambient,A2-l7,5000,1.5237094331993912,circle,1x2
+(a),L7 proxy path only,64,Istio ambient,A2-l7,10000,4.078073518657405,square,1x4
+(a),L7 proxy path only,64,Cilium,C2-l7,1000,0.2474846310110803,circle,
+(a),L7 proxy path only,64,Cilium,C2-l7,2500,0.43384691801299047,circle,
+(a),L7 proxy path only,64,Cilium,C2-l7,5000,0.9182809870475692,circle,
+(a),L7 proxy path only,64,Cilium,C2-l7,10000,1.9072117144403276,circle,
+(b),L7 proxy path only,1024,Linkerd,L2-l7,1000,0.23013336528371142,circle,
+(b),L7 proxy path only,1024,Linkerd,L2-l7,2500,0.5540353750337035,circle,
+(b),L7 proxy path only,1024,Linkerd,L2-l7,5000,1.1199555615026018,circle,
+(b),L7 proxy path only,1024,Linkerd,L2-l7,10000,2.4396953773092713,circle,
+(b),L7 proxy path only,1024,Istio sidecar,I2-l7,1000,0.3183273457133573,circle,
+(b),L7 proxy path only,1024,Istio sidecar,I2-l7,2500,0.6612118009025414,circle,
+(b),L7 proxy path only,1024,Istio sidecar,I2-l7,5000,1.243695661865683,circle,
+(b),L7 proxy path only,1024,Istio sidecar,I2-l7,10000,2.71252183225808,circle,
+(b),L7 proxy path only,1024,Istio ambient,A2-l7,1000,0.3676136460870947,circle,1x2
+(b),L7 proxy path only,1024,Istio ambient,A2-l7,2500,0.9170207185838413,circle,1x2
+(b),L7 proxy path only,1024,Istio ambient,A2-l7,5000,1.577107907223616,circle,1x2
+(b),L7 proxy path only,1024,Istio ambient,A2-l7,10000,4.247661763477551,square,1x4
+(b),L7 proxy path only,1024,Cilium,C2-l7,1000,0.254975059327484,circle,
+(b),L7 proxy path only,1024,Cilium,C2-l7,2500,0.4867630960742617,circle,
+(b),L7 proxy path only,1024,Cilium,C2-l7,5000,0.8932466643247636,circle,
+(b),L7 proxy path only,1024,Cilium,C2-l7,10000,1.9965629674149845,circle,
+(c),L7 proxy path only,16384,Linkerd,L2-l7,1000,0.27935453588850767,circle,
+(c),L7 proxy path only,16384,Linkerd,L2-l7,2500,0.6105864561795569,circle,
+(c),L7 proxy path only,16384,Linkerd,L2-l7,5000,1.2958035732262738,circle,
+(c),L7 proxy path only,16384,Linkerd,L2-l7,10000,2.7331629022125554,circle,
+(c),L7 proxy path only,16384,Istio sidecar,I2-l7,1000,0.4028554833652591,circle,
+(c),L7 proxy path only,16384,Istio sidecar,I2-l7,2500,0.8477727440840965,circle,
+(c),L7 proxy path only,16384,Istio sidecar,I2-l7,5000,1.6984270769869907,circle,
+(c),L7 proxy path only,16384,Istio sidecar,I2-l7,10000,2.9645807271675384,circle,
+(c),L7 proxy path only,16384,Istio ambient,A2-l7,1000,0.5677694347301898,circle,1x2
+(c),L7 proxy path only,16384,Istio ambient,A2-l7,2500,1.2908664026086631,circle,1x2
+(c),L7 proxy path only,16384,Istio ambient,A2-l7,5000,3.2330017064520513,square,1x4
+(c),L7 proxy path only,16384,Istio ambient,A2-l7,10000,7.211913361346145,diamond,2x4
+(c),L7 proxy path only,16384,Cilium,C2-l7,1000,0.26495398440607687,circle,
+(c),L7 proxy path only,16384,Cilium,C2-l7,2500,0.46998129220656004,circle,
+(c),L7 proxy path only,16384,Cilium,C2-l7,5000,1.0628566415701934,circle,
+(c),L7 proxy path only,16384,Cilium,C2-l7,10000,2.4245874134143346,circle,
+(d),Every supported policy,64,Linkerd,L2all-all,1000,0.2983066537497445,circle,
+(d),Every supported policy,64,Linkerd,L2all-all,2500,0.70367185968535,circle,
+(d),Every supported policy,64,Linkerd,L2all-all,5000,1.5477762041809786,circle,
+(d),Every supported policy,64,Linkerd,L2all-all,10000,3.040248025888511,circle,
+(d),Every supported policy,64,Istio sidecar,I2all-all,1000,0.45098882044526944,circle,
+(d),Every supported policy,64,Istio sidecar,I2all-all,2500,0.9195272233776035,circle,
+(d),Every supported policy,64,Istio sidecar,I2all-all,5000,1.7795668199882222,circle,
+(d),Every supported policy,64,Istio sidecar,I2all-all,10000,3.299892009339869,circle,
+(d),Every supported policy,64,Istio ambient,A2all-all,1000,0.4291338803364695,circle,1x2
+(d),Every supported policy,64,Istio ambient,A2all-all,2500,0.909872299143919,circle,1x2
+(d),Every supported policy,64,Istio ambient,A2all-all,5000,1.9310942096626453,circle,1x2
+(d),Every supported policy,64,Istio ambient,A2all-all,10000,4.6845653292472065,square,1x4
+(d),Every supported policy,64,Cilium,C2all-all,1000,0.5041300907237605,circle,
+(d),Every supported policy,64,Cilium,C2all-all,2500,1.005943080139141,circle,
+(d),Every supported policy,64,Cilium,C2all-all,5000,1.9650733761600367,circle,
+(d),Every supported policy,64,Cilium,C2all-all,10000,3.777014382801779,circle,
+(e),Every supported policy,1024,Linkerd,L2all-all,1000,0.38453040291853235,circle,
+(e),Every supported policy,1024,Linkerd,L2all-all,2500,0.9410348101104757,circle,
+(e),Every supported policy,1024,Linkerd,L2all-all,5000,1.8758712732665028,circle,
+(e),Every supported policy,1024,Linkerd,L2all-all,10000,3.874958942783892,circle,
+(e),Every supported policy,1024,Istio sidecar,I2all-all,1000,0.41224759736690375,circle,
+(e),Every supported policy,1024,Istio sidecar,I2all-all,2500,0.9742279633326874,circle,
+(e),Every supported policy,1024,Istio sidecar,I2all-all,5000,1.7789730124896401,circle,
+(e),Every supported policy,1024,Istio sidecar,I2all-all,10000,3.466520518431204,circle,
+(e),Every supported policy,1024,Istio ambient,A2all-all,1000,0.5411335812623339,circle,1x2
+(e),Every supported policy,1024,Istio ambient,A2all-all,2500,0.9948978322000119,circle,1x2
+(e),Every supported policy,1024,Istio ambient,A2all-all,5000,1.9363218456168774,circle,1x2
+(e),Every supported policy,1024,Istio ambient,A2all-all,10000,4.913416907270421,square,1x4
+(e),Every supported policy,1024,Cilium,C2all-all,1000,0.4899803814745136,circle,
+(e),Every supported policy,1024,Cilium,C2all-all,2500,1.10266414152865,circle,
+(e),Every supported policy,1024,Cilium,C2all-all,5000,1.9144222453902353,circle,
+(e),Every supported policy,1024,Cilium,C2all-all,10000,3.8499664390165824,circle,
+(f),Every supported policy,16384,Linkerd,L2all-all,1000,0.4214532096812176,circle,
+(f),Every supported policy,16384,Linkerd,L2all-all,2500,0.9872418156211085,circle,
+(f),Every supported policy,16384,Linkerd,L2all-all,5000,2.13034823735813,circle,
+(f),Every supported policy,16384,Linkerd,L2all-all,10000,4.215199220063054,circle,
+(f),Every supported policy,16384,Istio sidecar,I2all-all,1000,0.5813473859813127,circle,
+(f),Every supported policy,16384,Istio sidecar,I2all-all,2500,1.0828744005910345,circle,
+(f),Every supported policy,16384,Istio sidecar,I2all-all,5000,2.1916846105360337,circle,
+(f),Every supported policy,16384,Istio sidecar,I2all-all,10000,3.6479756504226,circle,
+(f),Every supported policy,16384,Istio ambient,A2all-all,1000,0.6588347677833224,circle,1x2
+(f),Every supported policy,16384,Istio ambient,A2all-all,2500,1.4408217552735465,circle,1x2
+(f),Every supported policy,16384,Istio ambient,A2all-all,5000,3.657756198073854,square,1x4
+(f),Every supported policy,16384,Istio ambient,A2all-all,10000,7.843372749516837,diamond,2x4
+(f),Every supported policy,16384,Cilium,C2all-all,1000,0.518889449404224,circle,
+(f),Every supported policy,16384,Cilium,C2all-all,2500,1.0871652121229474,circle,
+(f),Every supported policy,16384,Cilium,C2all-all,5000,2.1801051813414043,circle,
+(f),Every supported policy,16384,Cilium,C2all-all,10000,4.328649097177459,circle,

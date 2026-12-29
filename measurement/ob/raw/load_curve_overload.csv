@@ -1,0 +1,10 @@
+mesh,config,policies,first_dropped_rps_cpu_points,first_dropped_rps_latency_points,highest_clean_rps_latency_points,highest_clean_rps_cpu_points,single_points_left_out_cpu,single_points_left_out_latency
+No sidecar,N0-nosidecar,base,7250,7250,7000,7000,,
+Linkerd,L2-l7,base,3250,3250,3000,3000,,
+Linkerd,L2all-all,all,2500,2500,2250,2250,,
+Istio sidecar,I2-l7,base,2750,2750,2500,2500,,
+Istio sidecar,I2all-all,all,2250,2250,2000,2000,,
+Istio ambient,A2-l7,base,3500,3500,3250,3250,,
+Istio ambient,A2all-all,all,2750,2750,2500,2500,,
+Cilium,C2-l7,base,3750,3750,3500,3500,,
+Cilium,C2all-all,all,2000,2000,1750,1750,,

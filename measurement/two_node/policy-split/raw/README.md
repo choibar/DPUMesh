@@ -1,0 +1,26 @@
+# raw: 두 노드 정책 비용 분해의 값
+
+- `split_ob.csv`, `split_dsb.csv`: 점(구성 × 부하)마다 세 행. `server` = `jet2`(backend 서버), `jet1`(frontend 서버), `both`(두 서버 합, 그림의 막대). 값은 core 단위이고 반올림하지 않았다.
+  - 항목 열: `host_app`, `rpc`, `host_kernel`, `mesh_kernel`, `l7_parsing`, `policy`, `telemetry`, `mtls`, `proxy_runtime`, `proxy_nosym`(cilium-envoy user), `kernel_nocg`, `mesh_agents`, `mgmt_other`. 모두 더하면 `host`.
+  - 측정 열: `app_cores`, `proxy_cores`(CPU 창), `perf_app_cores`, `perf_proxy_cores`(perf 창의 같은 그룹, 검증용), `meshcp_cores`(mesh control plane), `user_slice`(로그인 세션, host에서 뺀 값), `p50_ms`, `p99_ms`, `rps`, `dropped`, `fail_rate`, `restarted_containers`, `waypoint`(ambient: replica x worker @ 위치), `dir`(원본 점 폴더).
+  - `go_frames_named`(DSB): 이름을 얻은 Go frame / 전체 Go frame.
+- **키와 이름 열:** 키는 이름과 달라도 그대로 둔다.
+  - `app`: `ob`(Online Boutique), `dsb`(DeathStarBench hotelReservation)
+  - `mesh`: 그림의 mesh 이름(`No sidecar`, `Linkerd`, `Istio sidecar`, `Istio ambient`, `Cilium`)
+  - `config`: 구성 키
+    - `N0-nosidecar`: no sidecar(mesh를 쓰지 않는 구성)
+    - `L2-l7`, `I2-l7`, `A2-l7`, `C2-l7`: Linkerd, Istio sidecar, Istio ambient, Cilium의 L7 경로만(L7 proxy 경로만 켠 구성, 그림의 L7)
+    - `L2all-all`, `I2all-all`, `A2all-all`, `C2all-all`: 같은 mesh의 정책 모두(그 mesh가 지원하는 정책을 모두 켠 구성, 그림의 All)
+  - `rate_rps`: 보낸 부하(offered load, req/s)
+  - `host`: host CPU(core). 서버마다 `/proc/stat` busy core에서 로그인 세션(`user.slice`)을 뺀 값이고, `both` 행은 두 서버의 합이다
+  - `rps`: 점의 `summary.json`이 적은 처리량(req/s)
+  - `dropped`: drop된 요청 수. drop은 부하 생성기가 정해진 때 보내지 못한 요청이다(OB k6의 dropped iterations. DSB의 wrk2는 연결을 유지해서 drop이 없다)
+  - `fail_rate`: 실패(응답이 오류인 요청)의 비율. DSB는 두 노드 harness가 wrk2 출력을 `run.py`의 `wrk2_one`으로 읽어 `Non-2xx or 3xx responses`와 `Socket errors`의 connect·read·write를 실패로 센다. `Socket errors`의 `timeout` 수는 실패가 아니다: wrk2(`src/wrk.c`의 `check_timeouts`)는 2 s마다 마지막 요청을 쓴 지 2 s가 지난 연결을 하나씩 셀 뿐, 연결을 닫거나 요청을 실패로 돌리지 않는다
+- `fig_policy_split_ob.csv`, `fig_policy_split_dsb.csv`: 그림의 막대 하나에 한 줄. 그림이 그린 값 그대로다.
+  - `rate_rps`: 칸의 보낸 부하(req/s). `mesh`, `config`: 위와 같다. `bar`: 막대 아래 라벨(No sidecar, L7, All)
+  - 항목 이름 열(Host application부터 Management까지): 막대 안 그 항목의 높이(core). 그림 범례의 이름 그대로다
+  - `host_cores (bar top)`: 막대 꼭대기 = host CPU(core, 두 서버 합)
+  - `label above the bar (host / no sidecar host)`: 막대 위 배율. 같은 부하의 no sidecar host CPU로 나눈 값이다(no sidecar 막대는 비어 있다)
+- `CLASSIFICATION.md`: 항목을 어떻게 나눴는지(그룹, perf, 이름 규칙, 한계, 두 노드에서 더한 것).
+- 250 req/s 행은 배포의 데움 점이다. 그림과 보고서에는 쓰지 않았다.
+- 그림에서 뺀 점(OB Cilium All 2,000 req/s)도 `split_ob.csv`에 있다.

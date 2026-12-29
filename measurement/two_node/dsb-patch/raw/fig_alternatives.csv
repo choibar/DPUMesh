@@ -1,0 +1,11 @@
+mesh,rate_rps,proxy,label_above_part,segment,fill,left_cores,width_cores,right_cores,label_in_segment,label_at_bar_end,label_at_bar_end_total_cores,label_at_bar_end_change_pct_vs_istio_sidecar
+Istio sidecar,500,sidecar,sidecars,user space,solid #eb6834,0.0,0.9546997276755661,0.9546997276755661,0.95,,,
+Istio sidecar,500,sidecar,sidecars,kernel,solid #eb6834 alpha 0.45,0.9546997276755661,0.2566198383892848,1.211319566064851,0.26,1.21,1.211319566064851,
+Linkerd,500,sidecar,sidecars,user space,solid #2a78d6,0.0,0.5439096554243912,0.5439096554243912,0.54,,,
+Linkerd,500,sidecar,sidecars,kernel,solid #2a78d6 alpha 0.45,0.5439096554243912,0.27873820997719445,0.8226478654015856,0.28,0.82 (-32%),0.8226478654015856,-32.0866360580571
+Istio ambient,500,ztunnel,ztunnel,user space,solid #1baf7a,0.0,0.15554139387029323,0.15554139387029323,0.16,,,
+Istio ambient,500,ztunnel,ztunnel,kernel,solid #1baf7a alpha 0.45,0.15554139387029323,0.3141135917075184,0.4696549855778116,0.31,,,
+Istio ambient,500,waypoint,waypoint,user space,solid #1baf7a,0.4696549855778116,0.5185037813107044,0.988158766888516,0.52,,,
+Istio ambient,500,waypoint,waypoint,kernel,solid #1baf7a alpha 0.45,0.988158766888516,0.1780395289236329,1.1661982958121488,0.18,1.17 (-4%),1.1661982958121488,-3.724968333441958
+Cilium,500,cilium-envoy,cilium-envoy,user space,solid #eda100,0.0,0.3972442872039053,0.3972442872039053,0.40,,,
+Cilium,500,cilium-envoy,cilium-envoy,kernel,solid #eda100 alpha 0.45,0.3972442872039053,0.12504617064294316,0.5222904578468485,0.13,0.52 (-57%),0.5222904578468485,-56.882521138200914

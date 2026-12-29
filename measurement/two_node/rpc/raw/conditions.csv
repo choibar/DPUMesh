@@ -1,0 +1,21 @@
+key,value
+node_server,"jet2: Intel Xeon 6515P, 16 cores, Ubuntu 24.04, kernel 6.8.0-146; the fortioserver pods, its mesh data plane, the Kubernetes control plane"
+node_client,"jet1: Intel Xeon 6515P, 16 cores, Ubuntu 24.04, kernel 6.8.0-147; the fortioclient pods (the load), its mesh data plane, the mesh control planes (Linkerd, istiod, cilium-operator, OpenTelemetry collector)"
+path,"client pod (jet1) -> flannel host-gw over the BlueField PF0 link (200 Gbit/s, 10.200.0.1 <-> 10.200.0.2) -> server pod (jet2)"
+cpu,"jet2 and jet1: 2.3 GHz fixed, turbo off, uncore 2.2/2.5 GHz fixed, SMT off, C6/C6P off (C1/C1E on), THP madvise, irqbalance off"
+knobs_jet2,"jet2 kernel 6.8.0-146-generic smt=off online=0-15 no_turbo=1 gov=performance freq=2300000-2300000 cpu15=2300000-2300000 uncore=2200000-2200000 2500000-2500000 2500000-2500000  C6/C6P: 64/64 disabled, 14346145584 entries thp=[madvise] irqbalance=inactive"
+knobs_jet1,"jet1 kernel 6.8.0-147-generic smt=off online=0-15 no_turbo=1 gov=performance freq=2300000-2300000 cpu15=2300000-2300000 uncore=2200000-2200000 2500000-2500000 2500000-2500000  C6/C6P: 32/32 disabled, 2474803508 entries thp=[madvise] irqbalance=inactive"
+kubernetes,"1.34.11, flannel host-gw; Cilium chained after flannel on both nodes in the Cilium configurations"
+app,"Istio's official benchmark (istio/tools perf/benchmark at 110966d0): fortioclient / fortioserver pods, fortio 1.76.0 (fortio/fortio@sha256:3dd31ddeb4f9...), gRPC ping (the server echoes the message)"
+pods,"4 fortioclient pods on jet1, 3 fortioserver pods on jet2"
+app_cpu,"request 100m per application container, no limit (Istio sidecar request 100m, Linkerd proxy none)"
+load,"fortio load -grpc -ping -payload-size <size> in every client pod at once (kubectl exec, container uncaptured), -c 32 -qps <rate>/4 -t 15s, -jitter=False -uniform=True -nocatchup=False -keepalive=True -r 0.00001 -httpbufferkb=128; one call at a time: one client pod, -c 1 -qps 0"
+window,"fortio 15 s (latency over the whole run, each connection's first call excluded); CPU 2.5-10 s after the start"
+host_cpu,"/proc/stat busy - user.slice, per node; host = jet2 + jet1"
+redo,a point with >= 0.3 core of login sessions + other users' pods on either node in its CPU window: measured again (the busy attempt kept as r<rate>.busy<k>)
+figures_use,phase 1 points (main/) with no failed call and >= 99% of the offered rate
+linkerd,"edge-26.8.4, proxy 1 worker, mTLS"
+istio_sidecar,"1.31.1, concurrency 1, mTLS"
+istio_ambient,"1.31.1, ztunnel 8 workers on each node, mTLS (HBONE); waypoint: 1x2 on jet1: 1024 B 1000, 1024 B 2500, 1024 B 5000, 1024 B one, 16384 B 1000, 16384 B 2500, 16384 B one, 64 B 1000, 64 B 2500, 64 B 5000, 64 B one; 1x4 on jet1: 1024 B 10000, 16384 B 5000, 64 B 10000; 2x4 on both (one replica each): 16384 B 10000"
+cilium,"1.20.4 on both nodes, cilium-envoy 16 workers per node (the L7 policy on the server port: jet2's cilium-envoy); L7 proxy path only without access log, every supported policy with access log and Hubble metrics"
+policies,"every supported policy = mk.py's steps on the fortioserver Service: HTTPRoute (regex path + header match, header added, 90/10 split to a canary Service of the same pods, 10 s timeout), authorization (client identity, gRPC path), retries/timeout (Linkerd), circuit breaking, local rate limit far above the load, access log and tracing 1% (Fortio starts no traces: Linkerd emits no spans)"

@@ -1,0 +1,87 @@
+workload,configuration,x,x_value,dpu_cpu_per_request_core_us,packets_per_request_dpu_port
+OB,Strawman: optimized proxy,achieved throughput (req/s),249.23076923076923,7235.613432340472,104.79818930041152
+OB,Strawman: optimized proxy,achieved throughput (req/s),501.2307692307692,6213.33907222976,98.97056036562171
+OB,Strawman: optimized proxy,achieved throughput (req/s),748.8461538461538,5111.841635779708,95.67955617496732
+OB,Strawman: optimized proxy,achieved throughput (req/s),1003.9230769230769,3975.514860504517,71.2959283584301
+OB,DPUMesh: optimized transport,achieved throughput (req/s),245.92307692307693,7028.671870347658,0.003248718109975075
+OB,DPUMesh: optimized transport,achieved throughput (req/s),499.7692307692308,5615.054222250913,0.0038365789883515336
+OB,DPUMesh: optimized transport,achieved throughput (req/s),993.4615384615385,3822.5206020981227,0.000805265195509098
+OB,DPUMesh: optimized transport,achieved throughput (req/s),1505.1538461538462,2650.6559102023525,0.0005870844580446971
+OB,DPUMesh: optimized transport,achieved throughput (req/s),1999.0,2001.000500250125,0.0005328896139141527
+OB,DPUMesh: optimized transport,achieved throughput (req/s),2490.5384615384614,1604.8886986731734,0.0005957264054087725
+OB,DPUMesh: optimized transport,achieved throughput (req/s),3244.153846153846,1232.9871484801063,0.00024692666524903507
+DSB,Strawman: optimized proxy,achieved throughput (req/s),495.47,2602.6603511630874,41.29669199214978
+DSB,Strawman: optimized proxy,achieved throughput (req/s),991.13,2434.050120522365,41.58760061692608
+DSB,Strawman: optimized proxy,achieved throughput (req/s),1964.77,1923.0323541745972,38.53920460103711
+DSB,Strawman: optimized proxy,achieved throughput (req/s),2935.02,1356.8011486172354,27.37991742955379
+DSB,Strawman: optimized proxy,achieved throughput (req/s),3890.92,1028.034500837848,17.877774840898045
+DSB,Strawman: optimized proxy,achieved throughput (req/s),4777.72,836.648335825365,12.801034187309448
+DSB,DPUMesh: optimized transport,achieved throughput (req/s),495.4,2249.2076096532883,0.0018960002644748688
+DSB,DPUMesh: optimized transport,achieved throughput (req/s),994.53,1877.2093154308702,0.0008094134882338267
+DSB,DPUMesh: optimized transport,achieved throughput (req/s),1965.3899999999999,1659.9810226485681,0.0004093831502870061
+DSB,DPUMesh: optimized transport,achieved throughput (req/s),3886.31,1013.9287646417872,0.0004485662041888466
+DSB,DPUMesh: optimized transport,achieved throughput (req/s),5812.550000000001,687.935195072869,0.00023069397213322453
+DSB,DPUMesh: optimized transport,achieved throughput (req/s),7639.5199999999995,523.4178733630285,3.5095712363783794e-05
+DSB,DPUMesh: optimized transport,achieved throughput (req/s),9430.42,424.1592633201915,8.526220382397836e-05
+microbench,Strawman: optimized proxy,achieved throughput (calls/s),500.0566776897397,1062.9425728043582,8.810808257854672
+microbench,Strawman: optimized proxy,achieved throughput (calls/s),1000.0532990110162,,8.550681539142872
+microbench,Strawman: optimized proxy,achieved throughput (calls/s),1500.0568391645782,627.464375291505,7.328521666099332
+microbench,Strawman: optimized proxy,achieved throughput (calls/s),2000.1979443965727,474.8820443456127,5.593410618561404
+microbench,Strawman: optimized proxy,achieved throughput (calls/s),2500.1985148820822,377.6003480381285,4.446808211456974
+microbench,Strawman: optimized proxy,achieved throughput (calls/s),3000.0293709295047,311.8452881702358,3.523377583174564
+microbench,Strawman: optimized proxy,achieved throughput (calls/s),3499.9244684462215,270.8391781630335,3.0204870790772143
+microbench,Strawman: optimized proxy,achieved throughput (calls/s),4003.0955057246756,235.86288281610135,2.53455590260012
+microbench,Strawman: optimized proxy,achieved throughput (calls/s),4500.53167922879,210.21378387853764,2.3154233716818013
+microbench,Strawman: optimized proxy,achieved throughput (calls/s),4999.658286685728,193.37814488731203,2.176890191785124
+microbench,Strawman: optimized proxy,achieved throughput (calls/s),5500.516050642132,175.9476786164543,2.065563454251632
+microbench,Strawman: optimized proxy,achieved throughput (calls/s),6000.449509926381,161.7525876500585,1.938077866224328
+microbench,Strawman: optimized proxy,achieved throughput (calls/s),6499.4770974878775,144.39703215026464,1.6738258133014974
+microbench,Strawman: optimized proxy,achieved throughput (calls/s),6998.382271698029,134.35738770546334,1.6148718896600915
+microbench,Strawman: optimized proxy,achieved throughput (calls/s),7495.058755001675,126.09317531301278,1.518574231597712
+microbench,Strawman: optimized proxy,achieved throughput (calls/s),7997.382660802124,122.55430031721563,1.501251985613447
+microbench,Strawman: optimized proxy,achieved throughput (calls/s),8501.550152527167,110.71955842171583,1.3840088088439413
+microbench,Strawman: optimized proxy,achieved throughput (calls/s),8998.251596518388,105.9759748457636,1.3525835590697632
+microbench,Strawman: optimized proxy,achieved throughput (calls/s),9502.496069782595,103.4500751083414,1.3062928594543768
+microbench,Strawman: optimized proxy,achieved throughput (calls/s),10016.359096223068,94.92047625529759,1.1571471674369063
+microbench,DPUMesh: optimized transport,achieved throughput (calls/s),499.9712064082374,806.7196657419038,0.0033085145533503606
+microbench,DPUMesh: optimized transport,achieved throughput (calls/s),999.993665740123,,0.0018480701869319869
+microbench,DPUMesh: optimized transport,achieved throughput (calls/s),1499.9970640557467,606.7956713653547,0.0005184140583713112
+microbench,DPUMesh: optimized transport,achieved throughput (calls/s),1999.9773130573517,466.04499398704286,0.0005345748668538321
+microbench,DPUMesh: optimized transport,achieved throughput (calls/s),2499.7958920854103,363.38844680917987,0.000591194645286529
+microbench,DPUMesh: optimized transport,achieved throughput (calls/s),2999.9240200243676,308.5255872287056,0.000259288000614262
+microbench,DPUMesh: optimized transport,achieved throughput (calls/s),3499.54113937984,273.095421186186,0.00022223880387295627
+microbench,DPUMesh: optimized transport,achieved throughput (calls/s),4000.0431153868562,236.3122133351847,0.00019439547066697798
+microbench,DPUMesh: optimized transport,achieved throughput (calls/s),4499.953828001915,216.15397935341977,0.00021585882182670354
+microbench,DPUMesh: optimized transport,achieved throughput (calls/s),5001.096489880428,190.35530071250727,0.00038790078100335676
+microbench,DPUMesh: optimized transport,achieved throughput (calls/s),5500.487422585459,169.72665585235293,0.00013419795883044748
+microbench,DPUMesh: optimized transport,achieved throughput (calls/s),6000.093107693047,158.89721061661916,0.0003883968660191042
+microbench,DPUMesh: optimized transport,achieved throughput (calls/s),6498.876404529438,150.2803924409716,0.00011969053908844985
+microbench,DPUMesh: optimized transport,achieved throughput (calls/s),6999.6734218368965,139.11154847918286,0.00013877283070171903
+microbench,DPUMesh: optimized transport,achieved throughput (calls/s),7495.896572126498,127.24721307369788,0.0001231250330400792
+microbench,DPUMesh: optimized transport,achieved throughput (calls/s),7999.672843958667,117.72662583236713,9.238388555302686e-05
+microbench,DPUMesh: optimized transport,achieved throughput (calls/s),8499.095118969673,110.81512109983552,0.00010852920596344898
+microbench,DPUMesh: optimized transport,achieved throughput (calls/s),9000.987822563575,108.61565657129772,8.627282992868402e-05
+microbench,DPUMesh: optimized transport,achieved throughput (calls/s),9498.935423301975,100.87571011593958,8.175062886658304e-05
+microbench,DPUMesh: optimized transport,achieved throughput (calls/s),9998.311901061361,95.73600554291131,0.00019447733981904863
+microbench,DPUMesh: optimized transport,achieved throughput (calls/s),10498.997562132767,90.41007367641836,7.035187192397515e-05
+microbench,DPUMesh: optimized transport,achieved throughput (calls/s),10996.386517094405,85.48094697454212,8.397473762761507e-05
+microbench,DPUMesh: optimized transport,achieved throughput (calls/s),11499.60042860838,83.07213891531717,6.763887616471964e-05
+microbench,DPUMesh: optimized transport,achieved throughput (calls/s),11995.79897758664,78.97501640555389,0.00016929969400754553
+microbench,DPUMesh: optimized transport,achieved throughput (calls/s),12500.343678956686,75.71352310990702,7.385017828097275e-05
+microbench,DPUMesh: optimized transport,achieved throughput (calls/s),12996.049456440658,73.43189868400343,5.9812596406711265e-05
+microbench,DPUMesh: optimized transport,achieved throughput (calls/s),13491.613240946654,70.69813900363893,6.844343320675513e-05
+microbench,DPUMesh: optimized transport,achieved throughput (calls/s),14000.128687544506,68.37662529843193,5.550734098769119e-05
+closed loop,Strawman: optimized proxy,requests outstanding per connection,1,258.11114265802854,3.990016964935016
+closed loop,Strawman: optimized proxy,requests outstanding per connection,2,172.4249098563476,1.9609300532266987
+closed loop,Strawman: optimized proxy,requests outstanding per connection,4,122.5445142948176,0.9992079308365295
+closed loop,Strawman: optimized proxy,requests outstanding per connection,8,89.18509249830873,0.490666674644855
+closed loop,Strawman: optimized proxy,requests outstanding per connection,16,75.91400461557149,0.500279957894991
+closed loop,Strawman: optimized proxy,requests outstanding per connection,32,62.97072675968172,0.30736661489552014
+closed loop,Strawman: optimized proxy,requests outstanding per connection,64,59.58456094126937,0.23508102931235528
+closed loop,DPUMesh: optimized transport,requests outstanding per connection,1,176.50665867888503,3.344067157250491e-05
+closed loop,DPUMesh: optimized transport,requests outstanding per connection,2,110.11085192181204,1.774187138420402e-05
+closed loop,DPUMesh: optimized transport,requests outstanding per connection,4,79.12619857065313,1.0225920808248741e-05
+closed loop,DPUMesh: optimized transport,requests outstanding per connection,8,60.71954141199202,5.89860082219449e-06
+closed loop,DPUMesh: optimized transport,requests outstanding per connection,16,56.9226867484674,5.371790165348343e-06
+closed loop,DPUMesh: optimized transport,requests outstanding per connection,32,52.765018903068025,4.984101281774485e-06
+closed loop,DPUMesh: optimized transport,requests outstanding per connection,64,50.42808331890271,6.337174167836303e-06
