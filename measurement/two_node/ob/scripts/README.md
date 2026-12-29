@@ -266,7 +266,7 @@ SF 하드웨어 pool과 Host/DPU 빌드는 사전에 준비한다.
 할당·해제 및 two-node E2E 검증은 별도로 실행해야 한다.
 
 2026-12-02 실행은 100 RPS 첫 점에서 drop/지연 기준에 걸려 상위 부하를 중단했다. 정상 처리 용량 곡선으로 해석하지 않는다.
-실제 설정, 과거 baseline과의 NodePort·측정 구간 차이, 원시 로그와 CPU 사용량은 [결과 보고서](../../../../bench-results/ob-dpumesh-sweep-20261202/report.ko.txt)에 있다.
+실제 설정, 과거 baseline과의 NodePort·측정 구간 차이, 원시 로그와 CPU 사용량을 담은 결과 보고서(`bench-results/ob-dpumesh-sweep-20261202/report.ko.txt`)는 이 저장소에 없다.
 
 
 OB 실행 노드와 부하 발생기

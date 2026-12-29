@@ -106,7 +106,7 @@ libuv).
   until `EAGAIN`, which arms the fd. Every process polls it, a client too.
 - A QP's fd is readable when that QP has events. `dmesh_poll_qp` until it
   returns 0 settles the fd and arms it for the next sleep. Received data
-  raises its own QP's fd alone ([flow wake](HOST.md#flow-wake)).
+  raises its own QP's fd alone ([who polls](HOST.md#who-polls-and-what-wakes-it)).
 
 ## Transport semantics
 
@@ -118,7 +118,7 @@ libuv).
   close arrives as `RECV_FIN`.
 - A QP's receive buffers are consumed in arrival order on the wire: a buffer
   held for long stalls only that QP.
-- One `RECV` carries at most 8192 bytes.
+- One `RECV` carries at most 64 KiB.
 - A lost Comch session (the DPU proxy restarted or the device went away)
   never recovers. The channel's poller, or a dial, that first sees it ends
   the process with exit status 75, so its supervisor restarts it onto a live

@@ -77,7 +77,7 @@ Configure `DPUMESH_PCI_ADDR` and `DPUMESH_SERVER` (and, outside a Pod,
 `DPUMESH_POD_IP`) before opening a connection. A server additionally sets
 `DPUMESH_PORT`, the port it serves on its Pod IP, or a `DPUMESH_SERVICE`
 `<host>:<port>` [service target](../../../design/API.md#naming) to serve instead.
-[Root configuration](../../../README.md#configuration) defines these values.
+[Root configuration](../../../design/HOST.md#configuration) defines these values.
 
 The `dmeshgo/dmeshgrpc` package switches a program by configuration alone:
 with `DPUMESH_ENABLE=1`, `dmeshgrpc.Listen(tcpAddr)` serves the process's target

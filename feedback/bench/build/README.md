@@ -28,7 +28,7 @@ TREE=~/DPUMesh-armdma build/build-host.sh
 TREE=~/DPUMesh-armdma DPU_DIR=dpumesh-armdma build/build-dpu.sh
 ```
 
-branch나 거기 고정된 proxy commit이 GitHub에 없으면 그 측정은 jet2의 checkout에서만 된다. mock 서버는 네 branch 모두 `dpumesh-bench`의 것을 쓴다. 그래서 `build/build-dpu.sh`를 먼저 한다.
+mock 서버는 네 branch 모두 `dpumesh-bench`의 것을 쓴다. 그래서 `build/build-dpu.sh`를 먼저 한다.
 
 ## Build option
 

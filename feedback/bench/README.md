@@ -27,7 +27,7 @@ directory마다 `README.md`는 사용법, `case.sh`는 그 측정의 공통 조�
 **2. 소스.** 다른 자리에 두면 `common/rig.sh`의 변수로 알려 준다.
 
 ```sh
-git clone --recurse-submodules -b feedback https://github.com/choibar/DPUMesh ~/DPUMesh
+git clone --recurse-submodules https://github.com/choibar/DPUMesh ~/DPUMesh
 # 앱 측정만
 git clone https://github.com/choibar/DeathStarBench ~/DeathStarBench-choibar
 git clone -b dpumesh https://github.com/jukebox03/microservices-demo ~/microservices-demo

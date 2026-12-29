@@ -109,23 +109,10 @@ address resolution does not depend on it. The bare-metal mock controllers read
 production Consul/Kubernetes watcher. DMA readiness is checked with gRPC probes,
 not TCP connects to the endpoint keys.
 
-On the DPU, build transport before proxy, then launch:
+On the DPU, build the transport, the proxy and the mock controllers, then launch:
 
 ```sh
-ninja -C /path/to/DPUMesh/src/transport/build
-# From linkerd2-proxy; flags match the validated testbed release build.
-RUSTFLAGS='--cfg tokio_unstable -C target-cpu=native' cargo rustc \
-  -p linkerd2-proxy --release --offline --bin linkerd2-proxy -- \
-  -C lto=thin -C codegen-units=16 \
-  -C link-arg=-L/opt/mellanox/doca/lib/aarch64-linux-gnu \
-  -C link-arg=-L/opt/mellanox/flexio/lib \
-  -C link-arg=-ldoca_common -C link-arg=-ldoca_dpa -C link-arg=-lflexio
-# Rebuild the controllers too: policy/destination now consume the manifest.
-for bin in mock-policy mock-destination mock-identity; do
-  RUSTFLAGS='--cfg tokio_unstable -C target-cpu=native' cargo rustc \
-    -p linkerd-app-integration --release --offline --bin "$bin" -- \
-    -C lto=thin -C codegen-units=16
-done
+/path/to/DPUMesh/bench/build-dpu.sh
 # Generate the host topology first and copy the same file to the DPU.
 DSB_ROUTES_FILE=/path/to/copied-topology.json \
   bash /path/to/DPUMesh/bench/deathstarbench/proxy-start.sh 4 /path/to/dpu-run

@@ -85,5 +85,5 @@ receive credit held and resumed. `dpumesh_stream_smoke` is the device test, run
 by hand: `server` echoes the streams routed to the process's target, and
 `client <target> <count> <size>` checks every echoed byte and prints the
 round-trip times.
-[Configuration](../../../README.md#configuration) applies to both processes.
+[Configuration](../../../design/HOST.md#configuration) applies to both processes.
 See [gRPC ownership](../../../design/GRPC.md).
