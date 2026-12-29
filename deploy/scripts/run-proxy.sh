@@ -2,11 +2,11 @@
 # The DPU, as root, in the foreground: the client that brings the signed feeds, and
 # the proxy. Every setting comes from the environment; README.md lists them.
 set -euo pipefail
-root=$(cd "$(dirname "$0")/.." && pwd)
+root=$(cd "$(dirname "$0")/../.." && pwd)
 for name in DPUMESH_NODE_NAME LINKERD2_PROXY_DOCA_{DEV,REP}_PCI_ADDR \
     LINKERD2_PROXY_IDENTITY_{LOCAL_NAME,TRUST_ANCHORS,DIR,TOKEN_FILE} \
     LINKERD2_PROXY_{IDENTITY,DESTINATION,POLICY}_SVC_ADDR LINKERD2_PROXY_POLICY_WORKLOAD; do
-    [ -n "${!name:-}" ] || { echo "$name is not set (deploy/README.md)" >&2; exit 2; }
+    [ -n "${!name:-}" ] || { echo "$name is not set (deploy/scripts/README.md)" >&2; exit 2; }
 done
 ETC=${ETC:-/etc/dpumesh}
 RUN=${RUN:-/run/dpumesh-runtime}

@@ -45,7 +45,7 @@ install -m 600 /dev/null ~/.config/dpumesh-bench/pw -D && read -rs p && echo "$p
 ```sh
 build/build-host.sh && build/build-dpu.sh                       # 모두에 필요하다
 build/build-dpu.sh linkerd                                      # fig04, fig15
-ssh -t <DPU> 'sudo dpumesh-bench/deploy/create-sfs.sh -p 1 -s 32 -o 100 -R'   # TCP로 비교하는 측정. DPU가 켜질 때마다
+ssh -t <DPU> 'sudo dpumesh-bench/deploy/scripts/create-sfs.sh -p 1 -s 32 -o 100 -R'   # TCP로 비교하는 측정. DPU가 켜질 때마다
 ```
 
 **5. 앱 측정 (fig03, fig04cd, fig09-10, fig11).**
@@ -73,6 +73,14 @@ fig12b-dpa-vs-arm/run-dpumesh.sh             # 결과: bench-results/feedback/<d
 - host에서, 하나씩 돌린다. 스크립트는 자기가 띄운 것을 끝에 모두 내린다.
 - 두 노드 측정(`fig11-`, `extra-two-node-echo`)은 빌드한 뒤 `common/two-node.sh copy`를 한 번 한다. fig11은 두 번째 노드에도
   OB가 같은 자리에 같은 방법으로 빌드되어 있어야 한다.
+
+## DPUMesh를 띄우는 방법
+
+[`deploy/install.sh`](../../deploy)로 설치하지 않고, 스크립트가 DPU에서 proxy를 직접 띄운다. DPU는 cluster 밖에 있다.
+
+- **비교하는 측정은 이래야 한다.** 고치지 않은 Linkerd, Envoy, 다른 branch의 proxy처럼 `install.sh`가 설치하지 않는 것을 띄운다.
+- **앱 측정(fig09-10, fig11)의 DPUMesh는 `install.sh`로 옮길 수 있다.** 옮기면 값을 다시 재야 한다. Pod들이 PF 하나를 함께 쓰는
+  대신 SF를 하나씩 쓰고, DPU의 Arm core를 kubelet도 쓴다.
 
 ## 목록
 

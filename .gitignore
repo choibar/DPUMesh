@@ -9,6 +9,9 @@ CLAUDE.md
 # local test binary
 /legacy/dmesh-router-cpp/test/test_transcode
 
+# the administrator's cluster, for deploy/install.sh
+/deploy/cluster.conf
+
 # host library build tree
 /build/
 /src/transport/build/

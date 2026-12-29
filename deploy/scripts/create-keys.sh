@@ -1,21 +1,24 @@
 #!/bin/bash
-# Keys and certificates for one node, written under $KIT (default ~/dpumesh-kit)
-# on the host. The CA and its certificates last 30 days: for a trial, not for
-# production.
-#   pki/ca.{crt,key}            one test CA
+# Keys and certificates, written under $KIT (default ~/dpumesh-kit). install.sh
+# takes the cluster's from here into Kubernetes, where the controller issues the
+# certificates of the nodes. With NODE it also makes those of one node, for the
+# programs run by hand; nothing renews them.
+#   pki/ca.{crt,key}            the CA. It and what it signs here last $DAYS (30) days
+#   controller-keys/            Ed25519 topology signing key (raw 32 B) + active
+#   controller-pub/             its public half, the DPU's DPUMESH_CONTROLLER_KEY_DIR
+#   feed-keys/                  HMAC key for node-scoped feeds + active
+# and with NODE
 #   pki/node.{crt,key}          the node: URI SAN spiffe://dpumesh.io/node/$NODE.
 #                               The DRA driver presents it to the DPU's local
 #                               control; the DPU's feed fetcher to the controller.
 #   pki/dpu-server.{crt,key}    the DPU's local control, DNS SAN $DPU_NAME
 #   pki/controller.{crt,key}    the controller's listener, IP SAN $CONTROLLER_IP
-#   controller-keys/            Ed25519 topology signing key (raw 32 B) + active
-#   controller-pub/             its public half, the DPU's DPUMESH_CONTROLLER_KEY_DIR
-#   feed-keys/                  HMAC key for node-scoped feeds + active
 #   node-static.pub             placeholder DPU static key (hex), reported to the controller
 #   nodes                       the controller's operator node file
 set -euo pipefail
 KIT=${KIT:-$HOME/dpumesh-kit}
-: "${NODE:?the Kubernetes name of this host}"
+DAYS=${DAYS:-30}
+NODE=${NODE:-} # the Kubernetes name of the host
 DPU_NAME=${DPU_NAME:-dpu.$NODE.dpumesh}
 CONTROLLER_IP=${CONTROLLER_IP:-192.168.100.1}
 DPU_RDMA=${DPU_RDMA:-192.168.100.2:4790}
@@ -23,20 +26,10 @@ mkdir -p "$KIT"/{pki,controller-keys,controller-pub,feed-keys}
 chmod 700 "$KIT" "$KIT"/controller-keys "$KIT"/controller-pub "$KIT"/feed-keys
 cd "$KIT/pki"
 
-openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 30 \
-    -subj "/CN=dpumesh test CA" -keyout ca.key -out ca.crt 2>/dev/null
-leaf() {   # name san
-    openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -subj "/CN=$1" \
-        -keyout "$1.key" -out "$1.csr" 2>/dev/null
-    openssl x509 -req -in "$1.csr" -CA ca.crt -CAkey ca.key -CAcreateserial -days 30 \
-        -extfile <(printf 'subjectAltName=%s\nextendedKeyUsage=serverAuth,clientAuth\n' "$2") \
-        -out "$1.crt" 2>/dev/null
-    rm -f "$1.csr"
-}
-leaf node "URI:spiffe://dpumesh.io/node/$NODE"
-leaf dpu-server "DNS:$DPU_NAME"
-leaf controller "IP:$CONTROLLER_IP,DNS:dpumesh-controller"
-chmod 600 ./*.key
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days "$DAYS" \
+    -subj "/CN=dpumesh CA" -addext keyUsage=critical,keyCertSign,cRLSign \
+    -keyout ca.key -out ca.crt 2>/dev/null
+chmod 600 ca.key
 
 python3 - "$KIT" <<'EOF'
 import os, sys
@@ -56,7 +49,21 @@ private(kit / "controller-keys/sf1.key", raw)
 private(kit / "controller-pub/sf1.key", pub)
 private(kit / "feed-keys/feed1.key", os.urandom(32))
 (kit / "feed-keys/active").write_text("feed1\n")
-(kit / "node-static.pub").write_text(os.urandom(32).hex() + "\n")
 EOF
-printf '%s %s %s\n' "$NODE" "$DPU_RDMA" "$(cat "$KIT/node-static.pub")" > "$KIT/nodes"
 echo "credentials in $KIT"
+[ -n "$NODE" ] || exit 0
+
+leaf() {   # name san
+    openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -subj "/CN=$1" \
+        -keyout "$1.key" -out "$1.csr" 2>/dev/null
+    openssl x509 -req -in "$1.csr" -CA ca.crt -CAkey ca.key -CAcreateserial -days "$DAYS" \
+        -extfile <(printf 'subjectAltName=%s\nextendedKeyUsage=serverAuth,clientAuth\n' "$2") \
+        -out "$1.crt" 2>/dev/null
+    rm -f "$1.csr"
+    chmod 600 "$1.key"
+}
+leaf node "URI:spiffe://dpumesh.io/node/$NODE"
+leaf dpu-server "DNS:$DPU_NAME"
+leaf controller "IP:$CONTROLLER_IP,DNS:dpumesh-controller"
+openssl rand -hex 32 >"$KIT/node-static.pub"
+printf '%s %s %s\n' "$NODE" "$DPU_RDMA" "$(cat "$KIT/node-static.pub")" > "$KIT/nodes"

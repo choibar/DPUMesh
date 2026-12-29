@@ -1,7 +1,7 @@
 #!/bin/bash
 # On the host. Copies a checkout to the DPU and builds there what the benchmarks run.
 #
-#   build-dpu.sh              the build to measure with, as deploy/build-proxy.sh: fat LTO, one codegen unit
+#   build-dpu.sh              the build to measure with, as deploy/scripts/build-proxy.sh: fat LTO, one codegen unit
 #   build-dpu.sh thin         thin LTO, 16 codegen units, as cargo --release alone builds it
 #   build-dpu.sh linkerd      unmodified Linkerd (release/v2.366.0) as Linkerd builds its releases
 #

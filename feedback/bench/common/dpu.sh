@@ -3,7 +3,7 @@
 #
 #   dpu.sh proxy <log> [KEY=VALUE...]   the mock control plane and the proxy; returns once it is ready
 #   dpu.sh dma <log> [KEY=VALUE...]     the DPU side of bench/dma
-#   dpu.sh node <log> [KEY=VALUE...]    the proxy as one of two nodes, by deploy/run-proxy.sh, with the owner of its
+#   dpu.sh node <log> [KEY=VALUE...]    the proxy as one of two nodes, by deploy/scripts/run-proxy.sh, with the owner of its
 #                                       IPsec keys. Of two-node.sh
 #   dpu.sh ready                        waits until the proxy serves; between nodes, until it has reached the other
 #   dpu.sh counters <seconds>           what the proxy uses: Arm cores, instructions, cycles
@@ -142,7 +142,7 @@ start_node() {
         --root "$ETC/feeds" --node-public-key "$KIT/node-static.pub"
     for _ in $(seq 100); do [ ! -S "$state/crypto.sock" ] || break; sleep 0.2; done
     [ -S "$state/crypto.sock" ] || { tail -5 "$log.crypto" >&2; exit 1; }
-    run main 0-$(($(nproc --all) - 1)) "$log" bash deploy/run-proxy.sh
+    run main 0-$(($(nproc --all) - 1)) "$log" bash deploy/scripts/run-proxy.sh
 }
 
 start_l4() { # the other proxies; the balancer (tcp-path.sh) gives each connection to one of the ports

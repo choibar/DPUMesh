@@ -46,7 +46,7 @@ branch나 거기 고정된 proxy commit이 GitHub에 없으면 그 측정은 jet
 
 ## 주의할 점
 
-- **`cargo build --release`만 쓰면 thin LTO, codegen-units 16이다.** `deploy/build-proxy.sh`와 여기 스크립트는 fat, 1로 바꾼다. fat이 Figure 14a에서 약 10 % 빨랐다
+- **`cargo build --release`만 쓰면 thin LTO, codegen-units 16이다.** `deploy/scripts/build-proxy.sh`와 여기 스크립트는 fat, 1로 바꾼다. fat이 Figure 14a에서 약 10 % 빨랐다
   (정적 20,676 → 22,682, 동적 68,113 → 76,289 RPS, 각각 한 번).
 - `cargo rustc … -- -C lto=thin`처럼 끝에 붙인 옵션은 `--profile perf`도 덮어쓴다.
 - meson의 기본은 `debugoptimized`(-O2)다. `buildtype`을 꼭 준다.

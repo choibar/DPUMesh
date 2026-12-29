@@ -45,6 +45,8 @@ peer_authority_test_SRCS := $(CONTROL_SRCS)
 peer_authority_test_LIBS := -lssl -lcrypto
 peer_function_test_SRCS := $(CONTROL_SRCS)
 peer_function_test_LIBS := -lssl -lcrypto
+local_control_session_test_SRCS := $(CONTROL_SRCS)
+local_control_session_test_LIBS := -lssl -lcrypto
 
 # peer. The DPA sources are compiled against a stand-in SDK.
 DPA_SDK := -Itests/peer/dpa-sdk

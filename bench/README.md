@@ -19,7 +19,7 @@ same flags and wire format, so any client can call any server
 
 ## On the DPU
 
-How DPUMesh itself is built and started is in [`deploy/`](../deploy/README.md); the benchmarks call those
+How DPUMesh itself is built and started is in [`deploy/scripts/`](../deploy/scripts/README.md); the benchmarks call those
 scripts. What they add is the **mock** Linkerd control plane (identity, destination and policy servers of
 the proxy repository): `build-dpu.sh` builds it, and `proxy-env.sh` starts it and gives the proxy its
 addresses.

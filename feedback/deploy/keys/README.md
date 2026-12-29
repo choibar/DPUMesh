@@ -1,6 +1,6 @@
 # key와 인증서
 
-기준: main `6b1f440`. After는 제안이고 구현하지 않았다.
+기준: main `6b1f440`. After는 IPsec key 교체를 빼고 구현하였다. `deploy/install.sh`가 설치한다.
 
 ## 1. 현재 구조의 문제점
 

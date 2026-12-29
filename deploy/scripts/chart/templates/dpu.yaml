@@ -1,0 +1,144 @@
+{{- $linkerd := lookup "v1" "ConfigMap" .Values.linkerdNamespace "linkerd-config" }}
+{{- $roots := lookup "v1" "ConfigMap" .Values.linkerdNamespace "linkerd-identity-trust-roots" }}
+{{- if and $linkerd $roots }}
+{{- $settings := $linkerd.data.values | fromYaml }}
+{{- $identities := printf "serviceaccount.identity.%s.%s" .Values.linkerdNamespace $settings.identityTrustDomain }}
+{{- $services := printf "%s.svc.%s.:" .Values.linkerdNamespace $settings.clusterDomain }}
+# The proxy and what it needs, on every DPU. The containers start in the order they stand here.
+apiVersion: apps/v1
+kind: DaemonSet
+metadata: {name: dpumesh-dpu}
+spec:
+  # A proxy that ends takes the connected applications with it. The administrator says when, by
+  # deleting the Pod.
+  updateStrategy: {type: OnDelete}
+  selector:
+    matchLabels: {app: dpumesh-dpu}
+  template:
+    metadata:
+      labels:
+        app: dpumesh-dpu
+        linkerd.io/control-plane-ns: {{ .Values.linkerdNamespace }}
+      annotations:
+        linkerd.io/inject: disabled
+        # The proxy reads the SFs once: for another number of them it needs another Pod.
+        dpumesh.io/sfs: {{ .Values.sfsPerHost | quote }}
+    spec:
+      serviceAccountName: dpumesh-dpu
+      priorityClassName: system-node-critical
+      nodeSelector: {dpumesh.io/dpu: "true"}
+      tolerations: [{operator: Exists}]
+      hostNetwork: true
+      dnsPolicy: ClusterFirstWithHostNet
+      shareProcessNamespace: true # the programs are not process 1, which ignores SIGTERM
+      initContainers:
+      - {{- include "dpumesh.certificateContainer" (dict "root" . "image" .Values.images.dpu "file" "dpu.pem") | nindent 8 }}
+      - name: prepare
+        image: {{ .Values.images.dpu }}
+        imagePullPolicy: Never
+        command: [/opt/dpumesh/dpu.sh, prepare]
+        env: &env
+        - {name: NODE_NAME, valueFrom: {fieldRef: {fieldPath: spec.nodeName}}}
+        - {name: POD_NAME, valueFrom: {fieldRef: {fieldPath: metadata.name}}}
+        - {name: CONTROLLER, value: {{ include "dpumesh.controller" . | quote }}}
+        - {name: PEER_PORT, value: {{ .Values.peerPort | quote }}}
+        - {name: HAS_PEERS, value: {{ gt (len .Values.nodes) 1 | quote }}}
+        - {name: DMESH_NUM_WORKERS, value: {{ .Values.workers | quote }}}
+        - {name: PROXY_CPUS, value: {{ .Values.cpus | quote }}}
+        - {name: DPUMESH_LOCAL_ADDRESS, value: {{ (splitList ":" .Values.localAddress) | first | quote }}}
+        - {name: DPUMESH_LOCAL_PORT, value: {{ (splitList ":" .Values.localAddress) | last | quote }}}
+        - {name: LINKERD2_PROXY_IDENTITY_LOCAL_NAME, value: "dpumesh-dpu.{{ .Release.Namespace }}.{{ $identities }}"}
+        - {name: LINKERD2_PROXY_IDENTITY_DIR, value: /linkerd/identity}
+        - {name: LINKERD2_PROXY_IDENTITY_TOKEN_FILE, value: /linkerd/token/token}
+        - name: LINKERD2_PROXY_IDENTITY_TRUST_ANCHORS
+          value: {{ index $roots.data "ca-bundle.crt" | quote }}
+        - {name: LINKERD2_PROXY_IDENTITY_SVC_ADDR, value: "linkerd-identity-headless.{{ $services }}8080"}
+        - {name: LINKERD2_PROXY_IDENTITY_SVC_NAME, value: "linkerd-identity.{{ .Values.linkerdNamespace }}.{{ $identities }}"}
+        - {name: LINKERD2_PROXY_DESTINATION_SVC_ADDR, value: "linkerd-dst-headless.{{ $services }}8086"}
+        - {name: LINKERD2_PROXY_DESTINATION_SVC_NAME, value: "linkerd-destination.{{ .Values.linkerdNamespace }}.{{ $identities }}"}
+        - {name: LINKERD2_PROXY_POLICY_SVC_ADDR, value: "linkerd-policy.{{ $services }}8090"}
+        - {name: LINKERD2_PROXY_POLICY_SVC_NAME, value: "linkerd-destination.{{ .Values.linkerdNamespace }}.{{ $identities }}"}
+        - {name: LINKERD2_PROXY_POLICY_WORKLOAD, value: '{"ns":"{{ .Release.Namespace }}","pod":"$(POD_NAME)"}'}
+        - {name: LINKERD2_PROXY_DESTINATION_CONTEXT, value: '{"ns":"{{ .Release.Namespace }}","nodeName":"$(NODE_NAME)","pod":"$(POD_NAME)"}'}
+        - {name: LINKERD2_PROXY_POLICY_CLUSTER_NETWORKS, value: {{ $settings.clusterNetworks | quote }}}
+        - {name: LINKERD2_PROXY_DESTINATION_PROFILE_NETWORKS, value: {{ $settings.clusterNetworks | quote }}}
+        - {name: LINKERD2_PROXY_DESTINATION_PROFILE_SUFFIXES, value: "svc.{{ $settings.clusterDomain }}."}
+        # Applications come over DMA, not through these ports.
+        - {name: LINKERD2_PROXY_OUTBOUND_LISTEN_ADDR, value: "127.0.0.1:0"}
+        - {name: LINKERD2_PROXY_INBOUND_LISTEN_ADDR, value: "127.0.0.1:0"}
+        - {name: LINKERD2_PROXY_CONTROL_LISTEN_ADDR, value: "127.0.0.1:0"}
+        - {name: LINKERD2_PROXY_ADMIN_LISTEN_ADDR, value: "0.0.0.0:4191"}
+        {{- range $name, $value := .Values.proxySettings }}
+        - {name: {{ $name }}, value: {{ $value | quote }}}
+        {{- end }}
+        volumeMounts: &mounts
+        - {name: config, mountPath: /config}
+        - {name: ca, mountPath: /ca}
+        - {name: controller-keys, mountPath: /controller-keys}
+        - {name: certificate, mountPath: /certificate}
+        - {name: linkerd-identity, mountPath: /linkerd/identity}
+        - {name: linkerd-token, mountPath: /linkerd/token}
+        - {name: etc, mountPath: /etc/dpumesh}
+        - {name: run, mountPath: /run/dpumesh}
+        - {name: mellanox, mountPath: /opt/mellanox, readOnly: true}
+        - {name: dev, mountPath: /dev}
+      - name: feeds
+        image: {{ .Values.images.dpu }}
+        imagePullPolicy: Never
+        restartPolicy: Always
+        command: [/opt/dpumesh/dpu.sh, feeds]
+        env: *env
+        volumeMounts: *mounts
+        startupProbe:
+          exec: {command: [/opt/dpumesh/dpu.sh, has-feeds]}
+          periodSeconds: 1
+          failureThreshold: 600
+      {{- if gt (len .Values.nodes) 1 }}
+      - name: ipsec
+        image: {{ .Values.images.dpu }}
+        imagePullPolicy: Never
+        restartPolicy: Always
+        command: [/opt/dpumesh/dpu.sh, ipsec]
+        env: *env
+        volumeMounts: *mounts
+        securityContext: {privileged: true}
+        startupProbe:
+          exec: {command: [test, -S, /run/dpumesh/crypto.sock]}
+          periodSeconds: 1
+          failureThreshold: 60
+      {{- end }}
+      containers:
+      - name: proxy
+        image: {{ .Values.images.dpu }}
+        imagePullPolicy: Never
+        command: [/opt/dpumesh/dpu.sh, proxy]
+        env: *env
+        volumeMounts: *mounts
+        securityContext: {privileged: true}
+        ports: [{name: admin, containerPort: 4191}]
+        readinessProbe:
+          httpGet: {path: /ready, port: 4191}
+          periodSeconds: 2
+      volumes:
+      {{- include "dpumesh.certificateVolumes" . | nindent 6 }}
+      - name: controller-keys
+        configMap: {name: dpumesh-public-keys, items: [{key: sf1.key, path: sf1.key}]}
+      - name: config
+        configMap: {name: dpumesh-nodes}
+      - name: linkerd-identity
+        emptyDir: {medium: Memory}
+      - name: linkerd-token
+        projected:
+          sources:
+          - serviceAccountToken: {path: token, audience: identity.l5d.io}
+      - name: etc # the node key outlives the Pod
+        hostPath: {path: /var/lib/dpumesh, type: DirectoryOrCreate}
+      - name: run
+        emptyDir: {medium: Memory}
+      - name: mellanox
+        hostPath: {path: /opt/mellanox, type: Directory}
+      - name: dev
+        hostPath: {path: /dev, type: Directory}
+{{- else }}
+{{- fail (printf "no Linkerd in the namespace %s of this cluster" .Values.linkerdNamespace) }}
+{{- end }}

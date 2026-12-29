@@ -2,7 +2,7 @@
 # On the DPU: builds the transport and linkerd2-proxy of this checkout. Installs
 # and starts nothing.
 set -euo pipefail
-root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 jobs=${BUILD_JOBS:-2}
 
 # The crypto owner is built only where DPDK is found; a login shell has this path already.

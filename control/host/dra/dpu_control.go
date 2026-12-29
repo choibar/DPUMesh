@@ -71,8 +71,12 @@ type dpuControl struct {
 }
 
 func newDPUControl(address, serverName, ca, cert, key string) (*dpuControl, error) {
-	pair, err := tls.LoadX509KeyPair(cert, key)
-	if err != nil {
+	// Read for every connection: another program renews the file.
+	loadCertificate := func(*tls.CertificateRequestInfo) (*tls.Certificate, error) {
+		pair, err := tls.LoadX509KeyPair(cert, key)
+		return &pair, err
+	}
+	if _, err := loadCertificate(nil); err != nil {
 		return nil, fmt.Errorf("node certificate: %w", err)
 	}
 	pem, err := os.ReadFile(ca)
@@ -84,7 +88,7 @@ func newDPUControl(address, serverName, ca, cert, key string) (*dpuControl, erro
 		return nil, fmt.Errorf("DPU CA %s holds no certificate", ca)
 	}
 	return &dpuControl{address: address, tlsConfig: &tls.Config{
-		Certificates: []tls.Certificate{pair}, RootCAs: pool, ServerName: serverName,
+		GetClientCertificate: loadCertificate, RootCAs: pool, ServerName: serverName,
 		MinVersion: tls.VersionTLS13,
 	}}, nil
 }

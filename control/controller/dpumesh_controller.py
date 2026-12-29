@@ -26,7 +26,8 @@ published. A cluster whose facts have not changed publishes nothing.
 Nodes fetch over mTLS, each named by its certificate: the host agent
 (control/host/dpumeshd.py) or the DPU itself (control/dpu/feed_fetcher.py).
 
-This program is one file on purpose: deployments copy it alone.
+With --ca-key the controller issues those certificates itself, against
+Kubernetes tokens (certificates.py). Only DPUs may then fetch and report.
 """
 
 from __future__ import annotations
@@ -43,6 +44,7 @@ import socketserver
 import ssl
 import stat
 import sys
+import tempfile
 import threading
 import time
 import urllib.error
@@ -52,6 +54,10 @@ from pathlib import Path
 from typing import Any, Iterator, NamedTuple
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from control.controller import certificates  # noqa: E402
 
 # The DPU's topology bounds (src/transport/peer/peer_config.h).
 MAX_NODES = 1024
@@ -63,7 +69,7 @@ MAX_TOPOLOGY_BYTES = 16 * 1024 * 1024
 
 MAX_SERVICE_TARGETS_BYTES = 1024 * 1024
 MAX_CALL_GRAPH_BYTES = 1024 * 1024
-MAX_NODE_REPORT_BYTES = 4096
+MAX_REQUEST_BODY_BYTES = 16 * 1024
 MAX_CONCURRENT_REQUESTS = 32
 REQUEST_TIMEOUT_SECONDS = 10.0
 
@@ -72,7 +78,6 @@ FUNCTION_DRIVER = "function.dpumesh.io"
 FUNCTION_DEVICE_RE = re.compile(r"sf-(0|[1-9][0-9]{0,4})")
 # A Pod naming which of its Services its sessions speak for.
 SERVICE_ANNOTATION = "dpumesh.io/service"
-NODE_URI_PREFIX = "spiffe://dpumesh.io/node/"
 
 POD_UID_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 KEY_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,30}[A-Za-z0-9]")
@@ -157,6 +162,79 @@ def sign_feed(body: str, key_id: str, key: bytes) -> str:
     return f"{body}signature={key_id},{signature}\n"
 
 
+# The Kubernetes API
+
+
+class KubernetesAPI:
+    """Minimal client: cluster-wide lists, and single objects."""
+
+    def __init__(self, server: str, token_file: Path, ca_file: Path) -> None:
+        self.server = server.rstrip("/")
+        self.token_file = token_file
+        self.tls_context = ssl.create_default_context(cafile=str(ca_file))
+
+    def call(
+        self,
+        path: str,
+        method: str = "GET",
+        body: KubernetesObject | None = None,
+        content_type: str = "application/json",
+    ) -> KubernetesObject:
+        try:
+            token = self.token_file.read_text(encoding="ascii").strip()
+            request = urllib.request.Request(
+                f"{self.server}{path}",
+                method=method,
+                data=None if body is None else json.dumps(body).encode("ascii"),
+                headers={
+                    "Authorization": f"Bearer {token}",
+                    "Accept": "application/json",
+                    "Content-Type": content_type,
+                },
+            )
+            with urllib.request.urlopen(request, context=self.tls_context, timeout=10) as response:
+                return json.load(response)
+        except (OSError, UnicodeDecodeError, urllib.error.URLError, json.JSONDecodeError) as exc:
+            raise ControllerError(f"Kubernetes {method} {path} failed: {exc}") from exc
+
+    def items(self, path: str) -> list[KubernetesObject]:
+        items = self.call(path).get("items")
+        if not isinstance(items, list):
+            raise ControllerError(f"Kubernetes {path} response has no item list")
+        return items
+
+    def review_token(self, token: str, audience: str) -> KubernetesObject:
+        """Who `token` belongs to, if it was made for `audience`."""
+        return self.call(
+            "/apis/authentication.k8s.io/v1/tokenreviews",
+            method="POST",
+            body={
+                "apiVersion": "authentication.k8s.io/v1",
+                "kind": "TokenReview",
+                "spec": {"token": token, "audiences": [audience]},
+            },
+        )
+
+
+class ConfigMapStore:
+    """The entries of one existing ConfigMap."""
+
+    def __init__(self, kubernetes: KubernetesAPI, namespace: str, name: str) -> None:
+        self.kubernetes = kubernetes
+        self.path = f"/api/v1/namespaces/{namespace}/configmaps/{name}"
+
+    def read(self) -> dict[str, str]:
+        return dict(self.kubernetes.call(self.path).get("data") or {})
+
+    def write(self, key: str, value: str) -> None:
+        self.kubernetes.call(
+            self.path,
+            method="PATCH",
+            body={"data": {key: value}},
+            content_type="application/merge-patch+json",
+        )
+
+
 # Nodes
 
 
@@ -184,27 +262,32 @@ def is_node_name(name: str) -> bool:
 class ConfiguredNode(NamedTuple):
     rdma_address: str
     dpu_public_key: str
+    dpu_node: str  # its DPU as a Kubernetes node; empty when it is none
 
 
 def read_nodes_file(path: Path) -> dict[str, ConfiguredNode]:
-    """The operator's nodes, one `<name> <rdma-ip:port> <dpu-public-key-hex64>` per line."""
+    """The operator's nodes, one per line:
+    `<name> <rdma-ip:port> <dpu-public-key-hex64> [<dpu-node-name>]`."""
     nodes: dict[str, ConfiguredNode] = {}
     for line_number, raw in enumerate(path.read_text(encoding="ascii").splitlines(), 1):
         fields = raw.partition("#")[0].split()
         if not fields:
             continue
-        if len(fields) != 3:
-            raise ControllerError(f"{path}:{line_number}: expected 3 fields")
-        name, rdma_address, dpu_public_key = fields
+        if len(fields) not in (3, 4):
+            raise ControllerError(f"{path}:{line_number}: expected 3 or 4 fields")
+        name, rdma_address, dpu_public_key, dpu_node = (*fields, "")[:4]
         if (
             not is_node_name(name)
             or not is_rdma_address(rdma_address)
             or HEX64_RE.fullmatch(dpu_public_key) is None
+            or (dpu_node and not is_node_name(dpu_node))
         ):
             raise ControllerError(f"{path}:{line_number}: malformed node record")
         if name in nodes:
             raise ControllerError(f"{path}:{line_number}: duplicate node {name}")
-        nodes[name] = ConfiguredNode(rdma_address, dpu_public_key)
+        if dpu_node and any(node.dpu_node == dpu_node for node in nodes.values()):
+            raise ControllerError(f"{path}:{line_number}: {dpu_node} is already another's DPU")
+        nodes[name] = ConfiguredNode(rdma_address, dpu_public_key, dpu_node)
     return nodes
 
 
@@ -212,15 +295,18 @@ class NodeRegistry:
     """The operator's nodes file and the DPU public keys the nodes report.
 
     The file decides which nodes exist and where they are; a report supplies
-    only the static key that node's DPU generated.
+    only the static key that node's DPU generated. `store` keeps the reported
+    keys for the next controller, so that a restart publishes no placeholder.
     """
 
-    def __init__(self, path: Path) -> None:
+    def __init__(self, path: Path, store: ConfigMapStore | None) -> None:
         self.path = path
-        self.reported_keys: dict[str, str] = {}
+        self.store = store
+        self.reported_keys = store.read() if store else {}
         self.lock = threading.Lock()
 
-    def report(self, name: str, rdma_address: str, dpu_public_key: str) -> None:
+    def report(self, name: str, rdma_address: str, dpu_public_key: str) -> bool:
+        """Whether the key is news."""
         if not is_rdma_address(rdma_address) or HEX64_RE.fullmatch(dpu_public_key) is None:
             raise ControllerError("malformed node report")
         if int(dpu_public_key, 16) == 0:
@@ -231,7 +317,12 @@ class NodeRegistry:
         if rdma_address != configured[name].rdma_address:
             raise ControllerError("reported RDMA address differs from operator config")
         with self.lock:
+            if self.reported_keys.get(name) == dpu_public_key:
+                return False
+            if self.store:
+                self.store.write(name, dpu_public_key)
             self.reported_keys[name] = dpu_public_key
+            return True
 
     def names(self) -> set[str]:
         return set(read_nodes_file(self.path))
@@ -249,31 +340,6 @@ class NodeRegistry:
 
 
 # Kubernetes objects
-
-
-class KubernetesAPI:
-    """Minimal read-only client with cluster-wide list scope."""
-
-    def __init__(self, server: str, token_file: Path, ca_file: Path) -> None:
-        self.server = server.rstrip("/")
-        self.token_file = token_file
-        self.tls_context = ssl.create_default_context(cafile=str(ca_file))
-
-    def items(self, path: str) -> list[KubernetesObject]:
-        try:
-            token = self.token_file.read_text(encoding="ascii").strip()
-            request = urllib.request.Request(
-                f"{self.server}{path}",
-                headers={"Authorization": f"Bearer {token}", "Accept": "application/json"},
-            )
-            with urllib.request.urlopen(request, context=self.tls_context, timeout=10) as response:
-                document = json.load(response)
-        except (OSError, UnicodeDecodeError, urllib.error.URLError, json.JSONDecodeError) as exc:
-            raise ControllerError(f"failed to read Kubernetes {path}") from exc
-        items = document.get("items")
-        if not isinstance(items, list):
-            raise ControllerError(f"Kubernetes {path} response has no item list")
-        return items
 
 
 def namespaced_name(item: KubernetesObject) -> str:
@@ -656,8 +722,9 @@ def validate_call_graph(
             raise ControllerError("call graph requires node-pools file")
         return
     if path is None:
-        if any(int(record.split(",")[2]) > 1 for record in pool_records):
-            raise ControllerError("multi-worker node pools require --call-graph-file")
+        pools = [record.split(",") for record in pool_records]
+        if any(len(pool) == 4 and int(pool[2]) > 1 for pool in pools):  # not bidirectional
+            raise ControllerError("one-way multi-worker node pools require --call-graph-file")
         return
 
     edges = read_call_graph(path)
@@ -763,7 +830,17 @@ class Controller:
         self.args = args
         load_active_key(args.key_dir)  # refuse to start without a signing key
         self.kubernetes = KubernetesAPI(args.api_server, args.api_token_file, args.api_ca_file)
-        self.nodes = NodeRegistry(args.nodes_file)
+        store = None
+        if args.node_keys_config_map:
+            store = ConfigMapStore(self.kubernetes, *args.node_keys_config_map.split("/"))
+        self.nodes = NodeRegistry(args.nodes_file, store)
+        self.authority: certificates.CertificateAuthority | None = None
+        # The certificates the node API accepts. An operator gives a host and its
+        # DPU one between them; the authority tells the two apart.
+        self.node_uri_prefix = certificates.HOST_URI_PREFIX
+        if args.ca_key:
+            self.authority = certificates.CertificateAuthority(args.client_ca, args.ca_key)
+            self.node_uri_prefix = certificates.DPU_URI_PREFIX
         # What the listener serves: a publication that fails leaves the last
         # good generation. A restart takes it from the installed file, since an
         # unchanged cluster publishes nothing, and continues from its version,
@@ -845,6 +922,20 @@ class Controller:
             self.service_targets_feed = ServiceTargetsFeed(facts, key_id, version, document)
             return document
 
+    def issue_certificate(self, token: str, request_pem: str) -> bytes:
+        """The certificate of the host or DPU the token's Pod runs on."""
+        review = self.kubernetes.review_token(token, certificates.TOKEN_AUDIENCE)
+        owner = certificates.token_owner(review)
+        key = certificates.requested_public_key(request_pem)
+        for name, node in read_nodes_file(self.args.nodes_file).items():
+            if (owner.account, owner.node) == (self.args.host_account, name):
+                return self.authority.issue_host(key, name)
+            if (owner.account, owner.node) == (self.args.dpu_account, node.dpu_node):
+                return self.authority.issue_dpu(key, name)
+        raise certificates.CertificateRefused(
+            f"{owner.account} on {owner.node} is neither a configured host nor a DPU"
+        )
+
     def run(self) -> None:
         while True:
             try:
@@ -866,6 +957,8 @@ class ControllerHandler(http.server.BaseHTTPRequestHandler):
     `POST /node` reports the public key of the node's DPU.
     `GET /workload-scope?pod_uid=` answers only for Pods the generation places
     on the asking node.
+    `POST /certificate` is where a node gets that certificate: a Kubernetes token
+    names the caller instead.
     """
 
     protocol_version = "HTTP/1.1"
@@ -889,8 +982,9 @@ class ControllerHandler(http.server.BaseHTTPRequestHandler):
     def authenticate_node(self) -> str | None:
         """The configured node the caller's certificate names. Without one the
         request is answered 403 here and None returned."""
-        node = node_from_peer_certificate(self.connection)
-        if node in self.server.controller.nodes.names():
+        controller = self.server.controller
+        node = node_from_peer_certificate(self.connection, controller.node_uri_prefix)
+        if node in controller.nodes.names():
             return node
         self.reply(403, "the client certificate names no configured node\n")
         return None
@@ -942,46 +1036,85 @@ class ControllerHandler(http.server.BaseHTTPRequestHandler):
         else:
             self.reply(200, json.dumps({"pod_uid": uids[0], "node": node}), "application/json")
 
-    def do_POST(self) -> None:  # noqa: N802 - BaseHTTPRequestHandler
-        if urllib.parse.urlparse(self.path).path != "/node":
-            self.reply(404, "no such route\n")
-            return
-        node = self.authenticate_node()
-        if node is None:
-            return
+    def read_body(self) -> dict[str, Any] | None:
+        """The request's JSON object. Without one the request is answered here
+        and None returned."""
         try:
             length = int(self.headers.get("Content-Length", "0"))
         except ValueError:
             self.reply(400, "malformed Content-Length\n")
+            return None
+        if not 0 < length <= MAX_REQUEST_BODY_BYTES:
+            self.reply(413, "body over bound\n")
+            return None
+        try:
+            body = json.loads(self.rfile.read(length))
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            body = None
+        if not isinstance(body, dict):
+            self.reply(400, "the body is no JSON object\n")
+            return None
+        return body
+
+    def do_POST(self) -> None:  # noqa: N802 - BaseHTTPRequestHandler
+        path = urllib.parse.urlparse(self.path).path
+        if path == "/node":
+            self.post_node()
+        elif path == "/certificate" and self.server.controller.authority:
+            self.post_certificate()
+        else:
+            self.reply(404, "no such route\n")
+
+    def post_node(self) -> None:
+        node = self.authenticate_node()
+        if node is None:
             return
-        if not 0 < length <= MAX_NODE_REPORT_BYTES:
-            self.reply(413, "report over bound\n")
+        report = self.read_body()
+        if report is None:
             return
         try:
-            report = json.loads(self.rfile.read(length))
             name = str(report["name"])
             rdma_address = str(report["rdma"])
             dpu_public_key = str(report["dpu_public_key"])
-        except (json.JSONDecodeError, KeyError, TypeError, UnicodeDecodeError):
+        except KeyError:
             self.reply(400, "malformed report\n")
             return
         if name != node:
             self.reply(403, "a node may report only for itself\n")
             return
         try:
-            self.server.controller.nodes.report(name, rdma_address, dpu_public_key)
+            is_new = self.server.controller.nodes.report(name, rdma_address, dpu_public_key)
         except ControllerError as exc:
             self.reply(400, f"{exc}\n")
             return
-        print(
-            f"dpumesh-controller: node {name} reported {rdma_address} {dpu_public_key[:16]}...",
-            flush=True,
-        )
+        if is_new:
+            print(
+                f"dpumesh-controller: node {name} reported {rdma_address}"
+                f" {dpu_public_key[:16]}...",
+                flush=True,
+            )
         self.reply(200, "ok\n")
 
+    def post_certificate(self) -> None:
+        body = self.read_body()
+        if body is None:
+            return
+        try:
+            certificate = self.server.controller.issue_certificate(
+                str(body.get("token", "")), str(body.get("request", ""))
+            )
+        except certificates.CertificateRefused as exc:
+            log(f"no certificate for {self.client_address[0]}: {exc}")
+            self.reply(403, f"{exc}\n")
+        except (ControllerError, OSError) as exc:
+            log(f"no certificate for {self.client_address[0]}: {exc}")
+            self.reply(503, "the token could not be checked\n")
+        else:
+            self.reply(200, certificate.decode("ascii"))
 
-def node_from_peer_certificate(connection: Any) -> str | None:
-    """The node named by the certificate's only URI SAN, spiffe://dpumesh.io/node/<name>."""
+
+def node_from_peer_certificate(connection: Any, uri_prefix: str) -> str | None:
+    """The node named by the certificate's only URI SAN, <uri_prefix><name>."""
     try:
         certificate = connection.getpeercert()
     except (AttributeError, ValueError, ssl.SSLError):
@@ -989,9 +1122,9 @@ def node_from_peer_certificate(connection: Any) -> str | None:
     if not certificate:  # CERT_OPTIONAL: the caller presented none
         return None
     uris = [value for kind, value in certificate.get("subjectAltName", ()) if kind == "URI"]
-    if len(uris) != 1 or not uris[0].startswith(NODE_URI_PREFIX):
+    if len(uris) != 1 or not uris[0].startswith(uri_prefix):
         return None
-    name = uris[0][len(NODE_URI_PREFIX) :]
+    name = uris[0][len(uri_prefix) :]
     return name if DNS_RE.fullmatch(name) is not None else None
 
 
@@ -1025,15 +1158,33 @@ class ControllerServer(socketserver.ThreadingTCPServer):
             self.request_slots.release()
 
 
-def server_tls_context(certificate: Path, key: Path, client_ca: Path) -> ssl.SSLContext:
-    """Health probes present no certificate, so one is optional here; every
-    other route authenticates the caller's."""
+def server_tls_context(client_ca: Path) -> ssl.SSLContext:
+    """Without the server's certificate yet. Health probes present none, nor does
+    a node that asks for its own, so one is optional here; every other route
+    authenticates the caller's."""
     context = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
-    context.load_cert_chain(str(certificate), str(key))
     context.load_verify_locations(cafile=str(client_ca))
     context.verify_mode = ssl.CERT_OPTIONAL
     context.minimum_version = ssl.TLSVersion.TLSv1_3
     return context
+
+
+def load_own_certificate(
+    context: ssl.SSLContext, authority: certificates.CertificateAuthority, server_name: str
+) -> None:
+    """A new certificate for the connections accepted from now on."""
+    with tempfile.NamedTemporaryFile() as file:  # `ssl` takes a certificate from a file only
+        file.write(authority.issue_controller(server_name))
+        file.flush()
+        context.load_cert_chain(file.name)
+
+
+def renew_own_certificate(
+    context: ssl.SSLContext, authority: certificates.CertificateAuthority, server_name: str
+) -> None:
+    while True:
+        time.sleep(certificates.LIFETIME.total_seconds() / 2)
+        load_own_certificate(context, authority, server_name)
 
 
 def parse_args() -> argparse.Namespace:
@@ -1056,7 +1207,7 @@ def parse_args() -> argparse.Namespace:
         "--call-graph-file",
         type=Path,
         help="complete source-Service,destination-Service graph;"
-        " required for multi-worker node pools",
+        " required for multi-worker node pools that are not bidirectional",
     )
     parser.add_argument("--output", type=Path, default=Path("/run/dpumesh/topology.v1"))
     parser.add_argument("--interval", type=float, default=5.0)
@@ -1074,9 +1225,26 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument("--listen", default="0.0.0.0", help="address the nodes reach over mTLS")
     parser.add_argument("--listen-port", type=int, default=8080)
-    parser.add_argument("--tls-cert", type=Path, required=True)
-    parser.add_argument("--tls-key", type=Path, required=True)
     parser.add_argument("--client-ca", type=Path, required=True)
+    parser.add_argument("--tls-cert", type=Path, help="this server's, unless --ca-key is given")
+    parser.add_argument("--tls-key", type=Path)
+    parser.add_argument(
+        "--ca-key",
+        type=Path,
+        help="key of --client-ca: issue the certificates of this server, the hosts and the DPUs",
+    )
+    parser.add_argument("--server-name", help="DNS name in the certificate --ca-key issues here")
+    parser.add_argument(
+        "--host-account", metavar="NAMESPACE/NAME", help="ServiceAccount of the hosts' programs"
+    )
+    parser.add_argument(
+        "--dpu-account", metavar="NAMESPACE/NAME", help="ServiceAccount of the DPUs' programs"
+    )
+    parser.add_argument(
+        "--node-keys-config-map",
+        metavar="NAMESPACE/NAME",
+        help="existing ConfigMap that keeps the keys the DPUs report",
+    )
     service_account = Path("/var/run/secrets/kubernetes.io/serviceaccount")
     parser.add_argument("--api-server", default="https://kubernetes.default.svc")
     parser.add_argument("--api-token-file", type=Path, default=service_account / "token")
@@ -1089,6 +1257,13 @@ def parse_args() -> argparse.Namespace:
     for key in args.protected:
         if not is_service_key(key):
             parser.error(f"--protected takes namespace/name, got {key!r}")
+    if args.ca_key:
+        if not (args.server_name and args.host_account and args.dpu_account):
+            parser.error("--ca-key needs --server-name, --host-account and --dpu-account")
+    elif not (args.tls_cert and args.tls_key):
+        parser.error("either --tls-cert and --tls-key, or --ca-key")
+    if args.node_keys_config_map and args.node_keys_config_map.count("/") != 1:
+        parser.error("--node-keys-config-map takes namespace/name")
     return args
 
 
@@ -1101,8 +1276,15 @@ def main() -> int:
         controller.publish()
     except (ControllerError, OSError) as exc:
         log(f"first publish failed: {exc}")
+    context = server_tls_context(args.client_ca)
+    if controller.authority:
+        own = (context, controller.authority, args.server_name)
+        load_own_certificate(*own)
+        threading.Thread(target=renew_own_certificate, args=own, daemon=True).start()
+    else:
+        context.load_cert_chain(str(args.tls_cert), str(args.tls_key))
     server = ControllerServer((args.listen, args.listen_port), controller)
-    server.socket = server_tls_context(args.tls_cert, args.tls_key, args.client_ca).wrap_socket(
+    server.socket = context.wrap_socket(
         server.socket, server_side=True, do_handshake_on_connect=False
     )
     threading.Thread(target=server.serve_forever, name="listener", daemon=True).start()

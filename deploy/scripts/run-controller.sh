@@ -3,7 +3,7 @@
 # service targets and serves them to the DPUs. Runs as a user with kubectl access.
 # Arguments are passed on to dpumesh_controller.py.
 set -euo pipefail
-root=$(cd "$(dirname "$0")/.." && pwd)
+root=$(cd "$(dirname "$0")/../.." && pwd)
 KIT=${KIT:-$HOME/dpumesh-kit}       # create-keys.sh
 LISTEN=${LISTEN:-192.168.100.1}     # an address every DPU reaches, in the certificate
 

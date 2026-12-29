@@ -1,0 +1,5 @@
+apiVersion: v2
+name: dpumesh
+description: DPUMesh - the controller, the DRA driver on every host and the proxy on every DPU
+version: 0.1.0
+kubeVersion: ">=1.34.0-0" # the resource.k8s.io/v1 API

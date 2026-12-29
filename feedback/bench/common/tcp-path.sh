@@ -11,7 +11,7 @@
 #                            to n proxies, on ports 4140, 4141, ...
 #   tcp-path.sh down
 #
-# Server n is 10.99.1.<n>, client n 10.99.2.<n>. It needs the SFs of deploy/create-sfs.sh
+# Server n is 10.99.1.<n>, client n 10.99.2.<n>. It needs the SFs of deploy/scripts/create-sfs.sh
 # (-p 1 -s 32 -o 100 -R), idle. NIC rules join them to the DPU's own SF, in the DPU's
 # namespace "strawman"; neither the host's nor the DPU's bridges take part.
 set -euo pipefail

@@ -8,7 +8,7 @@
 #                                         CALL_GRAPH names the file with who calls whom; more than one worker needs it
 #   two-node.sh down
 #
-# It is deploy/README.md's "More than one node" and "Without SFs": the Pods share PF1, and get their channel as the
+# It is deploy/scripts/README.md's "More than one node" and "Without SFs": the Pods share PF1, and get their channel as the
 # resource dpumesh.io/channel from the daemon.
 set -euo pipefail
 source "$(dirname "$0")/rig.sh"
@@ -42,7 +42,7 @@ copy() {
 keys() {
     local node name
     rm -rf "$kit"
-    KIT=$kit NODE=$NODE CONTROLLER_IP=$(address_of "$NODE") "$ROOT/deploy/create-keys.sh" >/dev/null
+    KIT=$kit NODE=$NODE CONTROLLER_IP=$(address_of "$NODE") "$ROOT/deploy/scripts/create-keys.sh" >/dev/null
     cd "$kit"
     mkdir "$PEER_NODE" "$NODE"
     mv pki/{node,dpu-server}.{crt,key} "$NODE/"
@@ -166,7 +166,7 @@ up() {
     for machine in dpu peer-dpu; do "$BENCH/common/linkerd-cp.sh" up "$NS" "${LINKERD_POD:-dpumesh}" "$machine"; done
     rsync -aR "$ROOT/./feedback/bench/common" "$PEER:$PEER_DIR/"
     for machine in dpu peer-dpu; do
-        tar -C "$ROOT" -cf - --transform 's,^feedback/bench/common/,,' feedback/bench/common/dpu.sh deploy/run-proxy.sh control/dpu |
+        tar -C "$ROOT" -cf - --transform 's,^feedback/bench/common/,,' feedback/bench/common/dpu.sh deploy/scripts/run-proxy.sh control/dpu |
             on $machine "tar -C $DPU_DIR -xmf -"
     done
     both start_dpu dpu peer-dpu

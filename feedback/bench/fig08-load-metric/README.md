@@ -27,4 +27,4 @@ Arm core 하나, 64 B echo, 연결 네 개.
 
 ## 주의할 점
 
-- Envoy의 TCP 경로에는 PF1의 SF 32개가 있어야 한다(`deploy/create-sfs.sh`).
+- Envoy의 TCP 경로에는 PF1의 SF 32개가 있어야 한다(`deploy/scripts/create-sfs.sh`).

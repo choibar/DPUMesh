@@ -75,7 +75,7 @@ def pod(name, app, script, env, args):
     container = {
         "name": "app",
         "image": args.image,
-        "imagePullPolicy": "Never",
+        "imagePullPolicy": "IfNotPresent",
         "command": ["/bin/sh", "-c", script],
         "env": [
             {"name": "DPUMESH_POD_IP", "valueFrom": pod_ip},
@@ -141,7 +141,7 @@ def main():
     p.add_argument("target", nargs="?", help="client: the server's ip:port")
     p.add_argument("--name")
     p.add_argument("--node", default="jet2")
-    p.add_argument("--image", default="dpumesh-sf-app:1")
+    p.add_argument("--image", default="ubuntu:24.04")
     p.add_argument("--user", type=int, help="runAsUser (default: the image's)")
     p.add_argument("--app", choices=["grpc", "hello"], default="grpc")
     p.add_argument(

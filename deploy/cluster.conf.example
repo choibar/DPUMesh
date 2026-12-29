@@ -1,0 +1,25 @@
+# The cluster DPUMesh runs on, for install.sh. Copy it to cluster.conf.
+#
+# One line per host, 4 at most:
+#   the host's name in the cluster
+#   its ssh address, or `local` for the machine install.sh runs on
+#   the PF whose SFs the Pods get, as the host sees it. DPUMesh takes all of them, so nobody else may
+#   have SFs on it
+#   the ssh address of its DPU
+#   the DPU's address in the cluster's network. It must be on an SF of the DPU: the DPUs reach each
+#   other by it, and the kubelet uses it
+# ssh must work with a key. Where sudo needs a password, install.sh asks for it. The DPU joins the
+# cluster as <host>-dpu.
+HOSTS='
+node1  local             0000:0b:00.1  root@192.168.100.2  10.0.0.11
+node2  root@10.0.0.2     0000:0b:00.1  root@10.0.0.12      10.0.0.12
+'
+
+SFS=32        # for each host: as many Pods can use DPUMesh there at a time, 64 at most
+WORKERS=1     # workers of each proxy, one Arm core each
+CPUS=         # the Arm cores of the proxy, for example 1-4. Empty: any
+PROXY_SETTINGS=   # other settings of the proxies, for example 'DMESH_BUSY_POLL=0' to let idle workers
+                  # sleep. NAME=value, separated by spaces (.env.example has the settings)
+
+NAMESPACE=dpumesh
+LINKERD_NAMESPACE=linkerd

@@ -1,0 +1,59 @@
+# Who the programs are to Kubernetes, and what they may ask it.
+{{- range list "dpumesh-controller" "dpumesh-driver" "dpumesh-dpu" }}
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: {{ . }}}
+---
+{{- end }}
+# The controller reads cluster facts and checks the tokens of those who want a certificate.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata: {name: dpumesh-controller}
+rules:
+- {apiGroups: [""], resources: [pods, services], verbs: [list]}
+- {apiGroups: [discovery.k8s.io], resources: [endpointslices], verbs: [list]}
+- {apiGroups: [resource.k8s.io], resources: [resourceclaims], verbs: [list]}
+- {apiGroups: [authentication.k8s.io], resources: [tokenreviews], verbs: [create]}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata: {name: dpumesh-controller}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: dpumesh-controller}
+subjects: [{kind: ServiceAccount, name: dpumesh-controller, namespace: {{ .Release.Namespace }}}]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: dpumesh-node-keys}
+rules:
+- {apiGroups: [""], resources: [configmaps], resourceNames: [dpumesh-node-keys], verbs: [get, patch]}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: dpumesh-node-keys}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: dpumesh-node-keys}
+subjects: [{kind: ServiceAccount, name: dpumesh-controller, namespace: {{ .Release.Namespace }}}]
+---
+# The driver publishes its host's SFs and reads the claims it prepares.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata: {name: dpumesh-driver}
+rules:
+- apiGroups: [resource.k8s.io]
+  resources: [resourceslices]
+  verbs: [get, list, watch, create, update, patch, delete, deletecollection]
+- {apiGroups: [resource.k8s.io], resources: [resourceclaims], verbs: [get, list, watch]}
+- {apiGroups: [""], resources: [nodes], verbs: [get, list, watch]}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata: {name: dpumesh-driver}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: dpumesh-driver}
+subjects: [{kind: ServiceAccount, name: dpumesh-driver, namespace: {{ .Release.Namespace }}}]
+---
+# What Pods ask an SF of.
+apiVersion: resource.k8s.io/v1
+kind: DeviceClass
+metadata: {name: sf.dpumesh.io}
+spec:
+  selectors:
+  - cel: {expression: 'device.driver == "function.dpumesh.io"'}

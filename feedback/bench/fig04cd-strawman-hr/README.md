@@ -25,4 +25,4 @@ Hotel Reservation, 8,000 RPS.
 ## 주의할 점
 
 - 어느 worker에 연결이 몰리는지는 돌릴 때마다 다르다. 그래서 배수도 달라진다.
-- PF1의 SF 19개 이상이 쉬고 있어야 한다(`deploy/create-sfs.sh`).
+- PF1의 SF 19개 이상이 쉬고 있어야 한다(`deploy/scripts/create-sfs.sh`).

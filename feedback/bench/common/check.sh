@@ -23,7 +23,7 @@ need all "the proxy on the DPU: build/build-dpu.sh" 'quiet "$DPU" "test -x $DPU_
 need all "nobody else's proxy on the DPU" '! quiet "$DPU" "pgrep -x linkerd2-proxy"'
 need "all, for the numbers" "the host's CPU settings: common/host.sh fix" '[ -z "$("$BENCH/common/host.sh" check)" ]'
 need "tab1" "Rust 1.90 or newer in PATH, docker" 'at_least 1.90 "$(rustc --version | cut -d" " -f2)" && docker info'
-need "$tcp" "32 SFs on PF1, idle: sudo deploy/create-sfs.sh -p 1 -s 32 -o 100 -R, on the DPU" '[ "$(ls -d /sys/class/net/enpbs0f1s* | wc -l)" -ge 32 ]'
+need "$tcp" "32 SFs on PF1, idle: sudo deploy/scripts/create-sfs.sh -p 1 -s 32 -o 100 -R, on the DPU" '[ "$(ls -d /sys/class/net/enpbs0f1s* | wc -l)" -ge 32 ]'
 need "fig04 fig15" "unmodified Linkerd: build/build-dpu.sh linkerd" 'quiet "$DPU" "cd $DPU_DIR && test -x $LINKERD_BIN"'
 need fig08 "Envoy: fig08-load-metric/get-envoy.sh" 'quiet "$DPU" "test -x $DPU_DIR/envoy/envoy"'
 need tab3 "the probe: tab3-dpa-cost/build.sh" '[ -x "$ROOT/build/tab3/rp_host" ]'
