@@ -104,9 +104,12 @@ directory's `README.md` how to build and use it.
 | Where | Does |
 |---|---|
 | `control/controller/dpumesh_controller.py` | cluster: signs the topology (nodes, Pods, services, functions) from the Kubernetes API |
+| `control/controller/certificates.py` | cluster: issues the certificates of hosts and DPUs against their Kubernetes tokens |
+| `control/certificate_client.py` | host, DPU: gets that certificate from the controller and renews it |
 | `control/host/dpumeshd.py` | host daemon: gives Pods their channel, names the Pod behind a session, relays the feeds |
 | `control/host/dra/` | Kubernetes DRA driver: one host SF per Pod |
 | `control/dpu/feed_fetcher.py`, `control/dpu/feed_receiver.py` | DPU: gets the signed feeds from the controller, or through the host daemon |
+| `control/dpu/prepare_keys.py` | DPU: makes the node key once, and the proxy's key for Linkerd at every start |
 | `src/transport/control/peer_topology.c`, `peer_identity.c` | DPU: reads the signed topology; checks a sealed identity |
 | `src/transport/control/peer_authority.c` | DPU: which Pod a session is, and what it may open |
 | `src/transport/control/local_registration_protocol.h` | the records between host daemon, host library and DPU |

@@ -24,12 +24,12 @@ How a request is authorized is in [`design/LINKERD.md`](../../design/LINKERD.md)
 | File | Runs on | Does |
 |---|---|---|
 | `run-host.sh` | host | the controller and the DRA driver of `deploy/`, in the background |
-| `run-dpu.sh` | DPU | the mock Linkerd control plane, then `deploy/run-proxy.sh` |
+| `run-dpu.sh` | DPU | the mock Linkerd control plane, then `deploy/scripts/run-proxy.sh` |
 | `pods.py` | host | prints the server and client Pods |
 
 ## Run
 
-This is [`deploy/`](../../deploy/README.md) with the values of jet2 and its DPU, and mock Linkerd services.
+This is [`deploy/scripts/`](../../deploy/scripts/README.md) with the values of jet2 and its DPU, and mock Linkerd services.
 
 1. Firmware and SFs: steps 1 and 2 there.
 2. Host:
@@ -38,9 +38,8 @@ This is [`deploy/`](../../deploy/README.md) with the values of jet2 and its DPU,
    make lib examples
    (cd integrations/grpc/go && go build -o ../../../build/bin/channel-bench ./cmd/channel-bench)
    (cd control/host/dra && go build -o ../../../build/bin/dpumesh-dra .)
-   NODE=jet2 KIT=~/sf-identity-kit deploy/create-keys.sh
-   deploy/build-pod-image.sh
-   kubectl apply -f deploy/cluster.yaml
+   NODE=jet2 KIT=~/sf-identity-kit deploy/scripts/create-keys.sh
+   kubectl apply -f deploy/scripts/cluster.yaml
    bench/sf-identity/run-host.sh
    ```
 

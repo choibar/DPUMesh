@@ -1,0 +1,6 @@
+panel,configuration,value,over,offered_calls_per_s,y
+,DPUMesh,max throughput (calls/s),mean of runs,,13000.0
+,DPUMesh,max throughput (calls/s),run 1,,13000
+,DPUMesh,max throughput (calls/s),run 2,,13000
+,"DPU worker: one completion per pass, no sleep",max throughput (calls/s),mean of runs,,1500.0
+,"DPU worker: one completion per pass, no sleep",max throughput (calls/s),run 1,,1500

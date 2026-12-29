@@ -1,0 +1,32 @@
+# What each program needs to know of the nodes.
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: dpumesh-nodes}
+data:
+  # The controller's list. Until a DPU reports its key, the topology carries a value nobody has
+  # the private key of.
+  nodes: |
+    {{- range .Values.nodes }}
+    {{ .host }} {{ .dpuAddress }}:{{ $.Values.peerPort }} {{ sha256sum .host }} {{ .dpu }}
+    {{- end }}
+  # One connection pool for each pair of nodes.
+  node-pools: |
+    {{- range $i, $source := .Values.nodes }}
+    {{- range $destination := slice $.Values.nodes (add1 $i | int) }}
+    {{ $source.host }},{{ $destination.host }},{{ $.Values.workers }},{{ $.Values.nodePoolRevision }},bidirectional
+    {{- end }}
+    {{- end }}
+  # What the Pods on a host and on its DPU read, by the name of their node.
+  {{- range $node := .Values.nodes }}
+  {{- range list .host .dpu }}
+  {{ . }}.env: |
+    HOST={{ $node.host }}
+    HOST_PF={{ $node.hostPF }}
+    DPU_ADDRESS={{ $node.dpuAddress }}
+  {{- end }}
+  {{- end }}
+---
+# The keys the DPUs report. The controller fills it.
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: dpumesh-node-keys}

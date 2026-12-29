@@ -1,0 +1,76 @@
+# One controller for the cluster. Its keys are in the Secret install.sh made.
+apiVersion: v1
+kind: Service
+metadata: {name: dpumesh-controller}
+spec:
+  selector: {app: dpumesh-controller}
+  ports: [{port: 8080}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: dpumesh-controller}
+spec:
+  replicas: 1
+  strategy: {type: Recreate} # two would publish generations of their own
+  selector:
+    matchLabels: {app: dpumesh-controller}
+  template:
+    metadata:
+      labels: {app: dpumesh-controller}
+      annotations: {linkerd.io/inject: disabled}
+    spec:
+      serviceAccountName: dpumesh-controller
+      nodeSelector: {dpumesh.io/host: "true"} # where install.sh put the image
+      shareProcessNamespace: true # the program is not process 1, which ignores SIGTERM
+      securityContext: {runAsNonRoot: true, fsGroup: 65532}
+      containers:
+      - name: controller
+        image: {{ .Values.images.controller }}
+        imagePullPolicy: Never
+        command:
+        - python3
+        - /opt/dpumesh/control/controller/dpumesh_controller.py
+        - --functions
+        - --interval=1
+        - --key-dir=/keys/signing
+        - --feed-key-dir=/keys/feed
+        - --nodes-file=/nodes/nodes
+        {{- if gt (len .Values.nodes) 1 }}
+        - --node-pools-file=/nodes/node-pools
+        {{- end }}
+        - --output=/tmp/topology.v1
+        - --client-ca=/ca/ca.crt
+        - --ca-key=/keys/ca.key
+        - --server-name=dpumesh-controller.{{ .Release.Namespace }}.svc
+        - --host-account={{ .Release.Namespace }}/dpumesh-driver
+        - --dpu-account={{ .Release.Namespace }}/dpumesh-dpu
+        - --node-keys-config-map={{ .Release.Namespace }}/dpumesh-node-keys
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities: {drop: [ALL]}
+        readinessProbe:
+          httpGet: {scheme: HTTPS, path: /healthz, port: 8080}
+          periodSeconds: 2
+        volumeMounts:
+        - {name: keys, mountPath: /keys}
+        - {name: ca, mountPath: /ca}
+        - {name: nodes, mountPath: /nodes}
+        - {name: tmp, mountPath: /tmp}
+      volumes:
+      - name: keys
+        secret:
+          secretName: dpumesh-keys
+          defaultMode: 0440
+          items:
+          - {key: ca.key, path: ca.key}
+          - {key: sf1.key, path: signing/sf1.key}
+          - {key: signing-active, path: signing/active}
+          - {key: feed1.key, path: feed/feed1.key}
+          - {key: feed-active, path: feed/active}
+      - name: ca
+        configMap: {name: dpumesh-public-keys, items: [{key: ca.crt, path: ca.crt}]}
+      - name: nodes
+        configMap: {name: dpumesh-nodes}
+      - name: tmp
+        emptyDir: {medium: Memory}

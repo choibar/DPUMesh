@@ -1,5 +1,5 @@
 #!/bin/bash
-# The DPU of this test, as root, in the foreground: deploy/run-proxy.sh with the values
+# The DPU of this test, as root, in the foreground: deploy/scripts/run-proxy.sh with the values
 # of jet2 and the mock Linkerd control plane. A session's Pod is the one the signed
 # topology binds to its SF; nothing on the host vouches for it.
 #
@@ -21,4 +21,4 @@ unset DPUMESH_PEER_RDMA_DEVICE # one node
 
 mkdir -p "$RUN"
 start_mocks "$RUN"
-exec "$root/deploy/run-proxy.sh"
+exec "$root/deploy/scripts/run-proxy.sh"

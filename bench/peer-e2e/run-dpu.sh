@@ -1,5 +1,5 @@
 #!/bin/bash
-# A DPU of this benchmark, in the foreground: deploy/run-proxy.sh with the mock Linkerd
+# A DPU of this benchmark, in the foreground: deploy/scripts/run-proxy.sh with the mock Linkerd
 # control plane and the settings the benchmark is measured with. Pods and nodes are
 # verified against the real cluster. README.md lists the settings.
 set -euo pipefail
@@ -26,4 +26,4 @@ export FEEDS=none PROXY_CPUS=${PROXY_CPUS:-4} # the topology is already in place
 run=${PEER_BENCH_RUN_DIR:-/run/dpumesh-runtime/native}
 mkdir -p "$run"
 start_mocks "$run"
-exec "$root/deploy/run-proxy.sh"
+exec "$root/deploy/scripts/run-proxy.sh"

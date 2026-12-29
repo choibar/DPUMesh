@@ -13,7 +13,7 @@ is the mock one of the proxy repository. How the inter-node path works is in
 | File | Runs on | Does |
 |---|---|---|
 | `../build-dpu.sh` | both DPUs | builds transport, proxy and mocks (DOCA 3.5) |
-| `run-dpu.sh` | both DPUs | the mocks, then `deploy/run-proxy.sh`, in the foreground |
+| `run-dpu.sh` | both DPUs | the mocks, then `deploy/scripts/run-proxy.sh`, in the foreground |
 | `pods.py` | cluster admin | prints the client and server Pods and their Services |
 | `measure.py` | cluster admin | one measurement of the deployed fixture |
 | `fence_stats.py` | anywhere | summarizes the proxy's optional RDMA batch statistics |
@@ -23,12 +23,13 @@ is the mock one of the proxy repository. How the inter-node path works is in
 - **Topology.** `control/controller/dpumesh_controller.py` signs the nodes, Pods and Services, and each DPU has
   its feeds. For node-H2 it also needs `--node-pools-file`, one row per pair of nodes:
   `source,destination,workers,revision[,bidirectional]`, for example `jet2,jet1,16,1`. A change of
-  direction or worker count needs a higher revision. With more than one worker it also needs
-  `--call-graph-file`, with a `<namespace>/<client Service>,<namespace>/<server Service>` row per call.
+  direction or worker count needs a higher revision. With more than one worker, a
+  one-way pair also needs `--call-graph-file`, with a
+  `<namespace>/<client Service>,<namespace>/<server Service>` row per call.
 - **Pod registration.** Either host SFs ([`bench/sf-identity`](../sf-identity/README.md), the default)
   or, with `DMESH_FUNCTIONS=''` on the DPU, the PF with `python3 -m control.host.dpumeshd` on each host. `pods.py`
   makes Pods for the second one.
-- **IPsec.** One `dpumesh_crypto_owner` per NIC ([`deploy/`](../../deploy/README.md#more-than-one-node)).
+- **IPsec.** One `dpumesh_crypto_owner` per NIC ([`deploy/scripts/`](../../deploy/scripts/README.md#more-than-one-node)).
   Never start a second one on the same NIC.
 
 ## `run-dpu.sh`

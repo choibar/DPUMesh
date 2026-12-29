@@ -42,7 +42,7 @@ struct local_control_session {
     uint64_t next_refresh_ms, verified_ms;
 
     char *host_uri; /* the one certificate name that may connect */
-    SSL_CTX *tls;
+    char *ca_path, *certificate_path, *private_key_path;
     int listener;
     struct host_connection host;
 };
@@ -133,6 +133,26 @@ static void drop_host(struct local_control_session *control)
     host->fd = -1;
 }
 
+/* From the files as they are now: another program renews the certificate. */
+static SSL_CTX *create_tls_context(const struct local_control_session *control)
+{
+    SSL_CTX *tls = SSL_CTX_new(TLS_server_method());
+    if (!tls || !SSL_CTX_set_min_proto_version(tls, TLS1_3_VERSION) ||
+        !SSL_CTX_load_verify_locations(tls, control->ca_path, NULL) ||
+        !SSL_CTX_use_certificate_chain_file(tls, control->certificate_path) ||
+        !SSL_CTX_use_PrivateKey_file(tls, control->private_key_path, SSL_FILETYPE_PEM) ||
+        !SSL_CTX_check_private_key(tls)) {
+        SSL_CTX_free(tls);
+        return NULL;
+    }
+    SSL_CTX_set_verify(tls, SSL_VERIFY_PEER | SSL_VERIFY_FAIL_IF_NO_PEER_CERT, NULL);
+    /* No resumption and no early data: every connection proves the key again. */
+    SSL_CTX_set_session_cache_mode(tls, SSL_SESS_CACHE_OFF);
+    SSL_CTX_set_num_tickets(tls, 0);
+    SSL_CTX_set_max_early_data(tls, 0);
+    return tls;
+}
+
 /* A new session waits until nothing sealed under the last one remains. */
 static bool is_accepting(const struct local_control_session *control)
 {
@@ -151,7 +171,9 @@ static void accept_host(struct local_control_session *control)
     }
 
     host->fd = fd;
-    host->ssl = SSL_new(control->tls);
+    SSL_CTX *tls = create_tls_context(control);
+    host->ssl = tls ? SSL_new(tls) : NULL;
+    SSL_CTX_free(tls); /* the connection holds it from here on */
     if (!host->ssl || !SSL_set_fd(host->ssl, fd)) {
         drop_host(control);
         return;
@@ -340,25 +362,6 @@ static bool refresh_topology(struct local_control_session *control)
 
 /* ---- Life cycle ----------------------------------------------------------- */
 
-static SSL_CTX *create_tls_context(const char *ca, const char *certificate, const char *key)
-{
-    SSL_CTX *tls = SSL_CTX_new(TLS_server_method());
-    if (!tls || !SSL_CTX_set_min_proto_version(tls, TLS1_3_VERSION) ||
-        !SSL_CTX_load_verify_locations(tls, ca, NULL) ||
-        !SSL_CTX_use_certificate_chain_file(tls, certificate) ||
-        !SSL_CTX_use_PrivateKey_file(tls, key, SSL_FILETYPE_PEM) ||
-        !SSL_CTX_check_private_key(tls)) {
-        SSL_CTX_free(tls);
-        return NULL;
-    }
-    SSL_CTX_set_verify(tls, SSL_VERIFY_PEER | SSL_VERIFY_FAIL_IF_NO_PEER_CERT, NULL);
-    /* No resumption and no early data: every connection proves the key again. */
-    SSL_CTX_set_session_cache_mode(tls, SSL_SESS_CACHE_OFF);
-    SSL_CTX_set_num_tickets(tls, 0);
-    SSL_CTX_set_max_early_data(tls, 0);
-    return tls;
-}
-
 /* Returns a listening socket or -1. */
 static int listen_on(const char *address, uint16_t port)
 {
@@ -425,14 +428,20 @@ int local_control_session_new(unsigned capacity, struct local_control_session **
     control->topology_path = strdup(topology_path);
     control->key_dir = strdup(key_dir);
     control->host_uri = strdup(host_uri);
+    control->ca_path = strdup(ca);
+    control->certificate_path = strdup(certificate);
+    control->private_key_path = strdup(key);
     if (!control->topology_path || !control->key_dir || !control->host_uri ||
+        !control->ca_path || !control->certificate_path || !control->private_key_path ||
         !refresh_topology(control)) {
         local_control_session_free(control);
         return EINVAL;
     }
 
-    control->tls = create_tls_context(ca, certificate, key);
-    control->listener = control->tls ? listen_on(address, (uint16_t)port) : -1;
+    /* Refuse to start with files no host could be accepted with. */
+    SSL_CTX *tls = create_tls_context(control);
+    control->listener = tls ? listen_on(address, (uint16_t)port) : -1;
+    SSL_CTX_free(tls);
     if (control->listener < 0) {
         local_control_session_free(control);
         return EIO;
@@ -450,8 +459,6 @@ int local_control_session_free(struct local_control_session *control)
     if (control->listener >= 0)
         close(control->listener);
     control->listener = -1;
-    SSL_CTX_free(control->tls);
-    control->tls = NULL;
 
     int error = peer_authority_free(control->authority);
     if (error)
@@ -459,6 +466,9 @@ int local_control_session_free(struct local_control_session *control)
     free(control->topology_path);
     free(control->key_dir);
     free(control->host_uri);
+    free(control->ca_path);
+    free(control->certificate_path);
+    free(control->private_key_path);
     free(control);
     return 0;
 }

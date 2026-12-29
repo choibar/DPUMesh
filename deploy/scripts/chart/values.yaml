@@ -1,0 +1,22 @@
+# install.sh sets all of these from cluster.conf and from what it built.
+
+# One entry per host: {host: <node>, hostPF: 0000:0b:00.1, dpu: <node>, dpuAddress: 10.0.0.12}
+nodes: []
+sfsPerHost: 32
+
+# On a proxy's DPU
+workers: 1
+cpus: ""             # the Arm cores of the proxy, for example 1-4; empty: any
+proxySettings: {}    # other environment variables of the proxy (.env.example)
+localAddress: 192.168.100.2:4791 # where a DPU listens for its own host, over the tmfifo of the two
+
+# Between nodes
+peerPort: 47900
+nodePoolRevision: 1  # has to grow when `workers` changes
+
+images:
+  controller: ""
+  host: ""
+  dpu: ""
+
+linkerdNamespace: linkerd

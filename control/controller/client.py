@@ -22,7 +22,8 @@ def mutual_tls_context(ca: Path, certificate: Path, key: Path) -> ssl.SSLContext
 
 
 class ControllerClient:
-    """The node's certificate (spiffe://dpumesh.io/node/<node>) names the caller."""
+    """The node's certificate names the caller. It is read again when its file
+    changes, since something else renews it."""
 
     def __init__(
         self, base_url: str, ca: Path, certificate: Path, key: Path, timeout_seconds: float
@@ -31,10 +32,19 @@ class ControllerClient:
             raise ControllerUnavailable("controller URL must use https")
         self.base_url = base_url.rstrip("/")
         self.timeout_seconds = timeout_seconds
+        self.ca, self.certificate, self.key = ca, certificate, key
         self.tls_context = mutual_tls_context(ca, certificate, key)
+        self.certificate_time = certificate.stat().st_mtime_ns
+
+    def _refresh_tls_context(self) -> None:
+        certificate_time = self.certificate.stat().st_mtime_ns
+        if certificate_time != self.certificate_time:
+            self.tls_context = mutual_tls_context(self.ca, self.certificate, self.key)
+            self.certificate_time = certificate_time
 
     def _request(self, request: urllib.request.Request, max_bytes: int) -> bytes:
         try:
+            self._refresh_tls_context()
             with urllib.request.urlopen(
                 request, timeout=self.timeout_seconds, context=self.tls_context
             ) as response:

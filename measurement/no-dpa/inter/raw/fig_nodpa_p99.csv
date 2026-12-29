@@ -1,0 +1,37 @@
+configuration,offered_calls_per_s,value
+DPUMesh (DPA),500,1.88736
+DPUMesh (DPA),2000,1.6329
+DPUMesh (DPA),4000,2.420871
+DPUMesh (DPA),6000,3.000141
+DPUMesh (DPA),8000,3.7294769999999997
+DPUMesh (DPA),10000,4.6371400000000005
+DPUMesh (DPA),12000,5.9192610000000005
+DPUMesh (DPA),14000,9.009364
+DPUMesh (DPA),16000,12.075721999999999
+DPU-to-DPU by Arm,500,2.04251
+DPU-to-DPU by Arm,2000,2.031274
+DPU-to-DPU by Arm,4000,2.920298
+DPU-to-DPU by Arm,6000,3.623319
+DPU-to-DPU by Arm,8000,4.579769000000001
+DPU-to-DPU by Arm,10000,5.215424
+DPU-to-DPU by Arm,12000,6.711068
+DPU-to-DPU by Arm,14000,8.76041
+DPU-to-DPU by Arm,16000,15.809021000000001
+Host-driven forward,500,2.2557240000000003
+Host-driven forward,2000,2.763297
+Host-driven forward,4000,4.01457
+Host-driven forward,6000,4.965725
+Host-driven forward,8000,5.658182
+Host-driven forward,10000,6.805541
+Host-driven forward,12000,8.772535
+Host-driven forward,14000,11.177689
+Host-driven forward,16000,17.150866
+Arm transfers,500,2.129737
+Arm transfers,2000,2.671073
+Arm transfers,4000,4.046017
+Arm transfers,6000,5.085449
+Arm transfers,8000,6.106377
+Arm transfers,10000,7.623617
+Arm transfers,12000,10.115200000000002
+Arm transfers,14000,14.775804
+Arm transfers,16000,53.613813

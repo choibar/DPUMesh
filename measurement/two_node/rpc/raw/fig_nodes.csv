@@ -1,0 +1,121 @@
+panel,size_bytes,node,server,mesh,rate_cps,segment,fill,bottom_cores,height_cores,top_cores,label_above_bar
+(a),64,jet1,jet1 (client pods),Linkerd,5000,"proxies (sidecars, ztunnel, waypoint, cilium-envoy)",solid #2a78d6,0.0,0.6049013741822847,0.6049013741822847,
+(a),64,jet1,jet1 (client pods),Linkerd,5000,"application containers (Fortio client, server)",solid #b9b8b3,0.0,-0.1264036912893114,-0.1264036912893114,
+(a),64,jet1,jet1 (client pods),Linkerd,5000,mesh node agents and control plane,solid #6b6a66,-0.1264036912893114,-0.0008774561578272105,-0.12728114744713862,
+(a),64,jet1,jet1 (client pods),Linkerd,5000,"rest of the host (kernel outside containers, containerd, kubelet, Kubernetes pods)",solid #dddcd7,-0.12728114744713862,-0.035840000710384234,-0.16312114815752285,
+(a),64,jet1,jet1 (client pods),Linkerd,5000,host CPU added: all parts summed (black line),line #0b0b0b,,,0.44178022602476186,+0.44
+(a),64,jet1,jet1 (client pods),Istio sidecar,5000,"proxies (sidecars, ztunnel, waypoint, cilium-envoy)",solid #eb6834,0.0,0.9178575276494907,0.9178575276494907,
+(a),64,jet1,jet1 (client pods),Istio sidecar,5000,"application containers (Fortio client, server)",solid #b9b8b3,0.0,-0.13580649842332726,-0.13580649842332726,
+(a),64,jet1,jet1 (client pods),Istio sidecar,5000,mesh node agents and control plane,solid #6b6a66,-0.13580649842332726,-0.0009622802282389761,-0.13676877865156623,
+(a),64,jet1,jet1 (client pods),Istio sidecar,5000,"rest of the host (kernel outside containers, containerd, kubelet, Kubernetes pods)",solid #dddcd7,-0.13676877865156623,-0.06756763487518702,-0.20433641352675325,
+(a),64,jet1,jet1 (client pods),Istio sidecar,5000,host CPU added: all parts summed (black line),line #0b0b0b,,,0.7135211141227376,+0.71
+(a),64,jet1,jet1 (client pods),Istio ambient,5000,"proxies (sidecars, ztunnel, waypoint, cilium-envoy)",solid #1baf7a,0.0,1.4893180560432504,1.4893180560432504,
+(a),64,jet1,jet1 (client pods),Istio ambient,5000,"application containers (Fortio client, server)",solid #b9b8b3,0.0,-0.10785840386618528,-0.10785840386618528,
+(a),64,jet1,jet1 (client pods),Istio ambient,5000,mesh node agents and control plane,solid #6b6a66,-0.10785840386618528,-0.0005972005707975893,-0.10845560443698288,
+(a),64,jet1,jet1 (client pods),Istio ambient,5000,"rest of the host (kernel outside containers, containerd, kubelet, Kubernetes pods)",solid #dddcd7,-0.10845560443698288,-0.01419709713888484,-0.12265270157586772,
+(a),64,jet1,jet1 (client pods),Istio ambient,5000,host CPU added: all parts summed (black line),line #0b0b0b,,,1.3666653544673828,+1.37
+(a),64,jet1,jet1 (client pods),Cilium,5000,"proxies (sidecars, ztunnel, waypoint, cilium-envoy)",solid #eda100,0.0,0.0028744002741241718,0.0028744002741241718,
+(a),64,jet1,jet1 (client pods),Cilium,5000,"application containers (Fortio client, server)",solid #b9b8b3,0.0,-0.04769282557077548,-0.04769282557077548,
+(a),64,jet1,jet1 (client pods),Cilium,5000,mesh node agents and control plane,solid #6b6a66,0.0028744002741241718,0.013464533998836846,0.016338934272961018,
+(a),64,jet1,jet1 (client pods),Cilium,5000,"rest of the host (kernel outside containers, containerd, kubelet, Kubernetes pods)",solid #dddcd7,-0.04769282557077548,-0.024519804838764425,-0.0722126304095399,
+(a),64,jet1,jet1 (client pods),Cilium,5000,host CPU added: all parts summed (black line),line #0b0b0b,,,-0.05587369613657889,-0.06
+(b),64,jet2,jet2 (server pods),Linkerd,5000,"proxies (sidecars, ztunnel, waypoint, cilium-envoy)",solid #2a78d6,0.0,0.5219665173308482,0.5219665173308482,
+(b),64,jet2,jet2 (server pods),Linkerd,5000,"application containers (Fortio client, server)",solid #b9b8b3,0.0,-0.21442204123684128,-0.21442204123684128,
+(b),64,jet2,jet2 (server pods),Linkerd,5000,mesh node agents and control plane,solid #6b6a66,0.5219665173308482,0.0,0.5219665173308482,
+(b),64,jet2,jet2 (server pods),Linkerd,5000,"rest of the host (kernel outside containers, containerd, kubelet, Kubernetes pods)",solid #dddcd7,-0.21442204123684128,-0.042483350396087305,-0.2569053916329286,
+(b),64,jet2,jet2 (server pods),Linkerd,5000,host CPU added: all parts summed (black line),line #0b0b0b,,,0.2650611256979196,+0.27
+(b),64,jet2,jet2 (server pods),Istio sidecar,5000,"proxies (sidecars, ztunnel, waypoint, cilium-envoy)",solid #eb6834,0.0,0.8084370618309437,0.8084370618309437,
+(b),64,jet2,jet2 (server pods),Istio sidecar,5000,"application containers (Fortio client, server)",solid #b9b8b3,0.0,-0.21278340134883733,-0.21278340134883733,
+(b),64,jet2,jet2 (server pods),Istio sidecar,5000,mesh node agents and control plane,solid #6b6a66,0.8084370618309437,0.0,0.8084370618309437,
+(b),64,jet2,jet2 (server pods),Istio sidecar,5000,"rest of the host (kernel outside containers, containerd, kubelet, Kubernetes pods)",solid #dddcd7,-0.21278340134883733,-0.06319255311663108,-0.2759759544654684,
+(b),64,jet2,jet2 (server pods),Istio sidecar,5000,host CPU added: all parts summed (black line),line #0b0b0b,,,0.5324611073654753,+0.53
+(b),64,jet2,jet2 (server pods),Istio ambient,5000,"proxies (sidecars, ztunnel, waypoint, cilium-envoy)",solid #1baf7a,0.0,0.34090532772906595,0.34090532772906595,
+(b),64,jet2,jet2 (server pods),Istio ambient,5000,"application containers (Fortio client, server)",solid #b9b8b3,0.0,-0.1937097362684157,-0.1937097362684157,
+(b),64,jet2,jet2 (server pods),Istio ambient,5000,mesh node agents and control plane,solid #6b6a66,0.34090532772906595,0.00011666689289984598,0.3410219946219658,
+(b),64,jet2,jet2 (server pods),Istio ambient,5000,"rest of the host (kernel outside containers, containerd, kubelet, Kubernetes pods)",solid #dddcd7,0.3410219946219658,0.009731820378458989,0.3507538150004248,
+(b),64,jet2,jet2 (server pods),Istio ambient,5000,host CPU added: all parts summed (black line),line #0b0b0b,,,0.1570440787320091,+0.16
+(b),64,jet2,jet2 (server pods),Cilium,5000,"proxies (sidecars, ztunnel, waypoint, cilium-envoy)",solid #eda100,0.0,0.9518769210374096,0.9518769210374096,
+(b),64,jet2,jet2 (server pods),Cilium,5000,"application containers (Fortio client, server)",solid #b9b8b3,0.0,-0.0381372629764436,-0.0381372629764436,
+(b),64,jet2,jet2 (server pods),Cilium,5000,mesh node agents and control plane,solid #6b6a66,0.9518769210374096,0.01154586813479972,0.9634227891722094,
+(b),64,jet2,jet2 (server pods),Cilium,5000,"rest of the host (kernel outside containers, containerd, kubelet, Kubernetes pods)",solid #dddcd7,0.9634227891722094,0.048869156988382234,1.0122919461605915,
+(b),64,jet2,jet2 (server pods),Cilium,5000,host CPU added: all parts summed (black line),line #0b0b0b,,,0.9741546831841481,+0.97
+(c),1024,jet1,jet1 (client pods),Linkerd,5000,"proxies (sidecars, ztunnel, waypoint, cilium-envoy)",solid #2a78d6,0.0,0.7311129565747883,0.7311129565747883,
+(c),1024,jet1,jet1 (client pods),Linkerd,5000,"application containers (Fortio client, server)",solid #b9b8b3,0.0,-0.007626220820236673,-0.007626220820236673,
+(c),1024,jet1,jet1 (client pods),Linkerd,5000,mesh node agents and control plane,solid #6b6a66,0.7311129565747883,0.00019253174064973655,0.731305488315438,
+(c),1024,jet1,jet1 (client pods),Linkerd,5000,"rest of the host (kernel outside containers, containerd, kubelet, Kubernetes pods)",solid #dddcd7,0.731305488315438,0.017272454690255956,0.7485779430056939,
+(c),1024,jet1,jet1 (client pods),Linkerd,5000,host CPU added: all parts summed (black line),line #0b0b0b,,,0.7409517221854574,+0.74
+(c),1024,jet1,jet1 (client pods),Istio sidecar,5000,"proxies (sidecars, ztunnel, waypoint, cilium-envoy)",solid #eb6834,0.0,0.9717846144739374,0.9717846144739374,
+(c),1024,jet1,jet1 (client pods),Istio sidecar,5000,"application containers (Fortio client, server)",solid #b9b8b3,0.0,-0.14503946810049662,-0.14503946810049662,
+(c),1024,jet1,jet1 (client pods),Istio sidecar,5000,mesh node agents and control plane,solid #6b6a66,-0.14503946810049662,-1.586030976871494e-05,-0.14505532841026533,
+(c),1024,jet1,jet1 (client pods),Istio sidecar,5000,"rest of the host (kernel outside containers, containerd, kubelet, Kubernetes pods)",solid #dddcd7,-0.14505532841026533,-0.07127638876668102,-0.21633171717694635,
+(c),1024,jet1,jet1 (client pods),Istio sidecar,5000,host CPU added: all parts summed (black line),line #0b0b0b,,,0.7554528972969912,+0.76
+(c),1024,jet1,jet1 (client pods),Istio ambient,5000,"proxies (sidecars, ztunnel, waypoint, cilium-envoy)",solid #1baf7a,0.0,1.5553460494431195,1.5553460494431195,
+(c),1024,jet1,jet1 (client pods),Istio ambient,5000,"application containers (Fortio client, server)",solid #b9b8b3,0.0,-0.11489955756369763,-0.11489955756369763,
+(c),1024,jet1,jet1 (client pods),Istio ambient,5000,mesh node agents and control plane,solid #6b6a66,1.5553460494431195,0.002015065131919846,1.5573611145750392,
+(c),1024,jet1,jet1 (client pods),Istio ambient,5000,"rest of the host (kernel outside containers, containerd, kubelet, Kubernetes pods)",solid #dddcd7,-0.11489955756369763,-0.013855279632604522,-0.12875483719630215,
+(c),1024,jet1,jet1 (client pods),Istio ambient,5000,host CPU added: all parts summed (black line),line #0b0b0b,,,1.4286062773787374,+1.43
+(c),1024,jet1,jet1 (client pods),Cilium,5000,"proxies (sidecars, ztunnel, waypoint, cilium-envoy)",solid #eda100,0.0,0.0028381344159956927,0.0028381344159956927,
+(c),1024,jet1,jet1 (client pods),Cilium,5000,"application containers (Fortio client, server)",solid #b9b8b3,0.0,-0.06589428840186873,-0.06589428840186873,
+(c),1024,jet1,jet1 (client pods),Cilium,5000,mesh node agents and control plane,solid #6b6a66,0.0028381344159956927,0.015784538928309347,0.01862267334430504,
+(c),1024,jet1,jet1 (client pods),Cilium,5000,"rest of the host (kernel outside containers, containerd, kubelet, Kubernetes pods)",solid #dddcd7,-0.06589428840186873,-0.025681373136796803,-0.09157566153866553,
+(c),1024,jet1,jet1 (client pods),Cilium,5000,host CPU added: all parts summed (black line),line #0b0b0b,,,-0.07295298819436047,-0.07
+(d),1024,jet2,jet2 (server pods),Linkerd,5000,"proxies (sidecars, ztunnel, waypoint, cilium-envoy)",solid #2a78d6,0.0,0.5993608570818129,0.5993608570818129,
+(d),1024,jet2,jet2 (server pods),Linkerd,5000,"application containers (Fortio client, server)",solid #b9b8b3,0.0,-0.20300990617975267,-0.20300990617975267,
+(d),1024,jet2,jet2 (server pods),Linkerd,5000,mesh node agents and control plane,solid #6b6a66,0.5993608570818129,0.0,0.5993608570818129,
+(d),1024,jet2,jet2 (server pods),Linkerd,5000,"rest of the host (kernel outside containers, containerd, kubelet, Kubernetes pods)",solid #dddcd7,-0.20300990617975267,-0.017347111584915975,-0.22035701776466865,
+(d),1024,jet2,jet2 (server pods),Linkerd,5000,host CPU added: all parts summed (black line),line #0b0b0b,,,0.3790038393171442,+0.38
+(d),1024,jet2,jet2 (server pods),Istio sidecar,5000,"proxies (sidecars, ztunnel, waypoint, cilium-envoy)",solid #eb6834,0.0,0.8183554340742654,0.8183554340742654,
+(d),1024,jet2,jet2 (server pods),Istio sidecar,5000,"application containers (Fortio client, server)",solid #b9b8b3,0.0,-0.23521002321036455,-0.23521002321036455,
+(d),1024,jet2,jet2 (server pods),Istio sidecar,5000,mesh node agents and control plane,solid #6b6a66,0.8183554340742654,0.0,0.8183554340742654,
+(d),1024,jet2,jet2 (server pods),Istio sidecar,5000,"rest of the host (kernel outside containers, containerd, kubelet, Kubernetes pods)",solid #dddcd7,-0.23521002321036455,-0.09490264629520884,-0.3301126695055734,
+(d),1024,jet2,jet2 (server pods),Istio sidecar,5000,host CPU added: all parts summed (black line),line #0b0b0b,,,0.488242764568692,+0.49
+(d),1024,jet2,jet2 (server pods),Istio ambient,5000,"proxies (sidecars, ztunnel, waypoint, cilium-envoy)",solid #1baf7a,0.0,0.3772049961525938,0.3772049961525938,
+(d),1024,jet2,jet2 (server pods),Istio ambient,5000,"application containers (Fortio client, server)",solid #b9b8b3,0.0,-0.19266615665875508,-0.19266615665875508,
+(d),1024,jet2,jet2 (server pods),Istio ambient,5000,mesh node agents and control plane,solid #6b6a66,0.3772049961525938,0.00011346660534756053,0.37731846275794134,
+(d),1024,jet2,jet2 (server pods),Istio ambient,5000,"rest of the host (kernel outside containers, containerd, kubelet, Kubernetes pods)",solid #dddcd7,-0.19266615665875508,-0.03615067625430779,-0.22881683291306287,
+(d),1024,jet2,jet2 (server pods),Istio ambient,5000,host CPU added: all parts summed (black line),line #0b0b0b,,,0.14850162984487847,+0.15
+(d),1024,jet2,jet2 (server pods),Cilium,5000,"proxies (sidecars, ztunnel, waypoint, cilium-envoy)",solid #eda100,0.0,0.990105294423799,0.990105294423799,
+(d),1024,jet2,jet2 (server pods),Cilium,5000,"application containers (Fortio client, server)",solid #b9b8b3,0.0,-0.03995949699997736,-0.03995949699997736,
+(d),1024,jet2,jet2 (server pods),Cilium,5000,mesh node agents and control plane,solid #6b6a66,0.990105294423799,0.012606401202240105,1.0027116956260391,
+(d),1024,jet2,jet2 (server pods),Cilium,5000,"rest of the host (kernel outside containers, containerd, kubelet, Kubernetes pods)",solid #dddcd7,1.0027116956260391,0.0034474538930623355,1.0061591495191013,
+(d),1024,jet2,jet2 (server pods),Cilium,5000,host CPU added: all parts summed (black line),line #0b0b0b,,,0.9661996525191241,+0.97
+(e),16384,jet1,jet1 (client pods),Linkerd,5000,"proxies (sidecars, ztunnel, waypoint, cilium-envoy)",solid #2a78d6,0.0,1.031994489055922,1.031994489055922,
+(e),16384,jet1,jet1 (client pods),Linkerd,5000,"application containers (Fortio client, server)",solid #b9b8b3,0.0,-0.22005045349511798,-0.22005045349511798,
+(e),16384,jet1,jet1 (client pods),Linkerd,5000,mesh node agents and control plane,solid #6b6a66,1.031994489055922,0.00023107767646988152,1.0322255667323919,
+(e),16384,jet1,jet1 (client pods),Linkerd,5000,"rest of the host (kernel outside containers, containerd, kubelet, Kubernetes pods)",solid #dddcd7,-0.22005045349511798,-0.1083676817056548,-0.3284181352007728,
+(e),16384,jet1,jet1 (client pods),Linkerd,5000,host CPU added: all parts summed (black line),line #0b0b0b,,,0.7038074315316192,+0.70
+(e),16384,jet1,jet1 (client pods),Istio sidecar,5000,"proxies (sidecars, ztunnel, waypoint, cilium-envoy)",solid #eb6834,0.0,1.4222319072756597,1.4222319072756597,
+(e),16384,jet1,jet1 (client pods),Istio sidecar,5000,"application containers (Fortio client, server)",solid #b9b8b3,0.0,-0.2635320381041588,-0.2635320381041588,
+(e),16384,jet1,jet1 (client pods),Istio sidecar,5000,mesh node agents and control plane,solid #6b6a66,1.4222319072756597,0.0004660000414063916,1.422697907317066,
+(e),16384,jet1,jet1 (client pods),Istio sidecar,5000,"rest of the host (kernel outside containers, containerd, kubelet, Kubernetes pods)",solid #dddcd7,-0.2635320381041588,-0.11972620236632381,-0.3832582404704826,
+(e),16384,jet1,jet1 (client pods),Istio sidecar,5000,host CPU added: all parts summed (black line),line #0b0b0b,,,1.0394396668465835,+1.04
+(e),16384,jet1,jet1 (client pods),Istio ambient,5000,"proxies (sidecars, ztunnel, waypoint, cilium-envoy)",solid #1baf7a,0.0,2.7939686517530085,2.7939686517530085,
+(e),16384,jet1,jet1 (client pods),Istio ambient,5000,"application containers (Fortio client, server)",solid #b9b8b3,0.0,-0.12352636944698081,-0.12352636944698081,
+(e),16384,jet1,jet1 (client pods),Istio ambient,5000,mesh node agents and control plane,solid #6b6a66,2.7939686517530085,0.001159366015558677,2.795128017768567,
+(e),16384,jet1,jet1 (client pods),Istio ambient,5000,"rest of the host (kernel outside containers, containerd, kubelet, Kubernetes pods)",solid #dddcd7,2.795128017768567,0.002939931360947723,2.798067949129515,
+(e),16384,jet1,jet1 (client pods),Istio ambient,5000,host CPU added: all parts summed (black line),line #0b0b0b,,,2.674541579682534,+2.67
+(e),16384,jet1,jet1 (client pods),Cilium,5000,"proxies (sidecars, ztunnel, waypoint, cilium-envoy)",solid #eda100,0.0,0.003352279987430523,0.003352279987430523,
+(e),16384,jet1,jet1 (client pods),Cilium,5000,"application containers (Fortio client, server)",solid #b9b8b3,0.0,-0.09239564602703765,-0.09239564602703765,
+(e),16384,jet1,jet1 (client pods),Cilium,5000,mesh node agents and control plane,solid #6b6a66,0.003352279987430523,0.023421974864471243,0.026774254851901765,
+(e),16384,jet1,jet1 (client pods),Cilium,5000,"rest of the host (kernel outside containers, containerd, kubelet, Kubernetes pods)",solid #dddcd7,-0.09239564602703765,-0.06185764871414279,-0.15425329474118044,
+(e),16384,jet1,jet1 (client pods),Cilium,5000,host CPU added: all parts summed (black line),line #0b0b0b,,,-0.12747903988927867,-0.13
+(f),16384,jet2,jet2 (server pods),Linkerd,5000,"proxies (sidecars, ztunnel, waypoint, cilium-envoy)",solid #2a78d6,0.0,0.8844262602788175,0.8844262602788175,
+(f),16384,jet2,jet2 (server pods),Linkerd,5000,"application containers (Fortio client, server)",solid #b9b8b3,0.0,-0.238537889840432,-0.238537889840432,
+(f),16384,jet2,jet2 (server pods),Linkerd,5000,mesh node agents and control plane,solid #6b6a66,0.8844262602788175,0.0,0.8844262602788175,
+(f),16384,jet2,jet2 (server pods),Linkerd,5000,"rest of the host (kernel outside containers, containerd, kubelet, Kubernetes pods)",solid #dddcd7,-0.238537889840432,-0.05389222874373134,-0.29243011858416335,
+(f),16384,jet2,jet2 (server pods),Linkerd,5000,host CPU added: all parts summed (black line),line #0b0b0b,,,0.5919961416946542,+0.59
+(f),16384,jet2,jet2 (server pods),Istio sidecar,5000,"proxies (sidecars, ztunnel, waypoint, cilium-envoy)",solid #eb6834,0.0,1.181742625399518,1.181742625399518,
+(f),16384,jet2,jet2 (server pods),Istio sidecar,5000,"application containers (Fortio client, server)",solid #b9b8b3,0.0,-0.40795409472508126,-0.40795409472508126,
+(f),16384,jet2,jet2 (server pods),Istio sidecar,5000,mesh node agents and control plane,solid #6b6a66,1.181742625399518,0.0,1.181742625399518,
+(f),16384,jet2,jet2 (server pods),Istio sidecar,5000,"rest of the host (kernel outside containers, containerd, kubelet, Kubernetes pods)",solid #dddcd7,-0.40795409472508126,-0.11480112053402913,-0.5227552152591104,
+(f),16384,jet2,jet2 (server pods),Istio sidecar,5000,host CPU added: all parts summed (black line),line #0b0b0b,,,0.6589874101404076,+0.66
+(f),16384,jet2,jet2 (server pods),Istio ambient,5000,"proxies (sidecars, ztunnel, waypoint, cilium-envoy)",solid #1baf7a,0.0,0.7906862185599982,0.7906862185599982,
+(f),16384,jet2,jet2 (server pods),Istio ambient,5000,"application containers (Fortio client, server)",solid #b9b8b3,0.0,-0.20919761011593208,-0.20919761011593208,
+(f),16384,jet2,jet2 (server pods),Istio ambient,5000,mesh node agents and control plane,solid #6b6a66,0.7906862185599982,0.00020053342258033485,0.7908867519825785,
+(f),16384,jet2,jet2 (server pods),Istio ambient,5000,"rest of the host (kernel outside containers, containerd, kubelet, Kubernetes pods)",solid #dddcd7,-0.20919761011593208,-0.023229015097128713,-0.2324266252130608,
+(f),16384,jet2,jet2 (server pods),Istio ambient,5000,host CPU added: all parts summed (black line),line #0b0b0b,,,0.5584601267695177,+0.56
+(f),16384,jet2,jet2 (server pods),Cilium,5000,"proxies (sidecars, ztunnel, waypoint, cilium-envoy)",solid #eda100,0.0,1.3234591359340881,1.3234591359340881,
+(f),16384,jet2,jet2 (server pods),Cilium,5000,"application containers (Fortio client, server)",solid #b9b8b3,0.0,-0.11267541805047965,-0.11267541805047965,
+(f),16384,jet2,jet2 (server pods),Cilium,5000,mesh node agents and control plane,solid #6b6a66,1.3234591359340881,0.015033879570349006,1.3384930155044372,
+(f),16384,jet2,jet2 (server pods),Cilium,5000,"rest of the host (kernel outside containers, containerd, kubelet, Kubernetes pods)",solid #dddcd7,-0.11267541805047965,-0.035481915994484914,-0.14815733404496456,
+(f),16384,jet2,jet2 (server pods),Cilium,5000,host CPU added: all parts summed (black line),line #0b0b0b,,,1.1903356814594725,+1.19

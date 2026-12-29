@@ -1,0 +1,3 @@
+configuration,max_valid_calls_per_s
+DPUMesh (ring + wake),22000
+Descriptor events,20000

@@ -187,6 +187,7 @@ class NodePoolContract(unittest.TestCase):
 
     def test_graph_input_is_required_for_multi_worker_and_checked(self):
         validate_call_graph(None, ["node_pool=a,b,1,1"], [], [])
+        validate_call_graph(None, ["node_pool=a,b,16,1,bidirectional"], [], [])
         with self.assertRaises(ControllerError):
             validate_call_graph(None, ["node_pool=a,b,16,1"], [], [])
         for rows in ("ns/x,ns/y\nns/x,ns/y\n", "ns/x\n"):

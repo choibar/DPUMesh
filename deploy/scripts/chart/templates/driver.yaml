@@ -1,0 +1,78 @@
+# The DRA driver, on every host: gives each Pod an SF of its own.
+apiVersion: apps/v1
+kind: DaemonSet
+metadata: {name: dpumesh-driver}
+spec:
+  selector:
+    matchLabels: {app: dpumesh-driver}
+  template:
+    metadata:
+      labels: {app: dpumesh-driver}
+      annotations: {linkerd.io/inject: disabled}
+    spec:
+      serviceAccountName: dpumesh-driver
+      priorityClassName: system-node-critical
+      nodeSelector: {dpumesh.io/host: "true"}
+      tolerations: [{operator: Exists}]
+      hostNetwork: true # the DPU answers only its own host
+      dnsPolicy: ClusterFirstWithHostNet
+      shareProcessNamespace: true # the programs are not process 1, which ignores SIGTERM
+      initContainers:
+      # The library, for the Pods, which mount it from the host. `cp` replaces a file instead of
+      # writing into it: programs that have it open keep the old one.
+      - name: library
+        image: {{ .Values.images.host }}
+        imagePullPolicy: Never
+        command: [cp, -r, --remove-destination, /opt/dpumesh/pod/., /library/]
+        volumeMounts:
+        - {name: library, mountPath: /library}
+      - {{- include "dpumesh.certificateContainer" (dict "root" . "image" .Values.images.host "file" "host.pem") | nindent 8 }}
+      containers:
+      - name: driver
+        image: {{ .Values.images.host }}
+        imagePullPolicy: Never
+        # The driver reads the SFs once, and after a boot the DPU may still be making them.
+        command:
+        - bash
+        - -ec
+        - |
+          source "/config/$NODE_NAME.env"
+          for _ in $(seq 60); do
+              sfs=$(ls -d "/sys/bus/pci/devices/$HOST_PF"/mlx5_core.sf.*/infiniband_verbs/uverbs* 2>/dev/null | wc -l)
+              [ "$sfs" -lt "$EXPECTED_SFS" ] || break
+              sleep 2
+          done
+          echo "$sfs SFs on $HOST_PF, $EXPECTED_SFS expected"
+          exec dpumesh-dra --parent-pci "$HOST_PF" --mounts /opt/mellanox/doca,/var/lib/dpumesh/pod:/opt/dpumesh,/var/lib/dpumesh/pod/libibverbs.d:/etc/libibverbs.d \
+              --dpu-address {{ .Values.localAddress }} --dpu-server-name "dpu.$HOST.dpumesh" \
+              --ca /ca/ca.crt --cert /certificate/host.pem --key /certificate/host.pem
+        env:
+        - {name: NODE_NAME, valueFrom: {fieldRef: {fieldPath: spec.nodeName}}}
+        - {name: EXPECTED_SFS, value: {{ .Values.sfsPerHost | quote }}}
+        - {name: LD_LIBRARY_PATH, value: /opt/mellanox/doca/lib/x86_64-linux-gnu}
+        securityContext: {privileged: true} # it opens every SF to read its number
+        volumeMounts:
+        - {name: ca, mountPath: /ca}
+        - {name: certificate, mountPath: /certificate}
+        - {name: config, mountPath: /config}
+        - {name: kubelet, mountPath: /var/lib/kubelet}
+        - {name: cdi, mountPath: /var/run/cdi}
+        - {name: state, mountPath: /var/lib/dpumesh-dra}
+        - {name: mellanox, mountPath: /opt/mellanox, readOnly: true}
+        - {name: dev, mountPath: /dev}
+      volumes:
+      {{- include "dpumesh.certificateVolumes" . | nindent 6 }}
+      - name: config
+        configMap: {name: dpumesh-nodes}
+      - name: library
+        hostPath: {path: /var/lib/dpumesh/pod, type: DirectoryOrCreate}
+      - name: kubelet
+        hostPath: {path: /var/lib/kubelet, type: Directory}
+      - name: cdi
+        hostPath: {path: /var/run/cdi, type: DirectoryOrCreate}
+      - name: state
+        hostPath: {path: /var/lib/dpumesh-dra, type: DirectoryOrCreate}
+      - name: mellanox
+        hostPath: {path: /opt/mellanox, type: Directory}
+      - name: dev
+        hostPath: {path: /dev, type: Directory}

@@ -1,141 +1,103 @@
 # Deploying DPUMesh
 
-What the administrator of a cluster sets up before Pods can use DPUMesh. Every step is done by hand:
-there is no image, chart or service unit yet. The programs run in the foreground, so after a reboot
-start them again.
+## The administrator of the cluster
 
-| Runs on | Program | Started by |
-|---|---|---|
-| one machine of the cluster | the controller: signs which Pod is where and has which host SF | `run-controller.sh` |
-| every host | the DRA driver: gives each Pod a host SF | `run-dra-driver.sh` |
-| every DPU | the feed client and the proxy | `run-proxy.sh` |
-| every DPU, with more than one node | the crypto owner: installs the IPsec keys in the NIC | [below](#more-than-one-node) |
-
-Scripts are named after what they do: `build-*` compiles, `create-*` makes something once, `run-*` starts a
-program that keeps running.
-
-An SF is a light PCI function of the BlueField. Each Pod gets one, and the DPU knows a Pod by it.
-
-## Steps
-
-**1. Firmware, once per host.** The host's PF must be allowed SFs: `PF_TOTAL_SF`, at least as many as
-Pods, and `PF_SF_BAR_SIZE` (`mlxconfig`; NVIDIA's
-[SF guide](https://docs.nvidia.com/doca/sdk/bluefield-scalable-function-user-guide/index.html) has the
-values). Reboot the host afterwards.
-
-**2. SFs, after every start of the DPU.** On the DPU, 32 SFs on PF 1:
+You need Kubernetes 1.34 or later with Linkerd, and hosts with a BlueField-3. On one of the hosts:
 
 ```sh
-sudo deploy/create-sfs.sh -p 1 -s 32 -o 100 -R
+cp deploy/cluster.conf.example deploy/cluster.conf     # fill in the hosts and their DPUs
+deploy/install.sh
 ```
 
-Proxy and driver read the SFs once, when they start. Create them first.
+The script prints a checklist first. If anything is missing, it stops there and has changed nothing. Then it
+builds and installs everything, which takes about half an hour the first time. If it fails on the way, run it
+again.
 
-**3. Build.** On the DPU: `deploy/build-proxy.sh`. It needs the Rust version of
-`linkerd2-proxy/rust-toolchain.toml` and, for the crates, the internet. On the host:
-
-```sh
-make lib examples
-(cd control/host/dra && go build -o ../../../build/bin/dpumesh-dra .)
-deploy/build-pod-image.sh      # a base image for Pods, with the host's RDMA libraries
-```
-
-**4. Keys, on the host.**
-
-```sh
-NODE=<node> deploy/create-keys.sh      # writes ~/dpumesh-kit
-```
-
-It serves one node, with a CA that lasts 30 days. Copy the directory to the DPU without
-`controller-keys`, `feed-keys`, `pki/ca.key` and `pki/controller.key`.
-
-**5. Cluster objects.** Accounts, roles and the DeviceClass `sf.dpumesh.io`. The names are fixed: a
-cluster holds one DPUMesh, and a host one driver, since its kubelet keeps one driver per name.
-
-```sh
-kubectl apply -f deploy/cluster.yaml
-```
-
-**6. Controller and driver.** Both make themselves a token that lasts 24 hours.
-
-```sh
-deploy/run-controller.sh
-NODE=<node> PARENT=<PF, 0000:0b:00.1> deploy/run-dra-driver.sh
-```
-
-`LISTEN` is the controller's address (192.168.100.1, the host as its own DPU sees it), `DPU` the DPU's
-(192.168.100.2:4791).
-
-**7. Proxy, on the DPU.** `run-proxy.sh`, as root, with its settings in the environment:
-
-| Setting | Meaning |
+| | |
 |---|---|
-| `DPUMESH_NODE_NAME` | the Kubernetes name of this DPU's host |
-| `LINKERD2_PROXY_DOCA_DEV_PCI_ADDR`, `LINKERD2_PROXY_DOCA_REP_PCI_ADDR` | the PF as the DPU sees it (`03:00.1`) and as the host does (`0b:00.1`) |
-| `CONTROLLER` | `https://<LISTEN>:18443` |
-| `KIT` | the copied keys; installed in `ETC` (`/etc/dpumesh`). Needed the first time only |
-| `DMESH_NUM_WORKERS`, `PROXY_CPUS` | the proxy's workers (1) and the CPUs it may use (all) |
-| `LINKERD2_PROXY_*` | the connection to Linkerd, below |
+| `deploy/install.sh --check` | the checklist only |
+| `deploy/install.sh` | also after a change of `cluster.conf` or an update of this repository |
+| `deploy/install.sh --remove` | takes it away again, and the DPUs out of the cluster. Container images stay, and on a DPU the network rules of Kubernetes until it restarts |
 
-The proxy is one more client of the cluster's Linkerd control plane, with a ServiceAccount of its own.
-What a sidecar gets from the injector is set by hand:
+- **Updates.** A new proxy does not start by itself, because the applications connected to it restart with
+  it. The script prints the command for each DPU; run them one after another.
+- **Adding a host** is one more line in `cluster.conf`. Deleting a line takes nothing away: only `--remove`
+  does, for all hosts in the file.
+- **After a DPU restarts,** delete the Pod `dpumesh-driver` of its host.
+- **Keys** are in the Secret `dpumesh-keys` in the namespace `dpumesh`. Who can read it can pretend to be any
+  Pod.
 
-| `LINKERD2_PROXY_` | Value |
+### The checklist
+
+What to do about a line without `[ok]`. The fields are those of the host's line in `cluster.conf`.
+
+| Line | If it is missing |
 |---|---|
-| `IDENTITY_LOCAL_NAME` | `<account>.<namespace>.serviceaccount.identity.linkerd.cluster.local` |
-| `IDENTITY_DIR` | a directory with a private key (`key.p8`) and a request for that name (`csr.der`), below |
-| `IDENTITY_TOKEN_FILE` | a token of the account: `kubectl create token --audience identity.l5d.io` |
-| `IDENTITY_TRUST_ANCHORS` | the text of `ca-bundle.crt` in the ConfigMap `linkerd-identity-trust-roots` |
-| `IDENTITY_SVC_ADDR`, `IDENTITY_SVC_NAME` | the Service `linkerd-identity`, port 8080; `linkerd-identity.linkerd.serviceaccount.identity.linkerd.cluster.local` |
-| `DESTINATION_SVC_ADDR`, `DESTINATION_SVC_NAME` | the Service `linkerd-dst`, port 8086; `linkerd-destination.linkerd.serviceaccount.identity.linkerd.cluster.local` |
-| `POLICY_SVC_ADDR`, `POLICY_SVC_NAME` | the Pod behind `linkerd-policy` (the Service has no address of its own), port 8090; the name of `linkerd-destination` again |
-| `POLICY_WORKLOAD`, `DESTINATION_CONTEXT` | `{"ns":"<namespace>","pod":"<pod>"}`: the Pod in whose place it asks. Until that Pod exists, the proxy serves the Pods but its own port 4191 (`/ready`, `/metrics`) refuses |
-| `POLICY_CLUSTER_NETWORKS`, `DESTINATION_PROFILE_NETWORKS` | the cluster's networks |
-| `INBOUND_DEFAULT_POLICY` | what holds while Linkerd gives no answer: `deny` unless set |
+| **This machine** | |
+| docker, helm, kubectl, make, gcc, git | Install them. Your account must be allowed to use docker: try `docker info`. |
+| DOCA | Install NVIDIA's DOCA-Host. `pkg-config --exists doca-comch` must succeed. |
+| kubeadm | Install the version of the cluster. |
+| **Cluster** | |
+| made with kubeadm | Nothing helps: the DPUs join with `kubeadm join`. |
+| you administer it | Set `KUBECONFIG` to an administrator's. |
+| Kubernetes 1.34 or later | Upgrade the cluster. Dynamic resource allocation is on by default since 1.34. |
+| Linkerd in the namespace … | Install Linkerd, or correct `LINKERD_NAMESPACE`. |
+| no other DPUMesh | Remove the other one. If it is yours, set `NAMESPACE` to where it is. |
+| **cluster.conf** | |
+| 1 to 4 hosts | Only hosts whose Pods use DPUMesh need a line. For more than 4, change `PEER_RDMA_CLUSTER_NODES` in `src/transport/peer/peer_config.h` and this check. |
+| SFS is 1 to 64 | As many Pods of a host can use DPUMesh at a time. |
+| WORKERS is 1 to 16 | The threads of a proxy, each on an Arm core. |
+| **Each host** | |
+| is a node of the cluster | Write the first field as `kubectl get nodes` does. |
+| ssh with a key, and sudo | `ssh-copy-id <address>`. The account must be allowed to use sudo. The same for a DPU. |
+| x86-64, with containerd | Nothing helps: other hosts are not supported. |
+| DOCA of the same version as here | Install one DOCA release on all hosts and DPUs. A DPU gets it with its BFB image. |
+| has the PF … | Write the third field as `lspci -D` does, with `0000:` in front. |
+| no SFs of others on that PF | Take the BlueField's other PF. Or, if nobody uses those SFs, delete them on the DPU with `mlxdevm port del`. |
+| reaches its DPU at 192.168.100.2 | Start `rshim` on the host and give its `tmfifo_net0` the address 192.168.100.1/30. |
+| PF_TOTAL_SF, PF_SF_BAR_SIZE | `sudo mlxconfig -d <PF> set PF_TOTAL_SF=64 PF_SF_BAR_SIZE=10` on the host, then power-cycle it. [More from NVIDIA](https://docs.nvidia.com/doca/sdk/BlueField+Scalable+Function+User+Guide). |
+| **Each DPU** | |
+| is the DPU of … | The fourth field is the DPU of another host. |
+| has the address … | Give the fifth field to an SF of the DPU, such as `enp3s0f0s0`, in `/etc/netplan`. |
+| reaches the DPUs at … | With several hosts: put the DPUs' addresses into one network, or route between them. |
+| containerd, and kubelet … | Start containerd. Without internet, install the cluster's version of kubelet and kubeadm. |
+| is in no other cluster, and reaches … | `sudo kubeadm reset` on the DPU takes it out of the other cluster. The DPU must resolve the API server's name and reach its port. |
+| **Where the proxy is built**, the first DPU | |
+| cargo, meson, ninja | [rustup](https://rustup.rs) for the account of the fourth field, and `sudo apt install meson ninja-build`. |
 
-```sh
-openssl ecparam -name prime256v1 -genkey -noout -out key.pem
-openssl pkcs8 -topk8 -nocrypt -in key.pem -outform DER -out key.p8
-openssl req -new -key key.pem -subj / -addext "subjectAltName=DNS:<IDENTITY_LOCAL_NAME>" \
-    -outform DER -out csr.der
+## The developer of an application
+
+**Program.** A gRPC program uses the adapter of [its language](../integrations/grpc/README.md); others can
+run [unchanged](../examples/README.md#posix-preload), if they speak HTTP/2.
+
+**Image.** Nothing of DPUMesh goes into it. It needs glibc 2.38 or later, as in `ubuntu:24.04`.
+
+**Pod.** Besides what it has anyway:
+
+```yaml
+metadata:
+  labels: {linkerd.io/control-plane-ns: linkerd}
+  annotations: {config.linkerd.io/skip-inbound-ports: "<port>"}    # of a server
+spec:
+  resourceClaims: [{name: sf, resourceClaimTemplateName: sf}]
+  containers:
+  - name: app
+    resources: {claims: [{name: sf}]}
+    securityContext: {capabilities: {add: [IPC_LOCK]}}    # it locks the memory the DPU reads and writes
+    env:
+    - {name: DPUMESH_ENABLE, value: "1"}
+    - {name: DPUMESH_PORT, value: "<port>"}               # of a server
+    - {name: LD_LIBRARY_PATH, value: "/opt/dpumesh/lib:/opt/mellanox/doca/lib/x86_64-linux-gnu"}
 ```
 
-The DPU must reach those three services; it is not a node of the cluster, so their addresses need a
-route or a forwarding, such as NodePorts of the host. [`design/LINKERD.md`](../design/LINKERD.md) says
-what the proxy asks them.
+and once in each namespace:
 
-**8. Pods.** From here on nothing is done by hand. A Pod asks for an SF with a ResourceClaimTemplate of
-the class `sf.dpumesh.io`; the driver adds the SF and the libraries. It needs the capability
-`IPC_LOCK`, or a containerd that grants unlimited locked memory (`LimitMEMLOCK=infinity`).
-`bench/sf-identity/pods.py server` prints an example;
-[`design/LINKERD.md`](../design/LINKERD.md#what-pods-and-services-need) lists the labels Linkerd needs.
+```yaml
+apiVersion: resource.k8s.io/v1
+kind: ResourceClaimTemplate
+metadata: {name: sf}
+spec: {spec: {devices: {requests: [{name: sf, exactly: {deviceClassName: sf.dpumesh.io}}]}}}
+```
 
-A Pod made while its DPU does not serve waits, and the kubelet tries again after a minute or so. When the
-proxy stops, the processes that were connected exit, and the kubelet restarts them: leave the Pods'
-`restartPolicy` at `Always`.
-
-## More than one node
-
-- **Keys.** The DPUs authenticate each other and agree on their IPsec keys by themselves, and renew
-  them. What they need is a key each: `node-static.key` in `ETC`, a 32-byte Ed25519 private key with mode
-  0400, whose public half in hex is `node-static.pub`. `create-keys.sh` does not make this pair yet. Every
-  node also needs certificates of the same CA, and a line in the controller's file `nodes`.
-- **Crypto owner**, one per NIC, as root, before the proxy. It puts the agreed keys into the NIC:
-
-  ```sh
-  src/transport/build/peer/dpumesh_crypto_owner --socket /run/dpumesh-runtime/crypto.sock \
-      --pci 0000:03:00.0 --sf-iface <the SF interface the DPUs reach each other by>
-  ```
-
-- **Controller.** `LISTEN` must be an address every DPU reaches. Pairs of nodes are given as
-  `run-controller.sh --node-pools-file <file> --call-graph-file <file>`.
-- **Proxy.** `DPUMESH_PEER_RDMA_DEVICE`, `DPUMESH_PEER_GID_INDEX`, `DPUMESH_PEER_POOL=node-h2`. Without
-  the last one, a worker connects only one Pod pair at a time to each other node.
-
-[`bench/peer-e2e`](../bench/peer-e2e/README.md) has the format of both files and all settings.
-
-## Without SFs
-
-Pods can share the PF instead. Then a daemon on the host, `python3 -m control.host.dpumeshd`, names the
-Pod behind each session and gives Pods their channel as the resource `dpumesh.io/channel`; it takes the
-place of the DRA driver. Start the DPU with `DMESH_FUNCTIONS=` (empty) and `FEEDS=host`.
+The Pod gets a device of its own, an SF, and with it the libraries. When the DPU's proxy stops, the programs
+connected to it exit, so leave `restartPolicy` at `Always`.

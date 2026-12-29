@@ -1,0 +1,1352 @@
+panel,row,quantity,mesh,policies,config,offered_rps,x_achieved_rps,y,y_unit,hollow,beyond_axis_top
+(a),L7 proxy path only,"host CPU, backend server (jet2)",No sidecar,base,N0-nosidecar,100,102.39565853832696,0.4729174755914385,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",No sidecar,base,N0-nosidecar,250,253.0090360370013,0.8330166249820825,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",No sidecar,base,N0-nosidecar,500,482.10586470462175,1.1402582058855757,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",No sidecar,base,N0-nosidecar,1000,989.5045499993772,2.0091168942226676,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",No sidecar,base,N0-nosidecar,1500,1478.933794502014,2.8023173298654336,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",No sidecar,base,N0-nosidecar,2000,1986.7846054539177,3.618692997421835,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",No sidecar,base,N0-nosidecar,2500,2456.9549849145774,4.5056960447865935,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",No sidecar,base,N0-nosidecar,3000,2970.2529995440073,5.257871170178167,cores,yes,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",No sidecar,base,N0-nosidecar,3500,3474.331346077064,6.095666361514896,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",No sidecar,base,N0-nosidecar,4000,3985.599066028536,6.633010719944753,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",No sidecar,base,N0-nosidecar,4500,4466.141134896297,7.6442125834135695,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",No sidecar,base,N0-nosidecar,5000,4935.571460886767,8.192149769124738,cores,yes,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",No sidecar,base,N0-nosidecar,5500,5419.774154896337,8.458605912564929,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",No sidecar,base,N0-nosidecar,6000,5981.8938160676535,9.510378991540692,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",No sidecar,base,N0-nosidecar,6500,6479.423118945299,9.823096716510912,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",No sidecar,base,N0-nosidecar,7000,6962.152415663516,10.117953057133414,cores,yes,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",No sidecar,base,N0-nosidecar,7500,7514.774542233067,10.635548223654382,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",No sidecar,base,N0-nosidecar,8000,8024.633501564535,10.92211850627097,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",No sidecar,base,N0-nosidecar,8500,8492.595329418013,11.20750676219002,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",No sidecar,base,N0-nosidecar,9000,8961.71978229987,11.443624210248364,cores,yes,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",No sidecar,base,N0-nosidecar,9500,9441.160959624083,11.776726588065236,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",No sidecar,base,N0-nosidecar,10000,9954.50195096812,11.870776577705865,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",No sidecar,base,N0-nosidecar,10500,10491.57603686636,12.120965301495616,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",No sidecar,base,N0-nosidecar,11000,10983.101330477914,12.399096559158126,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",No sidecar,base,N0-nosidecar,11500,11466.06315151821,12.571062503068434,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",No sidecar,base,N0-nosidecar,12000,11973.555555555557,12.65636403490399,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",No sidecar,base,N0-nosidecar,12500,12470.212923807405,12.813105010935729,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",No sidecar,base,N0-nosidecar,13000,13012.602609414818,13.016227665708735,cores,yes,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",No sidecar,base,N0-nosidecar,13500,13520.297674418605,13.135196787645478,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",No sidecar,base,N0-nosidecar,14000,14005.119325052794,13.272675953365964,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",No sidecar,base,N0-nosidecar,14500,14468.73950207159,13.358512681659008,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",No sidecar,base,N0-nosidecar,15000,14974.724734204405,13.527610713802153,cores,yes,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",No sidecar,base,N0-nosidecar,15500,15434.701213119666,13.580837962483631,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",No sidecar,base,N0-nosidecar,16000,15969.729320801782,13.69735258810174,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",No sidecar,base,N0-nosidecar,16500,16532.35680751174,13.765431022982986,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",No sidecar,base,N0-nosidecar,17000,17019.751168459756,13.894821526049185,cores,yes,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",No sidecar,base,N0-nosidecar,17500,17487.05775969255,13.943254132679378,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",No sidecar,base,N0-nosidecar,18000,18011.849056603773,14.05421831329441,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",No sidecar,base,N0-nosidecar,18500,18551.893567163053,14.116001585137257,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",No sidecar,base,N0-nosidecar,19000,19081.0580077551,14.300714775459246,cores,yes,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",No sidecar,base,N0-nosidecar,19500,19583.754340950323,14.322244345664217,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",No sidecar,base,N0-nosidecar,20000,20070.33000417727,14.38821739740112,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",No sidecar,base,N0-nosidecar,20500,20579.742117074285,14.463767886563346,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",No sidecar,base,N0-nosidecar,21000,21101.928240682482,14.618863761300952,cores,yes,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",No sidecar,base,N0-nosidecar,21500,21631.333943833946,14.624837116944661,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",No sidecar,base,N0-nosidecar,22000,22132.461973553465,14.694539084580876,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",No sidecar,base,N0-nosidecar,22500,22613.35885167464,14.783801961338106,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",No sidecar,base,N0-nosidecar,23000,23100.946976958174,14.875244096970048,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",No sidecar,base,N0-nosidecar,23500,23597.864905341576,14.87567080557721,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",No sidecar,base,N0-nosidecar,24000,24093.214285714283,14.933274622776718,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",No sidecar,base,N0-nosidecar,24500,24597.539165891696,14.984684248191574,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",No sidecar,base,N0-nosidecar,25000,25085.52855082457,15.073599193567025,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",No sidecar,base,N0-nosidecar,25500,25619.515695067268,15.013657551625785,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",No sidecar,base,N0-nosidecar,26000,26195.810728272198,15.048688721477772,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",No sidecar,base,N0-nosidecar,26500,26685.905508977725,15.097218449018513,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",No sidecar,base,N0-nosidecar,27000,27163.243243243243,15.185291907771905,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",No sidecar,base,N0-nosidecar,27500,27698.93171647178,15.147004354598767,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",No sidecar,base,N0-nosidecar,28000,28189.257572471623,15.185502722214883,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",No sidecar,base,N0-nosidecar,28500,28678.153846153848,15.232901272375832,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",No sidecar,base,N0-nosidecar,29000,29182.878342940705,15.307345335573332,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",No sidecar,base,N0-nosidecar,29500,29657.74663229367,15.263795643472402,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",No sidecar,base,N0-nosidecar,30000,30154.763636363637,15.300025149544547,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",No sidecar,base,N0-nosidecar,30500,30675.650083764296,15.337752603886297,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",No sidecar,base,N0-nosidecar,31000,31120.805369127513,15.409001686551065,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",No sidecar,base,N0-nosidecar,31500,31581.077625570775,15.311374372143927,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",No sidecar,base,N0-nosidecar,32000,32100.02561006842,15.364490933493089,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",No sidecar,base,N0-nosidecar,32500,32582.756219999268,15.433406675260535,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",No sidecar,base,N0-nosidecar,33000,33086.13808006692,15.523905209946449,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",No sidecar,base,N0-nosidecar,33500,33581.66715671861,15.467324068129185,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",No sidecar,base,N0-nosidecar,34000,34070.4557167047,15.508065245308213,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",No sidecar,base,N0-nosidecar,34500,34617.21658986175,15.508881143917815,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",No sidecar,base,N0-nosidecar,35000,35152.678802200644,15.599570400944392,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",No sidecar,base,N0-nosidecar,35500,35562.07240856477,15.609286272752685,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",No sidecar,base,N0-nosidecar,36000,36108.914018231095,15.655898980617138,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",No sidecar,base,N0-nosidecar,36500,36435.54170685264,15.669148509184586,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",No sidecar,base,N0-nosidecar,37000,36879.753731626224,15.669663475173655,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",No sidecar,base,N0-nosidecar,37500,37020.20465116279,15.61670991408739,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",No sidecar,base,N0-nosidecar,38000,37743.50536095622,15.726150093706984,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",No sidecar,base,N0-nosidecar,38500,37759.91937590981,15.679750072582213,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",No sidecar,base,N0-nosidecar,100,102.39565853832696,0.23556925073806534,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",No sidecar,base,N0-nosidecar,250,253.0090360370013,0.3882445908468169,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",No sidecar,base,N0-nosidecar,500,482.10586470462175,0.5782777252065764,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",No sidecar,base,N0-nosidecar,1000,989.5045499993772,1.0242850675439035,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",No sidecar,base,N0-nosidecar,1500,1478.933794502014,1.4454422427282518,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",No sidecar,base,N0-nosidecar,2000,1986.7846054539177,1.858418807219852,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",No sidecar,base,N0-nosidecar,2500,2456.9549849145774,2.265217664873874,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",No sidecar,base,N0-nosidecar,3000,2970.2529995440073,2.6786738329980704,cores,yes,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",No sidecar,base,N0-nosidecar,3500,3474.331346077064,3.0752006245345047,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",No sidecar,base,N0-nosidecar,4000,3985.599066028536,3.4246358709855946,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",No sidecar,base,N0-nosidecar,4500,4466.141134896297,3.870591942411236,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",No sidecar,base,N0-nosidecar,5000,4935.571460886767,4.23067044633563,cores,yes,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",No sidecar,base,N0-nosidecar,5500,5419.774154896337,4.562881028258166,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",No sidecar,base,N0-nosidecar,6000,5981.8938160676535,4.97956120246314,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",No sidecar,base,N0-nosidecar,6500,6479.423118945299,5.234710666666667,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",No sidecar,base,N0-nosidecar,7000,6962.152415663516,5.58992395420423,cores,yes,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",No sidecar,base,N0-nosidecar,7500,7514.774542233067,5.965340384432748,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",No sidecar,base,N0-nosidecar,8000,8024.633501564535,6.278736203866197,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",No sidecar,base,N0-nosidecar,8500,8492.595329418013,6.59410411951923,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",No sidecar,base,N0-nosidecar,9000,8961.71978229987,6.937204115330659,cores,yes,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",No sidecar,base,N0-nosidecar,9500,9441.160959624083,7.27405351991387,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",No sidecar,base,N0-nosidecar,10000,9954.50195096812,7.514264310459424,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",No sidecar,base,N0-nosidecar,10500,10491.57603686636,7.800025740384437,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",No sidecar,base,N0-nosidecar,11000,10983.101330477914,8.0718898855238,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",No sidecar,base,N0-nosidecar,11500,11466.06315151821,8.257695333757251,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",No sidecar,base,N0-nosidecar,12000,11973.555555555557,8.400931256393857,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",No sidecar,base,N0-nosidecar,12500,12470.212923807405,8.66496933269738,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",No sidecar,base,N0-nosidecar,13000,13012.602609414818,8.81881483293783,cores,yes,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",No sidecar,base,N0-nosidecar,13500,13520.297674418605,9.046741372408082,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",No sidecar,base,N0-nosidecar,14000,14005.119325052794,9.250015252647906,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",No sidecar,base,N0-nosidecar,14500,14468.73950207159,9.274613508015417,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",No sidecar,base,N0-nosidecar,15000,14974.724734204405,9.450291994731534,cores,yes,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",No sidecar,base,N0-nosidecar,15500,15434.701213119666,9.637940862596354,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",No sidecar,base,N0-nosidecar,16000,15969.729320801782,9.73713831091911,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",No sidecar,base,N0-nosidecar,16500,16532.35680751174,9.82346344474752,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",No sidecar,base,N0-nosidecar,17000,17019.751168459756,9.836530614596159,cores,yes,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",No sidecar,base,N0-nosidecar,17500,17487.05775969255,10.024735782561342,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",No sidecar,base,N0-nosidecar,18000,18011.849056603773,10.073687435438929,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",No sidecar,base,N0-nosidecar,18500,18551.893567163053,10.16917134751222,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",No sidecar,base,N0-nosidecar,19000,19081.0580077551,10.1262275919384,cores,yes,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",No sidecar,base,N0-nosidecar,19500,19583.754340950323,10.25892117164278,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",No sidecar,base,N0-nosidecar,20000,20070.33000417727,10.320042950032498,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",No sidecar,base,N0-nosidecar,20500,20579.742117074285,10.352172851491693,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",No sidecar,base,N0-nosidecar,21000,21101.928240682482,10.299647132349941,cores,yes,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",No sidecar,base,N0-nosidecar,21500,21631.333943833946,10.447557834868041,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",No sidecar,base,N0-nosidecar,22000,22132.461973553465,10.509599949070234,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",No sidecar,base,N0-nosidecar,22500,22613.35885167464,10.505070775030532,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",No sidecar,base,N0-nosidecar,23000,23100.946976958174,10.465557457331897,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",No sidecar,base,N0-nosidecar,23500,23597.864905341576,10.571301373412194,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",No sidecar,base,N0-nosidecar,24000,24093.214285714283,10.588536196575975,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",No sidecar,base,N0-nosidecar,24500,24597.539165891696,10.622000030244978,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",No sidecar,base,N0-nosidecar,25000,25085.52855082457,10.62517640416579,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",No sidecar,base,N0-nosidecar,25500,25619.515695067268,10.700424707632306,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",No sidecar,base,N0-nosidecar,26000,26195.810728272198,10.749927922177111,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",No sidecar,base,N0-nosidecar,26500,26685.905508977725,10.83402415133906,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",No sidecar,base,N0-nosidecar,27000,27163.243243243243,10.743130854504644,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",No sidecar,base,N0-nosidecar,27500,27698.93171647178,10.837568697181018,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",No sidecar,base,N0-nosidecar,28000,28189.257572471623,10.888914648475156,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",No sidecar,base,N0-nosidecar,28500,28678.153846153848,10.877426511515754,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",No sidecar,base,N0-nosidecar,29000,29182.878342940705,10.876829226375598,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",No sidecar,base,N0-nosidecar,29500,29657.74663229367,11.010227887376363,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",No sidecar,base,N0-nosidecar,30000,30154.763636363637,11.047334909225683,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",No sidecar,base,N0-nosidecar,30500,30675.650083764296,11.109291091832613,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",No sidecar,base,N0-nosidecar,31000,31120.805369127513,11.04557440103,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",No sidecar,base,N0-nosidecar,31500,31581.077625570775,11.178160413473734,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",No sidecar,base,N0-nosidecar,32000,32100.02561006842,11.22432090425374,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",No sidecar,base,N0-nosidecar,32500,32582.756219999268,11.333266116485252,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",No sidecar,base,N0-nosidecar,33000,33086.13808006692,11.182947552069335,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",No sidecar,base,N0-nosidecar,33500,33581.66715671861,11.369455168068633,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",No sidecar,base,N0-nosidecar,34000,34070.4557167047,11.40727651146732,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",No sidecar,base,N0-nosidecar,34500,34617.21658986175,11.406649154915854,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",No sidecar,base,N0-nosidecar,35000,35152.678802200644,11.237636624258563,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",No sidecar,base,N0-nosidecar,35500,35562.07240856477,11.220344596535567,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",No sidecar,base,N0-nosidecar,36000,36108.914018231095,11.268052448891373,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",No sidecar,base,N0-nosidecar,36500,36435.54170685264,11.206125112019054,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",No sidecar,base,N0-nosidecar,37000,36879.753731626224,11.100607791307057,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",No sidecar,base,N0-nosidecar,37500,37020.20465116279,11.076509048372857,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",No sidecar,base,N0-nosidecar,38000,37743.50536095622,11.122903766788511,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",No sidecar,base,N0-nosidecar,38500,37759.91937590981,10.93465816219019,cores,no,no
+(c),L7 proxy path only,p50,No sidecar,base,N0-nosidecar,100,102.39565853832696,1.618,ms,no,no
+(c),L7 proxy path only,p50,No sidecar,base,N0-nosidecar,250,253.0090360370013,1.539,ms,no,no
+(c),L7 proxy path only,p50,No sidecar,base,N0-nosidecar,500,482.10586470462175,1.464,ms,no,no
+(c),L7 proxy path only,p50,No sidecar,base,N0-nosidecar,1000,989.5045499993772,1.436,ms,no,no
+(c),L7 proxy path only,p50,No sidecar,base,N0-nosidecar,1500,1478.933794502014,1.384,ms,no,no
+(c),L7 proxy path only,p50,No sidecar,base,N0-nosidecar,2000,1986.7846054539177,1.362,ms,no,no
+(c),L7 proxy path only,p50,No sidecar,base,N0-nosidecar,2500,2456.9549849145774,1.359,ms,no,no
+(c),L7 proxy path only,p50,No sidecar,base,N0-nosidecar,3000,2970.2529995440073,1.3693333333333335,ms,yes,no
+(c),L7 proxy path only,p50,No sidecar,base,N0-nosidecar,3500,3474.331346077064,1.365,ms,no,no
+(c),L7 proxy path only,p50,No sidecar,base,N0-nosidecar,4000,3985.599066028536,1.404,ms,no,no
+(c),L7 proxy path only,p50,No sidecar,base,N0-nosidecar,4500,4466.141134896297,1.391,ms,no,no
+(c),L7 proxy path only,p50,No sidecar,base,N0-nosidecar,5000,4935.571460886767,1.404,ms,yes,no
+(c),L7 proxy path only,p50,No sidecar,base,N0-nosidecar,5500,5419.774154896337,1.439,ms,no,no
+(c),L7 proxy path only,p50,No sidecar,base,N0-nosidecar,6000,5981.8938160676535,1.412,ms,no,no
+(c),L7 proxy path only,p50,No sidecar,base,N0-nosidecar,6500,6479.423118945299,1.446,ms,no,no
+(c),L7 proxy path only,p50,No sidecar,base,N0-nosidecar,7000,6962.152415663516,1.4686666666666668,ms,yes,no
+(c),L7 proxy path only,p50,No sidecar,base,N0-nosidecar,7500,7514.774542233067,1.469,ms,no,no
+(c),L7 proxy path only,p50,No sidecar,base,N0-nosidecar,8000,8024.633501564535,1.498,ms,no,no
+(c),L7 proxy path only,p50,No sidecar,base,N0-nosidecar,8500,8492.595329418013,1.518,ms,no,no
+(c),L7 proxy path only,p50,No sidecar,base,N0-nosidecar,9000,8961.71978229987,1.5563333333333336,ms,yes,no
+(c),L7 proxy path only,p50,No sidecar,base,N0-nosidecar,9500,9441.160959624083,1.544,ms,no,no
+(c),L7 proxy path only,p50,No sidecar,base,N0-nosidecar,10000,9954.50195096812,1.597,ms,no,no
+(c),L7 proxy path only,p50,No sidecar,base,N0-nosidecar,10500,10491.57603686636,1.633,ms,no,no
+(c),L7 proxy path only,p50,No sidecar,base,N0-nosidecar,11000,10983.101330477914,1.6849999999999998,ms,no,no
+(c),L7 proxy path only,p50,No sidecar,base,N0-nosidecar,11500,11466.06315151821,1.714,ms,no,no
+(c),L7 proxy path only,p50,No sidecar,base,N0-nosidecar,12000,11973.555555555557,1.786,ms,no,no
+(c),L7 proxy path only,p50,No sidecar,base,N0-nosidecar,12500,12470.212923807405,1.847,ms,no,no
+(c),L7 proxy path only,p50,No sidecar,base,N0-nosidecar,13000,13012.602609414818,1.9923333333333335,ms,yes,no
+(c),L7 proxy path only,p50,No sidecar,base,N0-nosidecar,13500,13520.297674418605,2.023,ms,no,no
+(c),L7 proxy path only,p50,No sidecar,base,N0-nosidecar,14000,14005.119325052794,2.079,ms,no,no
+(c),L7 proxy path only,p50,No sidecar,base,N0-nosidecar,14500,14468.73950207159,2.243,ms,no,no
+(c),L7 proxy path only,p50,No sidecar,base,N0-nosidecar,15000,14974.724734204405,2.4303333333333335,ms,yes,no
+(c),L7 proxy path only,p50,No sidecar,base,N0-nosidecar,15500,15434.701213119666,2.465,ms,no,no
+(c),L7 proxy path only,p50,No sidecar,base,N0-nosidecar,16000,15969.729320801782,2.603,ms,no,no
+(c),L7 proxy path only,p50,No sidecar,base,N0-nosidecar,16500,16532.35680751174,2.831,ms,no,no
+(c),L7 proxy path only,p50,No sidecar,base,N0-nosidecar,17000,17019.751168459756,3.171,ms,yes,no
+(c),L7 proxy path only,p50,No sidecar,base,N0-nosidecar,17500,17487.05775969255,3.099,ms,no,no
+(c),L7 proxy path only,p50,No sidecar,base,N0-nosidecar,18000,18011.849056603773,3.369,ms,no,no
+(c),L7 proxy path only,p50,No sidecar,base,N0-nosidecar,18500,18551.893567163053,3.585,ms,no,no
+(c),L7 proxy path only,p50,No sidecar,base,N0-nosidecar,19000,19081.0580077551,4.246333333333333,ms,yes,no
+(c),L7 proxy path only,p50,No sidecar,base,N0-nosidecar,19500,19583.754340950323,4.223,ms,no,no
+(c),L7 proxy path only,p50,No sidecar,base,N0-nosidecar,20000,20070.33000417727,4.467,ms,no,no
+(c),L7 proxy path only,p50,No sidecar,base,N0-nosidecar,20500,20579.742117074285,4.807,ms,no,no
+(c),L7 proxy path only,p50,No sidecar,base,N0-nosidecar,21000,21101.928240682482,5.696333333333333,ms,yes,no
+(c),L7 proxy path only,p50,No sidecar,base,N0-nosidecar,21500,21631.333943833946,5.655,ms,no,no
+(c),L7 proxy path only,p50,No sidecar,base,N0-nosidecar,22000,22132.461973553465,5.963,ms,no,no
+(c),L7 proxy path only,p50,No sidecar,base,N0-nosidecar,22500,22613.35885167464,6.395,ms,no,no
+(c),L7 proxy path only,p50,No sidecar,base,N0-nosidecar,23000,23100.946976958174,7.432333333333333,ms,no,no
+(c),L7 proxy path only,p50,No sidecar,base,N0-nosidecar,23500,23597.864905341576,7.443,ms,no,no
+(c),L7 proxy path only,p50,No sidecar,base,N0-nosidecar,24000,24093.214285714283,7.995,ms,no,no
+(c),L7 proxy path only,p50,No sidecar,base,N0-nosidecar,24500,24597.539165891696,8.391,ms,no,no
+(c),L7 proxy path only,p50,No sidecar,base,N0-nosidecar,25000,25085.52855082457,9.751,ms,no,no
+(c),L7 proxy path only,p50,No sidecar,base,N0-nosidecar,25500,25619.515695067268,9.543,ms,no,no
+(c),L7 proxy path only,p50,No sidecar,base,N0-nosidecar,26000,26195.810728272198,10.367,ms,no,no
+(c),L7 proxy path only,p50,No sidecar,base,N0-nosidecar,26500,26685.905508977725,10.591,ms,no,no
+(c),L7 proxy path only,p50,No sidecar,base,N0-nosidecar,27000,27163.243243243243,12.945666666666668,ms,no,no
+(c),L7 proxy path only,p50,No sidecar,base,N0-nosidecar,27500,27698.93171647178,12.439,ms,no,no
+(c),L7 proxy path only,p50,No sidecar,base,N0-nosidecar,28000,28189.257572471623,12.991,ms,no,no
+(c),L7 proxy path only,p50,No sidecar,base,N0-nosidecar,28500,28678.153846153848,14.319,ms,no,no
+(c),L7 proxy path only,p50,No sidecar,base,N0-nosidecar,29000,29182.878342940705,17.583,ms,no,no
+(c),L7 proxy path only,p50,No sidecar,base,N0-nosidecar,29500,29657.74663229367,16.223,ms,no,no
+(c),L7 proxy path only,p50,No sidecar,base,N0-nosidecar,30000,30154.763636363637,17.567,ms,no,no
+(c),L7 proxy path only,p50,No sidecar,base,N0-nosidecar,30500,30675.650083764296,18.911,ms,no,no
+(c),L7 proxy path only,p50,No sidecar,base,N0-nosidecar,31000,31120.805369127513,23.855,ms,no,no
+(c),L7 proxy path only,p50,No sidecar,base,N0-nosidecar,31500,31581.077625570775,19.215,ms,no,no
+(c),L7 proxy path only,p50,No sidecar,base,N0-nosidecar,32000,32100.02561006842,20.527,ms,no,no
+(c),L7 proxy path only,p50,No sidecar,base,N0-nosidecar,32500,32582.756219999268,21.135,ms,no,no
+(c),L7 proxy path only,p50,No sidecar,base,N0-nosidecar,33000,33086.13808006692,34.596333333333334,ms,no,no
+(c),L7 proxy path only,p50,No sidecar,base,N0-nosidecar,33500,33581.66715671861,24.783,ms,no,no
+(c),L7 proxy path only,p50,No sidecar,base,N0-nosidecar,34000,34070.4557167047,27.567,ms,no,no
+(c),L7 proxy path only,p50,No sidecar,base,N0-nosidecar,34500,34617.21658986175,30.287,ms,no,no
+(c),L7 proxy path only,p50,No sidecar,base,N0-nosidecar,35000,35152.678802200644,93.471,ms,no,no
+(c),L7 proxy path only,p50,No sidecar,base,N0-nosidecar,35500,35562.07240856477,135.66833333333332,ms,no,no
+(c),L7 proxy path only,p50,No sidecar,base,N0-nosidecar,36000,36108.914018231095,183.95633333333333,ms,no,no
+(c),L7 proxy path only,p50,No sidecar,base,N0-nosidecar,36500,36435.54170685264,251.455,ms,no,no
+(c),L7 proxy path only,p50,No sidecar,base,N0-nosidecar,37000,36879.753731626224,335.4443333333333,ms,no,no
+(c),L7 proxy path only,p50,No sidecar,base,N0-nosidecar,37500,37020.20465116279,371.903,ms,no,no
+(c),L7 proxy path only,p50,No sidecar,base,N0-nosidecar,38000,37743.50536095622,394.36699999999996,ms,no,no
+(c),L7 proxy path only,p50,No sidecar,base,N0-nosidecar,38500,37759.91937590981,516.735,ms,no,yes
+(d),L7 proxy path only,p99,No sidecar,base,N0-nosidecar,100,102.39565853832696,2.531,ms,no,no
+(d),L7 proxy path only,p99,No sidecar,base,N0-nosidecar,250,253.0090360370013,2.337,ms,no,no
+(d),L7 proxy path only,p99,No sidecar,base,N0-nosidecar,500,482.10586470462175,2.279,ms,no,no
+(d),L7 proxy path only,p99,No sidecar,base,N0-nosidecar,1000,989.5045499993772,2.325,ms,no,no
+(d),L7 proxy path only,p99,No sidecar,base,N0-nosidecar,1500,1478.933794502014,2.307,ms,no,no
+(d),L7 proxy path only,p99,No sidecar,base,N0-nosidecar,2000,1986.7846054539177,2.213,ms,no,no
+(d),L7 proxy path only,p99,No sidecar,base,N0-nosidecar,2500,2456.9549849145774,2.289,ms,no,no
+(d),L7 proxy path only,p99,No sidecar,base,N0-nosidecar,3000,2970.2529995440073,2.348333333333333,ms,yes,no
+(d),L7 proxy path only,p99,No sidecar,base,N0-nosidecar,3500,3474.331346077064,2.339,ms,no,no
+(d),L7 proxy path only,p99,No sidecar,base,N0-nosidecar,4000,3985.599066028536,2.657,ms,no,no
+(d),L7 proxy path only,p99,No sidecar,base,N0-nosidecar,4500,4466.141134896297,2.559,ms,no,no
+(d),L7 proxy path only,p99,No sidecar,base,N0-nosidecar,5000,4935.571460886767,2.637,ms,yes,no
+(d),L7 proxy path only,p99,No sidecar,base,N0-nosidecar,5500,5419.774154896337,3.171,ms,no,no
+(d),L7 proxy path only,p99,No sidecar,base,N0-nosidecar,6000,5981.8938160676535,2.721,ms,no,no
+(d),L7 proxy path only,p99,No sidecar,base,N0-nosidecar,6500,6479.423118945299,3.003,ms,no,no
+(d),L7 proxy path only,p99,No sidecar,base,N0-nosidecar,7000,6962.152415663516,3.4476666666666667,ms,yes,no
+(d),L7 proxy path only,p99,No sidecar,base,N0-nosidecar,7500,7514.774542233067,3.485,ms,no,no
+(d),L7 proxy path only,p99,No sidecar,base,N0-nosidecar,8000,8024.633501564535,3.539,ms,no,no
+(d),L7 proxy path only,p99,No sidecar,base,N0-nosidecar,8500,8492.595329418013,3.903,ms,no,no
+(d),L7 proxy path only,p99,No sidecar,base,N0-nosidecar,9000,8961.71978229987,4.375,ms,yes,no
+(d),L7 proxy path only,p99,No sidecar,base,N0-nosidecar,9500,9441.160959624083,4.051,ms,no,no
+(d),L7 proxy path only,p99,No sidecar,base,N0-nosidecar,10000,9954.50195096812,4.819,ms,no,no
+(d),L7 proxy path only,p99,No sidecar,base,N0-nosidecar,10500,10491.57603686636,4.711,ms,no,no
+(d),L7 proxy path only,p99,No sidecar,base,N0-nosidecar,11000,10983.101330477914,5.225666666666666,ms,no,no
+(d),L7 proxy path only,p99,No sidecar,base,N0-nosidecar,11500,11466.06315151821,5.451,ms,no,no
+(d),L7 proxy path only,p99,No sidecar,base,N0-nosidecar,12000,11973.555555555557,6.395,ms,no,no
+(d),L7 proxy path only,p99,No sidecar,base,N0-nosidecar,12500,12470.212923807405,6.143,ms,no,no
+(d),L7 proxy path only,p99,No sidecar,base,N0-nosidecar,13000,13012.602609414818,7.820333333333333,ms,yes,no
+(d),L7 proxy path only,p99,No sidecar,base,N0-nosidecar,13500,13520.297674418605,7.463,ms,no,no
+(d),L7 proxy path only,p99,No sidecar,base,N0-nosidecar,14000,14005.119325052794,7.583,ms,no,no
+(d),L7 proxy path only,p99,No sidecar,base,N0-nosidecar,14500,14468.73950207159,9.063,ms,no,no
+(d),L7 proxy path only,p99,No sidecar,base,N0-nosidecar,15000,14974.724734204405,10.204333333333333,ms,yes,no
+(d),L7 proxy path only,p99,No sidecar,base,N0-nosidecar,15500,15434.701213119666,9.503,ms,no,no
+(d),L7 proxy path only,p99,No sidecar,base,N0-nosidecar,16000,15969.729320801782,10.455,ms,no,no
+(d),L7 proxy path only,p99,No sidecar,base,N0-nosidecar,16500,16532.35680751174,11.207,ms,no,no
+(d),L7 proxy path only,p99,No sidecar,base,N0-nosidecar,17000,17019.751168459756,14.327,ms,yes,no
+(d),L7 proxy path only,p99,No sidecar,base,N0-nosidecar,17500,17487.05775969255,12.543,ms,no,no
+(d),L7 proxy path only,p99,No sidecar,base,N0-nosidecar,18000,18011.849056603773,13.631,ms,no,no
+(d),L7 proxy path only,p99,No sidecar,base,N0-nosidecar,18500,18551.893567163053,14.783,ms,no,no
+(d),L7 proxy path only,p99,No sidecar,base,N0-nosidecar,19000,19081.0580077551,19.839000000000002,ms,yes,no
+(d),L7 proxy path only,p99,No sidecar,base,N0-nosidecar,19500,19583.754340950323,18.735,ms,no,no
+(d),L7 proxy path only,p99,No sidecar,base,N0-nosidecar,20000,20070.33000417727,18.991,ms,no,no
+(d),L7 proxy path only,p99,No sidecar,base,N0-nosidecar,20500,20579.742117074285,21.343,ms,no,no
+(d),L7 proxy path only,p99,No sidecar,base,N0-nosidecar,21000,21101.928240682482,27.295,ms,yes,no
+(d),L7 proxy path only,p99,No sidecar,base,N0-nosidecar,21500,21631.333943833946,25.727,ms,no,no
+(d),L7 proxy path only,p99,No sidecar,base,N0-nosidecar,22000,22132.461973553465,26.751,ms,no,no
+(d),L7 proxy path only,p99,No sidecar,base,N0-nosidecar,22500,22613.35885167464,27.535,ms,no,no
+(d),L7 proxy path only,p99,No sidecar,base,N0-nosidecar,23000,23100.946976958174,35.791,ms,no,no
+(d),L7 proxy path only,p99,No sidecar,base,N0-nosidecar,23500,23597.864905341576,31.343,ms,no,no
+(d),L7 proxy path only,p99,No sidecar,base,N0-nosidecar,24000,24093.214285714283,36.735,ms,no,no
+(d),L7 proxy path only,p99,No sidecar,base,N0-nosidecar,24500,24597.539165891696,37.183,ms,no,no
+(d),L7 proxy path only,p99,No sidecar,base,N0-nosidecar,25000,25085.52855082457,48.927,ms,no,no
+(d),L7 proxy path only,p99,No sidecar,base,N0-nosidecar,25500,25619.515695067268,41.951,ms,no,no
+(d),L7 proxy path only,p99,No sidecar,base,N0-nosidecar,26000,26195.810728272198,44.159,ms,no,no
+(d),L7 proxy path only,p99,No sidecar,base,N0-nosidecar,26500,26685.905508977725,46.015,ms,no,no
+(d),L7 proxy path only,p99,No sidecar,base,N0-nosidecar,27000,27163.243243243243,65.087,ms,no,no
+(d),L7 proxy path only,p99,No sidecar,base,N0-nosidecar,27500,27698.93171647178,51.711,ms,no,no
+(d),L7 proxy path only,p99,No sidecar,base,N0-nosidecar,28000,28189.257572471623,57.279,ms,no,no
+(d),L7 proxy path only,p99,No sidecar,base,N0-nosidecar,28500,28678.153846153848,74.175,ms,no,no
+(d),L7 proxy path only,p99,No sidecar,base,N0-nosidecar,29000,29182.878342940705,91.36966666666666,ms,no,no
+(d),L7 proxy path only,p99,No sidecar,base,N0-nosidecar,29500,29657.74663229367,69.951,ms,no,no
+(d),L7 proxy path only,p99,No sidecar,base,N0-nosidecar,30000,30154.763636363637,81.919,ms,no,no
+(d),L7 proxy path only,p99,No sidecar,base,N0-nosidecar,30500,30675.650083764296,87.103,ms,no,no
+(d),L7 proxy path only,p99,No sidecar,base,N0-nosidecar,31000,31120.805369127513,126.31366666666668,ms,no,no
+(d),L7 proxy path only,p99,No sidecar,base,N0-nosidecar,31500,31581.077625570775,88.575,ms,no,no
+(d),L7 proxy path only,p99,No sidecar,base,N0-nosidecar,32000,32100.02561006842,108.479,ms,no,no
+(d),L7 proxy path only,p99,No sidecar,base,N0-nosidecar,32500,32582.756219999268,89.343,ms,no,no
+(d),L7 proxy path only,p99,No sidecar,base,N0-nosidecar,33000,33086.13808006692,209.087,ms,no,no
+(d),L7 proxy path only,p99,No sidecar,base,N0-nosidecar,33500,33581.66715671861,110.847,ms,no,no
+(d),L7 proxy path only,p99,No sidecar,base,N0-nosidecar,34000,34070.4557167047,149.887,ms,no,no
+(d),L7 proxy path only,p99,No sidecar,base,N0-nosidecar,34500,34617.21658986175,170.879,ms,no,no
+(d),L7 proxy path only,p99,No sidecar,base,N0-nosidecar,35000,35152.678802200644,590.207,ms,no,no
+(d),L7 proxy path only,p99,No sidecar,base,N0-nosidecar,35500,35562.07240856477,790.1856666666666,ms,no,no
+(d),L7 proxy path only,p99,No sidecar,base,N0-nosidecar,36000,36108.914018231095,1086.1216666666667,ms,no,yes
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Linkerd,base,L2-l7,100,101.991512272764,0.7186113995241736,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Linkerd,base,L2-l7,250,253.0090360370013,1.0765678077364669,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Linkerd,base,L2-l7,500,482.2487320522895,1.660134661188807,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Linkerd,base,L2-l7,1000,991.6021333618964,3.190305318914879,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Linkerd,base,L2-l7,1500,1481.7895668005358,4.641828449036072,cores,yes,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Linkerd,base,L2-l7,2000,1986.6809778771042,5.999277353123996,cores,yes,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Linkerd,base,L2-l7,2500,2454.550399865993,7.344145914267441,cores,yes,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Linkerd,base,L2-l7,3000,2967.816869804626,8.521826913391367,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Linkerd,base,L2-l7,3500,3473.0040910661405,9.653265120002088,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Linkerd,base,L2-l7,4000,3983.6204921316826,10.316904771747874,cores,yes,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Linkerd,base,L2-l7,4500,4465.560161634475,10.986670491592449,cores,yes,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Linkerd,base,L2-l7,5000,4932.712836056582,11.699130839163885,cores,yes,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Linkerd,base,L2-l7,5500,5424.591035356297,12.031944251762582,cores,yes,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Linkerd,base,L2-l7,6000,5980.780889343706,12.407444618895637,cores,yes,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Linkerd,base,L2-l7,6500,6477.815260800643,12.740491137667775,cores,yes,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Linkerd,base,L2-l7,7000,6963.878064455091,12.957008957830828,cores,yes,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Linkerd,base,L2-l7,7500,7514.522114586311,13.199214029050294,cores,yes,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Linkerd,base,L2-l7,8000,8023.604541973177,13.491273715692872,cores,yes,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Linkerd,base,L2-l7,8500,8492.868317511391,13.62755186875942,cores,yes,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Linkerd,base,L2-l7,9000,8962.594136998598,13.882175840154554,cores,yes,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Linkerd,base,L2-l7,9500,9442.522732002675,14.102380503991752,cores,yes,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Linkerd,base,L2-l7,10000,9946.746275417783,14.247696698983336,cores,yes,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Linkerd,base,L2-l7,10500,10491.031661587502,14.430082297388935,cores,yes,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Linkerd,base,L2-l7,11000,10988.416828293144,14.583286996428654,cores,yes,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Linkerd,base,L2-l7,11500,11467.39053810519,14.677772543586167,cores,yes,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Linkerd,base,L2-l7,12000,11968.56364649425,14.760021833189887,cores,yes,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Linkerd,base,L2-l7,12500,12462.91426598167,14.876872393539694,cores,yes,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Linkerd,base,L2-l7,13000,13001.858669146219,14.951419312869396,cores,yes,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Linkerd,base,L2-l7,13500,13536.759964116085,15.038712924301883,cores,yes,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Linkerd,base,L2-l7,14000,14012.38879917706,15.11843163833744,cores,yes,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Linkerd,base,L2-l7,14500,14497.367853781207,15.170861070757924,cores,yes,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Linkerd,base,L2-l7,15000,15003.754621903927,15.18604635760696,cores,yes,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Linkerd,base,L2-l7,15500,15458.511849623383,15.26588053849357,cores,yes,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Linkerd,base,L2-l7,16000,15973.16164027676,15.266430764587506,cores,yes,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Linkerd,base,L2-l7,16500,16487.925001002008,15.328112136980636,cores,yes,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Linkerd,base,L2-l7,17000,17012.497332319468,15.339284916947493,cores,yes,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Linkerd,base,L2-l7,17500,17483.455150439437,15.366250195726005,cores,yes,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Linkerd,base,L2-l7,18000,17803.290753978752,15.471000156837155,cores,yes,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Linkerd,base,L2-l7,18500,18058.740642891316,15.491433848833045,cores,yes,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Linkerd,base,L2-l7,19000,18079.756209244908,15.471807050629232,cores,yes,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Linkerd,base,L2-l7,100,101.991512272764,0.32026034266033276,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Linkerd,base,L2-l7,250,253.0090360370013,0.5231205053625911,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Linkerd,base,L2-l7,500,482.2487320522895,0.8226797855716478,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Linkerd,base,L2-l7,1000,991.6021333618964,1.5887511008482744,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Linkerd,base,L2-l7,1500,1481.7895668005358,2.298234173679091,cores,yes,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Linkerd,base,L2-l7,2000,1986.6809778771042,2.9874845831499495,cores,yes,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Linkerd,base,L2-l7,2500,2454.550399865993,3.7128316833500947,cores,yes,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Linkerd,base,L2-l7,3000,2967.816869804626,4.430591273244501,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Linkerd,base,L2-l7,3500,3473.0040910661405,5.1707654963347425,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Linkerd,base,L2-l7,4000,3983.6204921316826,5.908104974034732,cores,yes,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Linkerd,base,L2-l7,4500,4465.560161634475,6.660848501999197,cores,yes,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Linkerd,base,L2-l7,5000,4932.712836056582,7.392386076322089,cores,yes,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Linkerd,base,L2-l7,5500,5424.591035356297,8.025245884392893,cores,yes,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Linkerd,base,L2-l7,6000,5980.780889343706,8.664502852255639,cores,yes,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Linkerd,base,L2-l7,6500,6477.815260800643,9.23565990651161,cores,yes,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Linkerd,base,L2-l7,7000,6963.878064455091,9.705793704554814,cores,yes,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Linkerd,base,L2-l7,7500,7514.522114586311,10.199155142364678,cores,yes,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Linkerd,base,L2-l7,8000,8023.604541973177,10.702166664780469,cores,yes,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Linkerd,base,L2-l7,8500,8492.868317511391,10.978290695537988,cores,yes,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Linkerd,base,L2-l7,9000,8962.594136998598,11.3348955606981,cores,yes,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Linkerd,base,L2-l7,9500,9442.522732002675,11.655039479463808,cores,yes,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Linkerd,base,L2-l7,10000,9946.746275417783,11.89532524340282,cores,yes,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Linkerd,base,L2-l7,10500,10491.031661587502,12.101081459485524,cores,yes,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Linkerd,base,L2-l7,11000,10988.416828293144,12.282407677451884,cores,yes,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Linkerd,base,L2-l7,11500,11467.39053810519,12.407279164367074,cores,yes,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Linkerd,base,L2-l7,12000,11968.56364649425,12.543399089236043,cores,yes,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Linkerd,base,L2-l7,12500,12462.91426598167,12.67660231343554,cores,yes,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Linkerd,base,L2-l7,13000,13001.858669146219,12.78783172331426,cores,yes,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Linkerd,base,L2-l7,13500,13536.759964116085,12.884481069769263,cores,yes,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Linkerd,base,L2-l7,14000,14012.38879917706,12.978758731002651,cores,yes,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Linkerd,base,L2-l7,14500,14497.367853781207,13.021498244053433,cores,yes,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Linkerd,base,L2-l7,15000,15003.754621903927,13.049913455507273,cores,yes,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Linkerd,base,L2-l7,15500,15458.511849623383,13.131996595163516,cores,yes,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Linkerd,base,L2-l7,16000,15973.16164027676,13.116499275012051,cores,yes,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Linkerd,base,L2-l7,16500,16487.925001002008,13.099498266383904,cores,yes,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Linkerd,base,L2-l7,17000,17012.497332319468,12.951046633415359,cores,yes,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Linkerd,base,L2-l7,17500,17483.455150439437,12.879857186664546,cores,yes,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Linkerd,base,L2-l7,18000,17803.290753978752,12.87633397595134,cores,yes,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Linkerd,base,L2-l7,18500,18058.740642891316,12.755803669901027,cores,yes,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Linkerd,base,L2-l7,19000,18079.756209244908,12.459949466666668,cores,yes,no
+(c),L7 proxy path only,p50,Linkerd,base,L2-l7,100,101.991512272764,3.731,ms,no,no
+(c),L7 proxy path only,p50,Linkerd,base,L2-l7,250,253.0090360370013,3.453,ms,no,no
+(c),L7 proxy path only,p50,Linkerd,base,L2-l7,500,482.2487320522895,3.329,ms,no,no
+(c),L7 proxy path only,p50,Linkerd,base,L2-l7,1000,991.6021333618964,3.545,ms,no,no
+(c),L7 proxy path only,p50,Linkerd,base,L2-l7,1500,1481.7895668005358,3.525,ms,yes,no
+(c),L7 proxy path only,p50,Linkerd,base,L2-l7,2000,1986.6809778771042,3.581,ms,yes,no
+(c),L7 proxy path only,p50,Linkerd,base,L2-l7,2500,2454.550399865993,3.718,ms,yes,no
+(c),L7 proxy path only,p50,Linkerd,base,L2-l7,3000,2967.816869804626,3.8516666666666666,ms,no,no
+(c),L7 proxy path only,p50,Linkerd,base,L2-l7,3500,3473.0040910661405,3.975,ms,no,no
+(c),L7 proxy path only,p50,Linkerd,base,L2-l7,4000,3983.6204921316826,4.254333333333333,ms,yes,no
+(c),L7 proxy path only,p50,Linkerd,base,L2-l7,4500,4465.560161634475,4.462333333333333,ms,yes,no
+(c),L7 proxy path only,p50,Linkerd,base,L2-l7,5000,4932.712836056582,4.651,ms,yes,no
+(c),L7 proxy path only,p50,Linkerd,base,L2-l7,5500,5424.591035356297,5.018999999999999,ms,yes,no
+(c),L7 proxy path only,p50,Linkerd,base,L2-l7,6000,5980.780889343706,5.442333333333333,ms,yes,no
+(c),L7 proxy path only,p50,Linkerd,base,L2-l7,6500,6477.815260800643,5.8116666666666665,ms,yes,no
+(c),L7 proxy path only,p50,Linkerd,base,L2-l7,7000,6963.878064455091,6.3183333333333325,ms,yes,no
+(c),L7 proxy path only,p50,Linkerd,base,L2-l7,7500,7514.522114586311,6.983666666666667,ms,yes,no
+(c),L7 proxy path only,p50,Linkerd,base,L2-l7,8000,8023.604541973177,7.635000000000001,ms,yes,no
+(c),L7 proxy path only,p50,Linkerd,base,L2-l7,8500,8492.868317511391,8.393666666666666,ms,yes,no
+(c),L7 proxy path only,p50,Linkerd,base,L2-l7,9000,8962.594136998598,9.245666666666667,ms,yes,no
+(c),L7 proxy path only,p50,Linkerd,base,L2-l7,9500,9442.522732002675,10.249666666666668,ms,yes,no
+(c),L7 proxy path only,p50,Linkerd,base,L2-l7,10000,9946.746275417783,11.578199999999999,ms,yes,no
+(c),L7 proxy path only,p50,Linkerd,base,L2-l7,10500,10491.031661587502,13.099799999999998,ms,yes,no
+(c),L7 proxy path only,p50,Linkerd,base,L2-l7,11000,10988.416828293144,15.219800000000001,ms,yes,no
+(c),L7 proxy path only,p50,Linkerd,base,L2-l7,11500,11467.39053810519,16.639000000000003,ms,yes,no
+(c),L7 proxy path only,p50,Linkerd,base,L2-l7,12000,11968.56364649425,19.0102,ms,yes,no
+(c),L7 proxy path only,p50,Linkerd,base,L2-l7,12500,12462.91426598167,21.57766666666667,ms,yes,no
+(c),L7 proxy path only,p50,Linkerd,base,L2-l7,13000,13001.858669146219,24.943,ms,yes,no
+(c),L7 proxy path only,p50,Linkerd,base,L2-l7,13500,13536.759964116085,28.959,ms,yes,no
+(c),L7 proxy path only,p50,Linkerd,base,L2-l7,14000,14012.38879917706,33.727,ms,yes,no
+(c),L7 proxy path only,p50,Linkerd,base,L2-l7,14500,14497.367853781207,38.153666666666666,ms,yes,no
+(c),L7 proxy path only,p50,Linkerd,base,L2-l7,15000,15003.754621903927,45.769666666666666,ms,yes,no
+(c),L7 proxy path only,p50,Linkerd,base,L2-l7,15500,15458.511849623383,52.43633333333333,ms,yes,no
+(c),L7 proxy path only,p50,Linkerd,base,L2-l7,16000,15973.16164027676,68.14833333333333,ms,yes,no
+(c),L7 proxy path only,p50,Linkerd,base,L2-l7,16500,16487.925001002008,94.527,ms,yes,no
+(c),L7 proxy path only,p50,Linkerd,base,L2-l7,17000,17012.497332319468,149.54566666666668,ms,yes,no
+(c),L7 proxy path only,p50,Linkerd,base,L2-l7,17500,17483.455150439437,221.01233333333334,ms,yes,no
+(c),L7 proxy path only,p50,Linkerd,base,L2-l7,18000,17803.290753978752,299.09233333333333,ms,yes,no
+(c),L7 proxy path only,p50,Linkerd,base,L2-l7,18500,18058.740642891316,448.0843333333333,ms,yes,no
+(c),L7 proxy path only,p50,Linkerd,base,L2-l7,19000,18079.756209244908,665.087,ms,yes,yes
+(d),L7 proxy path only,p99,Linkerd,base,L2-l7,100,101.991512272764,5.379,ms,no,no
+(d),L7 proxy path only,p99,Linkerd,base,L2-l7,250,253.0090360370013,5.075,ms,no,no
+(d),L7 proxy path only,p99,Linkerd,base,L2-l7,500,482.2487320522895,4.947,ms,no,no
+(d),L7 proxy path only,p99,Linkerd,base,L2-l7,1000,991.6021333618964,5.787,ms,no,no
+(d),L7 proxy path only,p99,Linkerd,base,L2-l7,1500,1481.7895668005358,5.722333333333334,ms,yes,no
+(d),L7 proxy path only,p99,Linkerd,base,L2-l7,2000,1986.6809778771042,5.797000000000001,ms,yes,no
+(d),L7 proxy path only,p99,Linkerd,base,L2-l7,2500,2454.550399865993,6.427,ms,yes,no
+(d),L7 proxy path only,p99,Linkerd,base,L2-l7,3000,2967.816869804626,6.807666666666666,ms,no,no
+(d),L7 proxy path only,p99,Linkerd,base,L2-l7,3500,3473.0040910661405,7.1049999999999995,ms,no,no
+(d),L7 proxy path only,p99,Linkerd,base,L2-l7,4000,3983.6204921316826,8.723,ms,yes,no
+(d),L7 proxy path only,p99,Linkerd,base,L2-l7,4500,4465.560161634475,9.813666666666666,ms,yes,no
+(d),L7 proxy path only,p99,Linkerd,base,L2-l7,5000,4932.712836056582,9.661666666666667,ms,yes,no
+(d),L7 proxy path only,p99,Linkerd,base,L2-l7,5500,5424.591035356297,11.512333333333332,ms,yes,no
+(d),L7 proxy path only,p99,Linkerd,base,L2-l7,6000,5980.780889343706,13.056333333333333,ms,yes,no
+(d),L7 proxy path only,p99,Linkerd,base,L2-l7,6500,6477.815260800643,14.020333333333333,ms,yes,no
+(d),L7 proxy path only,p99,Linkerd,base,L2-l7,7000,6963.878064455091,16.320333333333334,ms,yes,no
+(d),L7 proxy path only,p99,Linkerd,base,L2-l7,7500,7514.522114586311,18.721666666666668,ms,yes,no
+(d),L7 proxy path only,p99,Linkerd,base,L2-l7,8000,8023.604541973177,19.631,ms,yes,no
+(d),L7 proxy path only,p99,Linkerd,base,L2-l7,8500,8492.868317511391,23.820333333333334,ms,yes,no
+(d),L7 proxy path only,p99,Linkerd,base,L2-l7,9000,8962.594136998598,28.116333333333333,ms,yes,no
+(d),L7 proxy path only,p99,Linkerd,base,L2-l7,9500,9442.522732002675,31.159000000000002,ms,yes,no
+(d),L7 proxy path only,p99,Linkerd,base,L2-l7,10000,9946.746275417783,33.7302,ms,yes,no
+(d),L7 proxy path only,p99,Linkerd,base,L2-l7,10500,10491.031661587502,38.367000000000004,ms,yes,no
+(d),L7 proxy path only,p99,Linkerd,base,L2-l7,11000,10988.416828293144,43.3078,ms,yes,no
+(d),L7 proxy path only,p99,Linkerd,base,L2-l7,11500,11467.39053810519,59.0966,ms,yes,no
+(d),L7 proxy path only,p99,Linkerd,base,L2-l7,12000,11968.56364649425,60.1014,ms,yes,no
+(d),L7 proxy path only,p99,Linkerd,base,L2-l7,12500,12462.91426598167,67.56166666666667,ms,yes,no
+(d),L7 proxy path only,p99,Linkerd,base,L2-l7,13000,13001.858669146219,74.815,ms,yes,no
+(d),L7 proxy path only,p99,Linkerd,base,L2-l7,13500,13536.759964116085,88.91633333333334,ms,yes,no
+(d),L7 proxy path only,p99,Linkerd,base,L2-l7,14000,14012.38879917706,113.087,ms,yes,no
+(d),L7 proxy path only,p99,Linkerd,base,L2-l7,14500,14497.367853781207,118.16433333333333,ms,yes,no
+(d),L7 proxy path only,p99,Linkerd,base,L2-l7,15000,15003.754621903927,164.479,ms,yes,no
+(d),L7 proxy path only,p99,Linkerd,base,L2-l7,15500,15458.511849623383,168.48966666666666,ms,yes,no
+(d),L7 proxy path only,p99,Linkerd,base,L2-l7,16000,15973.16164027676,233.00166666666667,ms,yes,no
+(d),L7 proxy path only,p99,Linkerd,base,L2-l7,16500,16487.925001002008,373.5883333333333,ms,yes,no
+(d),L7 proxy path only,p99,Linkerd,base,L2-l7,17000,17012.497332319468,529.663,ms,yes,no
+(d),L7 proxy path only,p99,Linkerd,base,L2-l7,17500,17483.455150439437,821.0763333333334,ms,yes,no
+(d),L7 proxy path only,p99,Linkerd,base,L2-l7,18000,17803.290753978752,1159.6789999999999,ms,yes,yes
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Istio sidecar,base,I2-l7,100,101.90796292705642,0.785674167300786,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Istio sidecar,base,I2-l7,250,253.0090360370013,1.2234492368067797,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Istio sidecar,base,I2-l7,500,483.0792717910558,1.9465033524317692,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Istio sidecar,base,I2-l7,1000,991.5272634299558,3.6869910924066316,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Istio sidecar,base,I2-l7,1500,1481.003846628279,5.376766516966877,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Istio sidecar,base,I2-l7,2000,1986.378753334607,7.058135500181516,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Istio sidecar,base,I2-l7,2500,2456.2360520196635,8.46157,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Istio sidecar,base,I2-l7,3000,2963.3994037249345,9.740715810826181,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Istio sidecar,base,I2-l7,3500,3469.2825064386316,10.813597510144394,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Istio sidecar,base,I2-l7,4000,3986.0777849964234,11.50158419899449,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Istio sidecar,base,I2-l7,4500,4463.760938007658,12.06138414146144,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Istio sidecar,base,I2-l7,5000,4933.127794628267,12.532181341206078,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Istio sidecar,base,I2-l7,5500,5424.419318135425,12.862315638539624,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Istio sidecar,base,I2-l7,6000,5980.660517970401,13.027161302195372,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Istio sidecar,base,I2-l7,6500,6477.980657591052,13.407571304544959,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Istio sidecar,base,I2-l7,7000,6962.790793032736,13.551666462499453,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Istio sidecar,base,I2-l7,7500,7508.163143459335,13.88222598868019,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Istio sidecar,base,I2-l7,8000,8023.853949438408,14.163516105558221,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Istio sidecar,base,I2-l7,8500,8484.4087794511,14.357091078946686,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Istio sidecar,base,I2-l7,9000,8975.148566436665,14.510068525149883,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Istio sidecar,base,I2-l7,9500,9438.260700896526,14.754252274641592,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Istio sidecar,base,I2-l7,10000,9948.940252890643,14.821008646438687,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Istio sidecar,base,I2-l7,10500,10476.360260183194,14.951641266708107,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Istio sidecar,base,I2-l7,11000,11002.128880061093,15.036973222197773,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Istio sidecar,base,I2-l7,11500,11481.207549030483,15.12367003013088,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Istio sidecar,base,I2-l7,12000,11969.012345679012,15.19469034613166,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Istio sidecar,base,I2-l7,12500,12455.257610186149,15.229956986437173,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Istio sidecar,base,I2-l7,13000,12989.90262858333,15.316674221916484,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Istio sidecar,base,I2-l7,13500,13188.544301864973,15.403795214972554,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Istio sidecar,base,I2-l7,14000,12981.825861190824,15.50008419637036,cores,yes,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Istio sidecar,base,I2-l7,14500,12925.161434810198,15.515469690813848,cores,yes,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Istio sidecar,base,I2-l7,100,101.90796292705642,0.35738369401286313,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Istio sidecar,base,I2-l7,250,253.0090360370013,0.5993167083685175,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Istio sidecar,base,I2-l7,500,483.0792717910558,0.9617065397405985,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Istio sidecar,base,I2-l7,1000,991.5272634299558,1.844008449952034,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Istio sidecar,base,I2-l7,1500,1481.003846628279,2.740985789449967,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Istio sidecar,base,I2-l7,2000,1986.378753334607,3.571793343169233,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Istio sidecar,base,I2-l7,2500,2456.2360520196635,4.453296668239255,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Istio sidecar,base,I2-l7,3000,2963.3994037249345,5.304438316431928,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Istio sidecar,base,I2-l7,3500,3469.2825064386316,6.16410260189482,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Istio sidecar,base,I2-l7,4000,3986.0777849964234,6.919740596471758,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Istio sidecar,base,I2-l7,4500,4463.760938007658,7.743875571955149,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Istio sidecar,base,I2-l7,5000,4933.127794628267,8.553490138968309,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Istio sidecar,base,I2-l7,5500,5424.419318135425,9.183784433123463,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Istio sidecar,base,I2-l7,6000,5980.660517970401,9.703178998123963,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Istio sidecar,base,I2-l7,6500,6477.980657591052,10.210754895789126,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Istio sidecar,base,I2-l7,7000,6962.790793032736,10.621945487800852,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Istio sidecar,base,I2-l7,7500,7508.163143459335,11.084103577061192,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Istio sidecar,base,I2-l7,8000,8023.853949438408,11.40239171279903,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Istio sidecar,base,I2-l7,8500,8484.4087794511,11.582462723832263,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Istio sidecar,base,I2-l7,9000,8975.148566436665,11.830544574272514,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Istio sidecar,base,I2-l7,9500,9438.260700896526,12.069127097545056,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Istio sidecar,base,I2-l7,10000,9948.940252890643,12.264854933850152,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Istio sidecar,base,I2-l7,10500,10476.360260183194,12.40561571360958,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Istio sidecar,base,I2-l7,11000,11002.128880061093,12.437943091149721,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Istio sidecar,base,I2-l7,11500,11481.207549030483,12.54527080088343,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Istio sidecar,base,I2-l7,12000,11969.012345679012,12.541212207151121,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Istio sidecar,base,I2-l7,12500,12455.257610186149,12.529144580201574,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Istio sidecar,base,I2-l7,13000,12989.90262858333,12.417550221499697,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Istio sidecar,base,I2-l7,13500,13188.544301864973,12.133879112514718,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Istio sidecar,base,I2-l7,14000,12981.825861190824,11.57532802052875,cores,yes,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Istio sidecar,base,I2-l7,14500,12925.161434810198,11.442697843007757,cores,yes,no
+(c),L7 proxy path only,p50,Istio sidecar,base,I2-l7,100,101.90796292705642,4.867,ms,no,no
+(c),L7 proxy path only,p50,Istio sidecar,base,I2-l7,250,253.0090360370013,4.839,ms,no,no
+(c),L7 proxy path only,p50,Istio sidecar,base,I2-l7,500,483.0792717910558,4.767,ms,no,no
+(c),L7 proxy path only,p50,Istio sidecar,base,I2-l7,1000,991.5272634299558,4.947,ms,no,no
+(c),L7 proxy path only,p50,Istio sidecar,base,I2-l7,1500,1481.003846628279,5.251,ms,no,no
+(c),L7 proxy path only,p50,Istio sidecar,base,I2-l7,2000,1986.378753334607,5.339,ms,no,no
+(c),L7 proxy path only,p50,Istio sidecar,base,I2-l7,2500,2456.2360520196635,5.703,ms,no,no
+(c),L7 proxy path only,p50,Istio sidecar,base,I2-l7,3000,2963.3994037249345,6.084333333333333,ms,no,no
+(c),L7 proxy path only,p50,Istio sidecar,base,I2-l7,3500,3469.2825064386316,6.407,ms,no,no
+(c),L7 proxy path only,p50,Istio sidecar,base,I2-l7,4000,3986.0777849964234,6.855,ms,no,no
+(c),L7 proxy path only,p50,Istio sidecar,base,I2-l7,4500,4463.760938007658,7.407,ms,no,no
+(c),L7 proxy path only,p50,Istio sidecar,base,I2-l7,5000,4933.127794628267,8.075000000000001,ms,no,no
+(c),L7 proxy path only,p50,Istio sidecar,base,I2-l7,5500,5424.419318135425,8.783,ms,no,no
+(c),L7 proxy path only,p50,Istio sidecar,base,I2-l7,6000,5980.660517970401,9.951,ms,no,no
+(c),L7 proxy path only,p50,Istio sidecar,base,I2-l7,6500,6477.980657591052,11.199,ms,no,no
+(c),L7 proxy path only,p50,Istio sidecar,base,I2-l7,7000,6962.790793032736,12.559,ms,no,no
+(c),L7 proxy path only,p50,Istio sidecar,base,I2-l7,7500,7508.163143459335,14.367,ms,no,no
+(c),L7 proxy path only,p50,Istio sidecar,base,I2-l7,8000,8023.853949438408,17.199,ms,no,no
+(c),L7 proxy path only,p50,Istio sidecar,base,I2-l7,8500,8484.4087794511,19.791,ms,no,no
+(c),L7 proxy path only,p50,Istio sidecar,base,I2-l7,9000,8975.148566436665,23.135,ms,no,no
+(c),L7 proxy path only,p50,Istio sidecar,base,I2-l7,9500,9438.260700896526,27.503,ms,no,no
+(c),L7 proxy path only,p50,Istio sidecar,base,I2-l7,10000,9948.940252890643,31.391,ms,no,no
+(c),L7 proxy path only,p50,Istio sidecar,base,I2-l7,10500,10476.360260183194,38.623,ms,no,no
+(c),L7 proxy path only,p50,Istio sidecar,base,I2-l7,11000,11002.128880061093,45.300333333333334,ms,no,no
+(c),L7 proxy path only,p50,Istio sidecar,base,I2-l7,11500,11481.207549030483,54.719,ms,no,no
+(c),L7 proxy path only,p50,Istio sidecar,base,I2-l7,12000,11969.012345679012,72.59633333333333,ms,no,no
+(c),L7 proxy path only,p50,Istio sidecar,base,I2-l7,12500,12455.257610186149,92.07366666666667,ms,no,no
+(c),L7 proxy path only,p50,Istio sidecar,base,I2-l7,13000,12989.90262858333,136.703,ms,no,no
+(c),L7 proxy path only,p50,Istio sidecar,base,I2-l7,13500,13188.544301864973,247.3803333333333,ms,no,no
+(c),L7 proxy path only,p50,Istio sidecar,base,I2-l7,14000,12981.825861190824,455.5083333333334,ms,yes,no
+(c),L7 proxy path only,p50,Istio sidecar,base,I2-l7,14500,12925.161434810198,512.255,ms,yes,yes
+(d),L7 proxy path only,p99,Istio sidecar,base,I2-l7,100,101.90796292705642,6.811,ms,no,no
+(d),L7 proxy path only,p99,Istio sidecar,base,I2-l7,250,253.0090360370013,7.167,ms,no,no
+(d),L7 proxy path only,p99,Istio sidecar,base,I2-l7,500,483.0792717910558,7.179,ms,no,no
+(d),L7 proxy path only,p99,Istio sidecar,base,I2-l7,1000,991.5272634299558,8.131,ms,no,no
+(d),L7 proxy path only,p99,Istio sidecar,base,I2-l7,1500,1481.003846628279,8.975,ms,no,no
+(d),L7 proxy path only,p99,Istio sidecar,base,I2-l7,2000,1986.378753334607,9.135,ms,no,no
+(d),L7 proxy path only,p99,Istio sidecar,base,I2-l7,2500,2456.2360520196635,10.263,ms,no,no
+(d),L7 proxy path only,p99,Istio sidecar,base,I2-l7,3000,2963.3994037249345,11.508333333333333,ms,no,no
+(d),L7 proxy path only,p99,Istio sidecar,base,I2-l7,3500,3469.2825064386316,11.855,ms,no,no
+(d),L7 proxy path only,p99,Istio sidecar,base,I2-l7,4000,3986.0777849964234,14.623,ms,no,no
+(d),L7 proxy path only,p99,Istio sidecar,base,I2-l7,4500,4463.760938007658,16.431,ms,no,no
+(d),L7 proxy path only,p99,Istio sidecar,base,I2-l7,5000,4933.127794628267,17.913666666666668,ms,no,no
+(d),L7 proxy path only,p99,Istio sidecar,base,I2-l7,5500,5424.419318135425,20.191,ms,no,no
+(d),L7 proxy path only,p99,Istio sidecar,base,I2-l7,6000,5980.660517970401,26.703,ms,no,no
+(d),L7 proxy path only,p99,Istio sidecar,base,I2-l7,6500,6477.980657591052,37.183,ms,no,no
+(d),L7 proxy path only,p99,Istio sidecar,base,I2-l7,7000,6962.790793032736,34.399,ms,no,no
+(d),L7 proxy path only,p99,Istio sidecar,base,I2-l7,7500,7508.163143459335,39.871,ms,no,no
+(d),L7 proxy path only,p99,Istio sidecar,base,I2-l7,8000,8023.853949438408,45.055,ms,no,no
+(d),L7 proxy path only,p99,Istio sidecar,base,I2-l7,8500,8484.4087794511,60.831,ms,no,no
+(d),L7 proxy path only,p99,Istio sidecar,base,I2-l7,9000,8975.148566436665,71.12433333333333,ms,no,no
+(d),L7 proxy path only,p99,Istio sidecar,base,I2-l7,9500,9438.260700896526,87.679,ms,no,no
+(d),L7 proxy path only,p99,Istio sidecar,base,I2-l7,10000,9948.940252890643,98.687,ms,no,no
+(d),L7 proxy path only,p99,Istio sidecar,base,I2-l7,10500,10476.360260183194,117.631,ms,no,no
+(d),L7 proxy path only,p99,Istio sidecar,base,I2-l7,11000,11002.128880061093,261.9723333333333,ms,no,no
+(d),L7 proxy path only,p99,Istio sidecar,base,I2-l7,11500,11481.207549030483,191.65766666666664,ms,no,no
+(d),L7 proxy path only,p99,Istio sidecar,base,I2-l7,12000,11969.012345679012,343.423,ms,no,no
+(d),L7 proxy path only,p99,Istio sidecar,base,I2-l7,12500,12455.257610186149,329.471,ms,no,no
+(d),L7 proxy path only,p99,Istio sidecar,base,I2-l7,13000,12989.90262858333,517.375,ms,no,no
+(d),L7 proxy path only,p99,Istio sidecar,base,I2-l7,13500,13188.544301864973,1582.5910000000001,ms,no,yes
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Istio ambient,base,A2-l7,100,102.1100360598379,0.6823512410329209,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Istio ambient,base,A2-l7,250,253.0090360370013,1.2053691756171363,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Istio ambient,base,A2-l7,500,481.74869633545256,2.2111986449905743,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Istio ambient,base,A2-l7,1000,990.0486827033218,3.4360989182248143,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Istio ambient,base,A2-l7,1500,1479.3718992120578,5.382772358207562,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Istio ambient,base,A2-l7,2000,1986.304680015105,7.102692517162212,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Istio ambient,base,A2-l7,2500,2453.0531162292177,8.538341181605594,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Istio ambient,base,A2-l7,3000,2953.6025849399994,9.733029680230155,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Istio ambient,base,A2-l7,3500,3458.7829150773655,10.588228542061781,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Istio ambient,base,A2-l7,4000,3976.2390029416883,11.555986577346347,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Istio ambient,base,A2-l7,4500,4448.373649505681,12.05068920498246,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Istio ambient,base,A2-l7,5000,4922.335312176703,12.58232788760294,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Istio ambient,base,A2-l7,5500,5413.592257117159,12.881374584491777,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Istio ambient,base,A2-l7,6000,5962.984989429176,13.674344732203586,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Istio ambient,base,A2-l7,6500,6453.953115012346,13.943211878271121,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Istio ambient,base,A2-l7,7000,6918.382220084547,13.973136445527802,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Istio ambient,base,A2-l7,7500,7456.761404587114,14.447111863740986,cores,yes,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Istio ambient,base,A2-l7,8000,7978.818698060231,14.69728306164067,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Istio ambient,base,A2-l7,8500,8433.32966912169,14.875215272182423,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Istio ambient,base,A2-l7,9000,8907.848652423878,14.85713560510203,cores,yes,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Istio ambient,base,A2-l7,9500,9369.583350522109,15.031438146402445,cores,yes,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Istio ambient,base,A2-l7,10000,9885.951927690357,15.175297843831848,cores,yes,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Istio ambient,base,A2-l7,10500,10390.446975866917,15.269733843403023,cores,yes,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Istio ambient,base,A2-l7,11000,10897.743097179993,15.334934186609056,cores,yes,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Istio ambient,base,A2-l7,11500,11359.07323137671,15.391427475250259,cores,yes,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Istio ambient,base,A2-l7,12000,11832.178376604581,15.424647884956617,cores,yes,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Istio ambient,base,A2-l7,12500,12339.520532340428,15.45493839953078,cores,yes,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Istio ambient,base,A2-l7,13000,12843.072924420203,15.535845553463224,cores,yes,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Istio ambient,base,A2-l7,13500,13389.247500042906,15.568560549873881,cores,yes,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Istio ambient,base,A2-l7,14000,13887.273592434338,15.610252394508537,cores,yes,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Istio ambient,base,A2-l7,14500,14325.109208147662,15.629689219905567,cores,yes,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Istio ambient,base,A2-l7,15000,14837.135222264367,15.61876089148128,cores,yes,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Istio ambient,base,A2-l7,15500,15316.58429434377,15.636301933821178,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Istio ambient,base,A2-l7,16000,15731.134320292726,15.63771026721212,cores,yes,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Istio ambient,base,A2-l7,16500,16252.067973138292,15.697223764716062,cores,yes,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Istio ambient,base,A2-l7,17000,16623.767560268006,15.720596151997048,cores,yes,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Istio ambient,base,A2-l7,17500,16949.181497548416,15.73927993789822,cores,yes,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Istio ambient,base,A2-l7,18000,17415.263021778268,15.757195052594737,cores,yes,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Istio ambient,base,A2-l7,18500,17513.631669323073,15.741675657483368,cores,yes,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Istio ambient,base,A2-l7,100,102.1100360598379,0.2689823328798292,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Istio ambient,base,A2-l7,250,253.0090360370013,0.44108354412406614,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Istio ambient,base,A2-l7,500,481.74869633545256,0.6924082141561958,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Istio ambient,base,A2-l7,1000,990.0486827033218,1.9954481673020164,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Istio ambient,base,A2-l7,1500,1479.3718992120578,2.856463288448871,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Istio ambient,base,A2-l7,2000,1986.304680015105,3.75647573448453,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Istio ambient,base,A2-l7,2500,2453.0531162292177,4.724531039062371,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Istio ambient,base,A2-l7,3000,2953.6025849399994,5.585155163930683,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Istio ambient,base,A2-l7,3500,3458.7829150773655,6.4406405427223845,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Istio ambient,base,A2-l7,4000,3976.2390029416883,7.4023136606276045,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Istio ambient,base,A2-l7,4500,4448.373649505681,8.037410898154075,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Istio ambient,base,A2-l7,5000,4922.335312176703,8.909497641265666,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Istio ambient,base,A2-l7,5500,5413.592257117159,9.456968021304569,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Istio ambient,base,A2-l7,6000,5962.984989429176,10.251828582729448,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Istio ambient,base,A2-l7,6500,6453.953115012346,10.617702718289802,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Istio ambient,base,A2-l7,7000,6918.382220084547,11.430154382997046,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Istio ambient,base,A2-l7,7500,7456.761404587114,11.157080015176067,cores,yes,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Istio ambient,base,A2-l7,8000,7978.818698060231,11.42311625629428,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Istio ambient,base,A2-l7,8500,8433.32966912169,11.592719467216511,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Istio ambient,base,A2-l7,9000,8907.848652423878,12.599537645494472,cores,yes,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Istio ambient,base,A2-l7,9500,9369.583350522109,12.716590502856851,cores,yes,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Istio ambient,base,A2-l7,10000,9885.951927690357,12.848428530526002,cores,yes,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Istio ambient,base,A2-l7,10500,10390.446975866917,12.929600789916435,cores,yes,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Istio ambient,base,A2-l7,11000,10897.743097179993,12.980472635856628,cores,yes,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Istio ambient,base,A2-l7,11500,11359.07323137671,13.031174486478314,cores,yes,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Istio ambient,base,A2-l7,12000,11832.178376604581,12.904242133738611,cores,yes,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Istio ambient,base,A2-l7,12500,12339.520532340428,13.121046717749039,cores,yes,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Istio ambient,base,A2-l7,13000,12843.072924420203,13.206270714586282,cores,yes,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Istio ambient,base,A2-l7,13500,13389.247500042906,13.234697944189463,cores,yes,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Istio ambient,base,A2-l7,14000,13887.273592434338,13.274961151787663,cores,yes,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Istio ambient,base,A2-l7,14500,14325.109208147662,13.281459538778881,cores,yes,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Istio ambient,base,A2-l7,15000,14837.135222264367,13.279739908799131,cores,yes,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Istio ambient,base,A2-l7,15500,15316.58429434377,13.287788980368218,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Istio ambient,base,A2-l7,16000,15731.134320292726,13.209855558434514,cores,yes,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Istio ambient,base,A2-l7,16500,16252.067973138292,13.244128546358112,cores,yes,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Istio ambient,base,A2-l7,17000,16623.767560268006,13.17861903072035,cores,yes,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Istio ambient,base,A2-l7,17500,16949.181497548416,13.342533992570695,cores,yes,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Istio ambient,base,A2-l7,18000,17415.263021778268,13.59530629630513,cores,yes,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Istio ambient,base,A2-l7,18500,17513.631669323073,13.522537448705105,cores,yes,no
+(c),L7 proxy path only,p50,Istio ambient,base,A2-l7,100,102.1100360598379,4.587,ms,no,no
+(c),L7 proxy path only,p50,Istio ambient,base,A2-l7,250,253.0090360370013,3.977,ms,no,no
+(c),L7 proxy path only,p50,Istio ambient,base,A2-l7,500,481.74869633545256,3.951,ms,no,no
+(c),L7 proxy path only,p50,Istio ambient,base,A2-l7,1000,990.0486827033218,4.065,ms,no,no
+(c),L7 proxy path only,p50,Istio ambient,base,A2-l7,1500,1479.3718992120578,4.183,ms,no,no
+(c),L7 proxy path only,p50,Istio ambient,base,A2-l7,2000,1986.304680015105,4.467,ms,no,no
+(c),L7 proxy path only,p50,Istio ambient,base,A2-l7,2500,2453.0531162292177,4.683,ms,no,no
+(c),L7 proxy path only,p50,Istio ambient,base,A2-l7,3000,2953.6025849399994,5.067,ms,no,no
+(c),L7 proxy path only,p50,Istio ambient,base,A2-l7,3500,3458.7829150773655,5.583,ms,no,no
+(c),L7 proxy path only,p50,Istio ambient,base,A2-l7,4000,3976.2390029416883,5.823,ms,no,no
+(c),L7 proxy path only,p50,Istio ambient,base,A2-l7,4500,4448.373649505681,6.443,ms,no,no
+(c),L7 proxy path only,p50,Istio ambient,base,A2-l7,5000,4922.335312176703,6.887,ms,no,no
+(c),L7 proxy path only,p50,Istio ambient,base,A2-l7,5500,5413.592257117159,7.571,ms,no,no
+(c),L7 proxy path only,p50,Istio ambient,base,A2-l7,6000,5962.984989429176,10.287,ms,no,no
+(c),L7 proxy path only,p50,Istio ambient,base,A2-l7,6500,6453.953115012346,12.167,ms,no,no
+(c),L7 proxy path only,p50,Istio ambient,base,A2-l7,7000,6918.382220084547,12.500333333333336,ms,no,no
+(c),L7 proxy path only,p50,Istio ambient,base,A2-l7,7500,7456.761404587114,16.127,ms,yes,no
+(c),L7 proxy path only,p50,Istio ambient,base,A2-l7,8000,7978.818698060231,18.847,ms,no,no
+(c),L7 proxy path only,p50,Istio ambient,base,A2-l7,8500,8433.32966912169,21.503,ms,no,no
+(c),L7 proxy path only,p50,Istio ambient,base,A2-l7,9000,8907.848652423878,21.545666666666666,ms,yes,no
+(c),L7 proxy path only,p50,Istio ambient,base,A2-l7,9500,9369.583350522109,24.367,ms,yes,no
+(c),L7 proxy path only,p50,Istio ambient,base,A2-l7,10000,9885.951927690357,28.015,ms,yes,no
+(c),L7 proxy path only,p50,Istio ambient,base,A2-l7,10500,10390.446975866917,31.268333333333334,ms,yes,no
+(c),L7 proxy path only,p50,Istio ambient,base,A2-l7,11000,10897.743097179993,35.93233333333333,ms,yes,no
+(c),L7 proxy path only,p50,Istio ambient,base,A2-l7,11500,11359.07323137671,40.45766666666666,ms,yes,no
+(c),L7 proxy path only,p50,Istio ambient,base,A2-l7,12000,11832.178376604581,51.647,ms,yes,no
+(c),L7 proxy path only,p50,Istio ambient,base,A2-l7,12500,12339.520532340428,54.207,ms,yes,no
+(c),L7 proxy path only,p50,Istio ambient,base,A2-l7,13000,12843.072924420203,61.055,ms,yes,no
+(c),L7 proxy path only,p50,Istio ambient,base,A2-l7,13500,13389.247500042906,74.80433333333333,ms,yes,no
+(c),L7 proxy path only,p50,Istio ambient,base,A2-l7,14000,13887.273592434338,87.103,ms,yes,no
+(c),L7 proxy path only,p50,Istio ambient,base,A2-l7,14500,14325.109208147662,104.59633333333333,ms,yes,no
+(c),L7 proxy path only,p50,Istio ambient,base,A2-l7,15000,14837.135222264367,134.63366666666667,ms,yes,no
+(c),L7 proxy path only,p50,Istio ambient,base,A2-l7,15500,15316.58429434377,172.6496666666667,ms,no,no
+(c),L7 proxy path only,p50,Istio ambient,base,A2-l7,16000,15731.134320292726,247.89233333333334,ms,yes,no
+(c),L7 proxy path only,p50,Istio ambient,base,A2-l7,16500,16252.067973138292,288.4683333333333,ms,yes,no
+(c),L7 proxy path only,p50,Istio ambient,base,A2-l7,17000,16623.767560268006,407.72166666666664,ms,yes,no
+(c),L7 proxy path only,p50,Istio ambient,base,A2-l7,17500,16949.181497548416,463.487,ms,yes,no
+(c),L7 proxy path only,p50,Istio ambient,base,A2-l7,18000,17415.263021778268,426.495,ms,yes,no
+(c),L7 proxy path only,p50,Istio ambient,base,A2-l7,18500,17513.631669323073,555.519,ms,yes,yes
+(d),L7 proxy path only,p99,Istio ambient,base,A2-l7,100,102.1100360598379,8.131,ms,no,no
+(d),L7 proxy path only,p99,Istio ambient,base,A2-l7,250,253.0090360370013,8.071,ms,no,no
+(d),L7 proxy path only,p99,Istio ambient,base,A2-l7,500,481.74869633545256,6.827,ms,no,no
+(d),L7 proxy path only,p99,Istio ambient,base,A2-l7,1000,990.0486827033218,7.475,ms,no,no
+(d),L7 proxy path only,p99,Istio ambient,base,A2-l7,1500,1479.3718992120578,7.543,ms,no,no
+(d),L7 proxy path only,p99,Istio ambient,base,A2-l7,2000,1986.304680015105,8.303,ms,no,no
+(d),L7 proxy path only,p99,Istio ambient,base,A2-l7,2500,2453.0531162292177,9.639,ms,no,no
+(d),L7 proxy path only,p99,Istio ambient,base,A2-l7,3000,2953.6025849399994,11.183,ms,no,no
+(d),L7 proxy path only,p99,Istio ambient,base,A2-l7,3500,3458.7829150773655,12.327,ms,no,no
+(d),L7 proxy path only,p99,Istio ambient,base,A2-l7,4000,3976.2390029416883,12.815,ms,no,no
+(d),L7 proxy path only,p99,Istio ambient,base,A2-l7,4500,4448.373649505681,14.799,ms,no,no
+(d),L7 proxy path only,p99,Istio ambient,base,A2-l7,5000,4922.335312176703,16.023,ms,no,no
+(d),L7 proxy path only,p99,Istio ambient,base,A2-l7,5500,5413.592257117159,18.223,ms,no,no
+(d),L7 proxy path only,p99,Istio ambient,base,A2-l7,6000,5962.984989429176,26.111,ms,no,no
+(d),L7 proxy path only,p99,Istio ambient,base,A2-l7,6500,6453.953115012346,30.943,ms,no,no
+(d),L7 proxy path only,p99,Istio ambient,base,A2-l7,7000,6918.382220084547,34.05233333333333,ms,no,no
+(d),L7 proxy path only,p99,Istio ambient,base,A2-l7,7500,7456.761404587114,42.943,ms,yes,no
+(d),L7 proxy path only,p99,Istio ambient,base,A2-l7,8000,7978.818698060231,50.015,ms,no,no
+(d),L7 proxy path only,p99,Istio ambient,base,A2-l7,8500,8433.32966912169,56.927,ms,no,no
+(d),L7 proxy path only,p99,Istio ambient,base,A2-l7,9000,8907.848652423878,58.415,ms,yes,no
+(d),L7 proxy path only,p99,Istio ambient,base,A2-l7,9500,9369.583350522109,67.84966666666666,ms,yes,no
+(d),L7 proxy path only,p99,Istio ambient,base,A2-l7,10000,9885.951927690357,78.50566666666667,ms,yes,no
+(d),L7 proxy path only,p99,Istio ambient,base,A2-l7,10500,10390.446975866917,92.37233333333334,ms,yes,no
+(d),L7 proxy path only,p99,Istio ambient,base,A2-l7,11000,10897.743097179993,106.06833333333333,ms,yes,no
+(d),L7 proxy path only,p99,Istio ambient,base,A2-l7,11500,11359.07323137671,126.24966666666667,ms,yes,no
+(d),L7 proxy path only,p99,Istio ambient,base,A2-l7,12000,11832.178376604581,164.863,ms,yes,no
+(d),L7 proxy path only,p99,Istio ambient,base,A2-l7,12500,12339.520532340428,181.58833333333334,ms,yes,no
+(d),L7 proxy path only,p99,Istio ambient,base,A2-l7,13000,12843.072924420203,213.03366666666668,ms,yes,no
+(d),L7 proxy path only,p99,Istio ambient,base,A2-l7,13500,13389.247500042906,274.64433333333335,ms,yes,no
+(d),L7 proxy path only,p99,Istio ambient,base,A2-l7,14000,13887.273592434338,322.559,ms,yes,no
+(d),L7 proxy path only,p99,Istio ambient,base,A2-l7,14500,14325.109208147662,427.8603333333333,ms,yes,no
+(d),L7 proxy path only,p99,Istio ambient,base,A2-l7,15000,14837.135222264367,567.1243333333333,ms,yes,no
+(d),L7 proxy path only,p99,Istio ambient,base,A2-l7,15500,15316.58429434377,758.783,ms,no,no
+(d),L7 proxy path only,p99,Istio ambient,base,A2-l7,16000,15731.134320292726,1190.0576666666666,ms,yes,yes
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Cilium,base,C2-l7,100,102.18144167946015,0.5864212735507267,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Cilium,base,C2-l7,250,253.0090360370013,0.9508227845301148,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Cilium,base,C2-l7,500,482.10586470462175,1.5054826845126068,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Cilium,base,C2-l7,1000,991.6704478514907,2.7792912154574405,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Cilium,base,C2-l7,1500,1481.3233408548526,4.196144949830369,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Cilium,base,C2-l7,2000,1986.122282761716,5.486684090318094,cores,yes,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Cilium,base,C2-l7,2500,2455.8960319715015,6.658911806109608,cores,yes,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Cilium,base,C2-l7,3000,2966.743000379209,7.832960143419565,cores,yes,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Cilium,base,C2-l7,3500,3480.3241657642957,9.006706443558516,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Cilium,base,C2-l7,4000,3985.810089861561,9.771121910431226,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Cilium,base,C2-l7,4500,4465.92341655557,10.589340304007665,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Cilium,base,C2-l7,5000,4933.021108058937,11.265491379130472,cores,yes,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Cilium,base,C2-l7,5500,5427.318252665551,11.876449001440525,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Cilium,base,C2-l7,6000,5976.654545454546,12.329257601108395,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Cilium,base,C2-l7,6500,6477.6180554824,12.702356999528599,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Cilium,base,C2-l7,7000,6965.941845993507,12.916055544681287,cores,yes,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Cilium,base,C2-l7,7500,7510.210045662101,13.195053938322962,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Cilium,base,C2-l7,8000,8030.629936619364,13.447619797401593,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Cilium,base,C2-l7,8500,8485.874464109047,13.543963983236301,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Cilium,base,C2-l7,9000,8963.300684492637,13.721131902824789,cores,yes,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Cilium,base,C2-l7,9500,9442.169529291394,13.950616887189192,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Cilium,base,C2-l7,10000,9933.667083854818,14.093241980180002,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Cilium,base,C2-l7,10500,10492.829493087558,14.23130125622542,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Cilium,base,C2-l7,11000,10987.753695430098,14.348052047443195,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Cilium,base,C2-l7,11500,11468.732665212083,14.501126232670433,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Cilium,base,C2-l7,12000,11965.412890314443,14.575035646113431,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Cilium,base,C2-l7,12500,12459.307070257439,14.682220007181797,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Cilium,base,C2-l7,13000,12999.18687391903,14.740657074818403,cores,yes,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Cilium,base,C2-l7,13500,13536.0,14.846635161425185,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Cilium,base,C2-l7,14000,14012.34745210056,14.944845548477574,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Cilium,base,C2-l7,14500,14493.299988802211,15.038609175130949,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Cilium,base,C2-l7,15000,14976.184771474998,15.104103547022802,cores,yes,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Cilium,base,C2-l7,15500,15448.330088363036,15.154754035339657,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Cilium,base,C2-l7,16000,15969.99924998125,15.218322874176177,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Cilium,base,C2-l7,16500,16514.499636113454,15.304267984094105,cores,yes,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Cilium,base,C2-l7,17000,16987.031639149547,15.347844763714667,cores,yes,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Cilium,base,C2-l7,17500,17485.602829235824,15.401080059565949,cores,yes,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Cilium,base,C2-l7,18000,18057.077310062294,15.446062205264623,cores,yes,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Cilium,base,C2-l7,18500,18492.554236903772,15.516601369851186,cores,no,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Cilium,base,C2-l7,19000,18891.672681166918,15.547290875603096,cores,yes,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Cilium,base,C2-l7,19500,19161.106851259072,15.595885041550146,cores,yes,no
+(a),L7 proxy path only,"host CPU, backend server (jet2)",Cilium,base,C2-l7,20000,19310.04089848579,15.565997126771974,cores,yes,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Cilium,base,C2-l7,100,102.18144167946015,0.29087310558274376,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Cilium,base,C2-l7,250,253.0090360370013,0.4664460542634299,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Cilium,base,C2-l7,500,482.10586470462175,0.6989750003582323,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Cilium,base,C2-l7,1000,991.6704478514907,1.2404054499024657,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Cilium,base,C2-l7,1500,1481.3233408548526,1.7805653626193592,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Cilium,base,C2-l7,2000,1986.122282761716,2.2816851881132676,cores,yes,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Cilium,base,C2-l7,2500,2455.8960319715015,2.8189462228271305,cores,yes,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Cilium,base,C2-l7,3000,2966.743000379209,3.3057953772646975,cores,yes,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Cilium,base,C2-l7,3500,3480.3241657642957,3.8260953343398145,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Cilium,base,C2-l7,4000,3985.810089861561,4.278246319463085,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Cilium,base,C2-l7,4500,4465.92341655557,4.841094632154205,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Cilium,base,C2-l7,5000,4933.021108058937,5.339662623603533,cores,yes,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Cilium,base,C2-l7,5500,5427.318252665551,5.809526341761866,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Cilium,base,C2-l7,6000,5976.654545454546,6.2851001639423565,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Cilium,base,C2-l7,6500,6477.6180554824,6.735010183088383,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Cilium,base,C2-l7,7000,6965.941845993507,7.087336532796705,cores,yes,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Cilium,base,C2-l7,7500,7510.210045662101,7.5360609812275055,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Cilium,base,C2-l7,8000,8030.629936619364,7.9454106217689695,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Cilium,base,C2-l7,8500,8485.874464109047,8.20660170556328,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Cilium,base,C2-l7,9000,8963.300684492637,8.489637756002113,cores,yes,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Cilium,base,C2-l7,9500,9442.169529291394,8.848915995508698,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Cilium,base,C2-l7,10000,9933.667083854818,9.103887181995802,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Cilium,base,C2-l7,10500,10492.829493087558,9.310149036575233,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Cilium,base,C2-l7,11000,10987.753695430098,9.462829465661677,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Cilium,base,C2-l7,11500,11468.732665212083,9.69510474918054,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Cilium,base,C2-l7,12000,11965.412890314443,9.8148450347099,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Cilium,base,C2-l7,12500,12459.307070257439,10.028260504050445,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Cilium,base,C2-l7,13000,12999.18687391903,10.022555689622132,cores,yes,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Cilium,base,C2-l7,13500,13536.0,10.186484711326804,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Cilium,base,C2-l7,14000,14012.34745210056,10.342445209236672,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Cilium,base,C2-l7,14500,14493.299988802211,10.433268230826918,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Cilium,base,C2-l7,15000,14976.184771474998,10.519871129540716,cores,yes,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Cilium,base,C2-l7,15500,15448.330088363036,10.729430070952109,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Cilium,base,C2-l7,16000,15969.99924998125,10.80714633670247,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Cilium,base,C2-l7,16500,16514.499636113454,10.840713007981966,cores,yes,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Cilium,base,C2-l7,17000,16987.031639149547,10.916527019920162,cores,yes,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Cilium,base,C2-l7,17500,17485.602829235824,10.972412641109903,cores,yes,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Cilium,base,C2-l7,18000,18057.077310062294,10.905048130949227,cores,yes,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Cilium,base,C2-l7,18500,18492.554236903772,10.921397738395592,cores,no,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Cilium,base,C2-l7,19000,18891.672681166918,10.85124432884109,cores,yes,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Cilium,base,C2-l7,19500,19161.106851259072,10.78338586117278,cores,yes,no
+(b),L7 proxy path only,"host CPU, frontend server (jet1)",Cilium,base,C2-l7,20000,19310.04089848579,10.663307654739375,cores,yes,no
+(c),L7 proxy path only,p50,Cilium,base,C2-l7,100,102.18144167946015,3.131,ms,no,no
+(c),L7 proxy path only,p50,Cilium,base,C2-l7,250,253.0090360370013,2.989,ms,no,no
+(c),L7 proxy path only,p50,Cilium,base,C2-l7,500,482.10586470462175,2.871,ms,no,no
+(c),L7 proxy path only,p50,Cilium,base,C2-l7,1000,991.6704478514907,2.881,ms,no,no
+(c),L7 proxy path only,p50,Cilium,base,C2-l7,1500,1481.3233408548526,2.859,ms,no,no
+(c),L7 proxy path only,p50,Cilium,base,C2-l7,2000,1986.122282761716,2.891,ms,yes,no
+(c),L7 proxy path only,p50,Cilium,base,C2-l7,2500,2455.8960319715015,2.931,ms,yes,no
+(c),L7 proxy path only,p50,Cilium,base,C2-l7,3000,2966.743000379209,3.0223333333333335,ms,yes,no
+(c),L7 proxy path only,p50,Cilium,base,C2-l7,3500,3480.3241657642957,3.095,ms,no,no
+(c),L7 proxy path only,p50,Cilium,base,C2-l7,4000,3985.810089861561,3.217,ms,no,no
+(c),L7 proxy path only,p50,Cilium,base,C2-l7,4500,4465.92341655557,3.315,ms,no,no
+(c),L7 proxy path only,p50,Cilium,base,C2-l7,5000,4933.021108058937,3.405,ms,yes,no
+(c),L7 proxy path only,p50,Cilium,base,C2-l7,5500,5427.318252665551,3.513,ms,no,no
+(c),L7 proxy path only,p50,Cilium,base,C2-l7,6000,5976.654545454546,3.781,ms,no,no
+(c),L7 proxy path only,p50,Cilium,base,C2-l7,6500,6477.6180554824,4.013,ms,no,no
+(c),L7 proxy path only,p50,Cilium,base,C2-l7,7000,6965.941845993507,4.419,ms,yes,no
+(c),L7 proxy path only,p50,Cilium,base,C2-l7,7500,7510.210045662101,4.791,ms,no,no
+(c),L7 proxy path only,p50,Cilium,base,C2-l7,8000,8030.629936619364,5.263,ms,no,no
+(c),L7 proxy path only,p50,Cilium,base,C2-l7,8500,8485.874464109047,6.027,ms,no,no
+(c),L7 proxy path only,p50,Cilium,base,C2-l7,9000,8963.300684492637,7.0776666666666666,ms,yes,no
+(c),L7 proxy path only,p50,Cilium,base,C2-l7,9500,9442.169529291394,7.547,ms,no,no
+(c),L7 proxy path only,p50,Cilium,base,C2-l7,10000,9933.667083854818,8.375,ms,no,no
+(c),L7 proxy path only,p50,Cilium,base,C2-l7,10500,10492.829493087558,9.695,ms,no,no
+(c),L7 proxy path only,p50,Cilium,base,C2-l7,11000,10987.753695430098,11.508333333333333,ms,no,no
+(c),L7 proxy path only,p50,Cilium,base,C2-l7,11500,11468.732665212083,12.127,ms,no,no
+(c),L7 proxy path only,p50,Cilium,base,C2-l7,12000,11965.412890314443,13.999,ms,no,no
+(c),L7 proxy path only,p50,Cilium,base,C2-l7,12500,12459.307070257439,15.207,ms,no,no
+(c),L7 proxy path only,p50,Cilium,base,C2-l7,13000,12999.18687391903,19.326999999999998,ms,yes,no
+(c),L7 proxy path only,p50,Cilium,base,C2-l7,13500,13536.0,20.127,ms,no,no
+(c),L7 proxy path only,p50,Cilium,base,C2-l7,14000,14012.34745210056,22.799,ms,no,no
+(c),L7 proxy path only,p50,Cilium,base,C2-l7,14500,14493.299988802211,25.295,ms,no,no
+(c),L7 proxy path only,p50,Cilium,base,C2-l7,15000,14976.184771474998,34.20166666666667,ms,yes,no
+(c),L7 proxy path only,p50,Cilium,base,C2-l7,15500,15448.330088363036,32.479,ms,no,no
+(c),L7 proxy path only,p50,Cilium,base,C2-l7,16000,15969.99924998125,41.343,ms,no,no
+(c),L7 proxy path only,p50,Cilium,base,C2-l7,16500,16514.499636113454,57.940333333333335,ms,yes,no
+(c),L7 proxy path only,p50,Cilium,base,C2-l7,17000,16987.031639149547,75.77499999999999,ms,yes,no
+(c),L7 proxy path only,p50,Cilium,base,C2-l7,17500,17485.602829235824,97.04433333333334,ms,yes,no
+(c),L7 proxy path only,p50,Cilium,base,C2-l7,18000,18057.077310062294,153.94033333333334,ms,yes,no
+(c),L7 proxy path only,p50,Cilium,base,C2-l7,18500,18492.554236903772,196.43633333333332,ms,no,no
+(c),L7 proxy path only,p50,Cilium,base,C2-l7,19000,18891.672681166918,281.42833333333334,ms,yes,no
+(c),L7 proxy path only,p50,Cilium,base,C2-l7,19500,19161.106851259072,383.999,ms,yes,no
+(c),L7 proxy path only,p50,Cilium,base,C2-l7,20000,19310.04089848579,515.4123333333333,ms,yes,yes
+(d),L7 proxy path only,p99,Cilium,base,C2-l7,100,102.18144167946015,4.487,ms,no,no
+(d),L7 proxy path only,p99,Cilium,base,C2-l7,250,253.0090360370013,4.211,ms,no,no
+(d),L7 proxy path only,p99,Cilium,base,C2-l7,500,482.10586470462175,4.093,ms,no,no
+(d),L7 proxy path only,p99,Cilium,base,C2-l7,1000,991.6704478514907,4.327,ms,no,no
+(d),L7 proxy path only,p99,Cilium,base,C2-l7,1500,1481.3233408548526,4.223,ms,no,no
+(d),L7 proxy path only,p99,Cilium,base,C2-l7,2000,1986.122282761716,4.407,ms,yes,no
+(d),L7 proxy path only,p99,Cilium,base,C2-l7,2500,2455.8960319715015,4.499,ms,yes,no
+(d),L7 proxy path only,p99,Cilium,base,C2-l7,3000,2966.743000379209,4.877666666666667,ms,yes,no
+(d),L7 proxy path only,p99,Cilium,base,C2-l7,3500,3480.3241657642957,5.087,ms,no,no
+(d),L7 proxy path only,p99,Cilium,base,C2-l7,4000,3985.810089861561,6.099,ms,no,no
+(d),L7 proxy path only,p99,Cilium,base,C2-l7,4500,4465.92341655557,6.779,ms,no,no
+(d),L7 proxy path only,p99,Cilium,base,C2-l7,5000,4933.021108058937,7.429666666666667,ms,yes,no
+(d),L7 proxy path only,p99,Cilium,base,C2-l7,5500,5427.318252665551,8.535,ms,no,no
+(d),L7 proxy path only,p99,Cilium,base,C2-l7,6000,5976.654545454546,9.399,ms,no,no
+(d),L7 proxy path only,p99,Cilium,base,C2-l7,6500,6477.6180554824,9.991,ms,no,no
+(d),L7 proxy path only,p99,Cilium,base,C2-l7,7000,6965.941845993507,14.780333333333333,ms,yes,no
+(d),L7 proxy path only,p99,Cilium,base,C2-l7,7500,7510.210045662101,15.943,ms,no,no
+(d),L7 proxy path only,p99,Cilium,base,C2-l7,8000,8030.629936619364,16.415,ms,no,no
+(d),L7 proxy path only,p99,Cilium,base,C2-l7,8500,8485.874464109047,21.519,ms,no,no
+(d),L7 proxy path only,p99,Cilium,base,C2-l7,9000,8963.300684492637,26.14833333333333,ms,yes,no
+(d),L7 proxy path only,p99,Cilium,base,C2-l7,9500,9442.169529291394,31.007,ms,no,no
+(d),L7 proxy path only,p99,Cilium,base,C2-l7,10000,9933.667083854818,32.495,ms,no,no
+(d),L7 proxy path only,p99,Cilium,base,C2-l7,10500,10492.829493087558,38.175,ms,no,no
+(d),L7 proxy path only,p99,Cilium,base,C2-l7,11000,10987.753695430098,44.297666666666665,ms,no,no
+(d),L7 proxy path only,p99,Cilium,base,C2-l7,11500,11468.732665212083,46.751,ms,no,no
+(d),L7 proxy path only,p99,Cilium,base,C2-l7,12000,11965.412890314443,57.951,ms,no,no
+(d),L7 proxy path only,p99,Cilium,base,C2-l7,12500,12459.307070257439,60.031,ms,no,no
+(d),L7 proxy path only,p99,Cilium,base,C2-l7,13000,12999.18687391903,74.34566666666667,ms,yes,no
+(d),L7 proxy path only,p99,Cilium,base,C2-l7,13500,13536.0,73.151,ms,no,no
+(d),L7 proxy path only,p99,Cilium,base,C2-l7,14000,14012.34745210056,84.927,ms,no,no
+(d),L7 proxy path only,p99,Cilium,base,C2-l7,14500,14493.299988802211,100.287,ms,no,no
+(d),L7 proxy path only,p99,Cilium,base,C2-l7,15000,14976.184771474998,136.68166666666664,ms,yes,no
+(d),L7 proxy path only,p99,Cilium,base,C2-l7,15500,15448.330088363036,132.223,ms,no,no
+(d),L7 proxy path only,p99,Cilium,base,C2-l7,16000,15969.99924998125,158.463,ms,no,no
+(d),L7 proxy path only,p99,Cilium,base,C2-l7,16500,16514.499636113454,246.783,ms,yes,no
+(d),L7 proxy path only,p99,Cilium,base,C2-l7,17000,16987.031639149547,333.4816666666666,ms,yes,no
+(d),L7 proxy path only,p99,Cilium,base,C2-l7,17500,17485.602829235824,423.167,ms,yes,no
+(d),L7 proxy path only,p99,Cilium,base,C2-l7,18000,18057.077310062294,674.9856666666666,ms,yes,no
+(d),L7 proxy path only,p99,Cilium,base,C2-l7,18500,18492.554236903772,870.7403333333333,ms,no,no
+(d),L7 proxy path only,p99,Cilium,base,C2-l7,19000,18891.672681166918,1378.6443333333334,ms,yes,yes
+(e),Every supported policy,"host CPU, backend server (jet2)",Linkerd,all,L2all-all,100,102.18144167946015,0.7464345942844974,cores,no,no
+(e),Every supported policy,"host CPU, backend server (jet2)",Linkerd,all,L2all-all,250,253.0090360370013,1.2528652881394755,cores,no,no
+(e),Every supported policy,"host CPU, backend server (jet2)",Linkerd,all,L2all-all,500,481.6504961129714,2.062833204181531,cores,no,no
+(e),Every supported policy,"host CPU, backend server (jet2)",Linkerd,all,L2all-all,1000,989.9770904925542,3.9930532445938485,cores,no,no
+(e),Every supported policy,"host CPU, backend server (jet2)",Linkerd,all,L2all-all,1500,1482.5183676903425,5.837528338758375,cores,no,no
+(e),Every supported policy,"host CPU, backend server (jet2)",Linkerd,all,L2all-all,2000,1986.786450236181,7.572319261809661,cores,no,no
+(e),Every supported policy,"host CPU, backend server (jet2)",Linkerd,all,L2all-all,2500,2453.0610563860605,8.98465292059503,cores,no,no
+(e),Every supported policy,"host CPU, backend server (jet2)",Linkerd,all,L2all-all,3000,2962.6288441844795,10.037724960248793,cores,no,no
+(e),Every supported policy,"host CPU, backend server (jet2)",Linkerd,all,L2all-all,3500,3472.690720497854,11.044984250099231,cores,no,no
+(e),Every supported policy,"host CPU, backend server (jet2)",Linkerd,all,L2all-all,4000,3983.846852614402,11.68793328562171,cores,no,no
+(e),Every supported policy,"host CPU, backend server (jet2)",Linkerd,all,L2all-all,4500,4465.532321419462,12.33124369062375,cores,no,no
+(e),Every supported policy,"host CPU, backend server (jet2)",Linkerd,all,L2all-all,5000,4931.7502045241135,12.862633173785019,cores,no,no
+(e),Every supported policy,"host CPU, backend server (jet2)",Linkerd,all,L2all-all,5500,5423.813297179028,13.179727043952488,cores,no,no
+(e),Every supported policy,"host CPU, backend server (jet2)",Linkerd,all,L2all-all,6000,5980.510324171952,13.420340092149871,cores,no,no
+(e),Every supported policy,"host CPU, backend server (jet2)",Linkerd,all,L2all-all,6500,6477.938476390031,13.765685125807565,cores,no,no
+(e),Every supported policy,"host CPU, backend server (jet2)",Linkerd,all,L2all-all,7000,6963.539689981954,13.960505611262214,cores,no,no
+(e),Every supported policy,"host CPU, backend server (jet2)",Linkerd,all,L2all-all,7500,7511.609814476361,14.306312487764819,cores,no,no
+(e),Every supported policy,"host CPU, backend server (jet2)",Linkerd,all,L2all-all,8000,8026.105093949045,14.53231874372869,cores,no,no
+(e),Every supported policy,"host CPU, backend server (jet2)",Linkerd,all,L2all-all,8500,8493.58721437726,14.750470477147834,cores,no,no
+(e),Every supported policy,"host CPU, backend server (jet2)",Linkerd,all,L2all-all,9000,8967.266997036095,14.908939604351744,cores,no,no
+(e),Every supported policy,"host CPU, backend server (jet2)",Linkerd,all,L2all-all,9500,9443.619523669511,15.057076466783428,cores,no,no
+(e),Every supported policy,"host CPU, backend server (jet2)",Linkerd,all,L2all-all,10000,9950.305528970035,15.176458169911813,cores,no,no
+(e),Every supported policy,"host CPU, backend server (jet2)",Linkerd,all,L2all-all,10500,10469.062980030722,15.263190791649228,cores,no,no
+(e),Every supported policy,"host CPU, backend server (jet2)",Linkerd,all,L2all-all,11000,10975.783218163217,15.303991349981851,cores,no,no
+(e),Every supported policy,"host CPU, backend server (jet2)",Linkerd,all,L2all-all,11500,11473.438374459118,15.36353154701053,cores,no,no
+(e),Every supported policy,"host CPU, backend server (jet2)",Linkerd,all,L2all-all,12000,11962.691358024691,15.393823691312273,cores,no,no
+(e),Every supported policy,"host CPU, backend server (jet2)",Linkerd,all,L2all-all,12500,12444.765932190816,15.439853390026732,cores,no,no
+(e),Every supported policy,"host CPU, backend server (jet2)",Linkerd,all,L2all-all,13000,13040.521127458263,15.50183541718196,cores,no,no
+(e),Every supported policy,"host CPU, backend server (jet2)",Linkerd,all,L2all-all,13500,13345.693485576265,15.552727212825678,cores,no,no
+(e),Every supported policy,"host CPU, backend server (jet2)",Linkerd,all,L2all-all,14000,13505.95659573411,15.543993969058349,cores,no,no
+(f),Every supported policy,"host CPU, frontend server (jet1)",Linkerd,all,L2all-all,100,102.18144167946015,0.34582531657031956,cores,no,no
+(f),Every supported policy,"host CPU, frontend server (jet1)",Linkerd,all,L2all-all,250,253.0090360370013,0.6147040890853857,cores,no,no
+(f),Every supported policy,"host CPU, frontend server (jet1)",Linkerd,all,L2all-all,500,481.6504961129714,0.9917136417356299,cores,no,no
+(f),Every supported policy,"host CPU, frontend server (jet1)",Linkerd,all,L2all-all,1000,989.9770904925542,1.8884083750941676,cores,no,no
+(f),Every supported policy,"host CPU, frontend server (jet1)",Linkerd,all,L2all-all,1500,1482.5183676903425,2.7920222484415373,cores,no,no
+(f),Every supported policy,"host CPU, frontend server (jet1)",Linkerd,all,L2all-all,2000,1986.786450236181,3.646363554288575,cores,no,no
+(f),Every supported policy,"host CPU, frontend server (jet1)",Linkerd,all,L2all-all,2500,2453.0610563860605,4.564969622964231,cores,no,no
+(f),Every supported policy,"host CPU, frontend server (jet1)",Linkerd,all,L2all-all,3000,2962.6288441844795,5.445472679996487,cores,no,no
+(f),Every supported policy,"host CPU, frontend server (jet1)",Linkerd,all,L2all-all,3500,3472.690720497854,6.34376262885101,cores,no,no
+(f),Every supported policy,"host CPU, frontend server (jet1)",Linkerd,all,L2all-all,4000,3983.846852614402,7.226769247875723,cores,no,no
+(f),Every supported policy,"host CPU, frontend server (jet1)",Linkerd,all,L2all-all,4500,4465.532321419462,8.136892319964092,cores,no,no
+(f),Every supported policy,"host CPU, frontend server (jet1)",Linkerd,all,L2all-all,5000,4931.7502045241135,8.956116690865654,cores,no,no
+(f),Every supported policy,"host CPU, frontend server (jet1)",Linkerd,all,L2all-all,5500,5423.813297179028,9.656053187456552,cores,no,no
+(f),Every supported policy,"host CPU, frontend server (jet1)",Linkerd,all,L2all-all,6000,5980.510324171952,10.22602037010229,cores,no,no
+(f),Every supported policy,"host CPU, frontend server (jet1)",Linkerd,all,L2all-all,6500,6477.938476390031,10.834802306030198,cores,no,no
+(f),Every supported policy,"host CPU, frontend server (jet1)",Linkerd,all,L2all-all,7000,6963.539689981954,11.101803839047728,cores,no,no
+(f),Every supported policy,"host CPU, frontend server (jet1)",Linkerd,all,L2all-all,7500,7511.609814476361,11.663258678077552,cores,no,no
+(f),Every supported policy,"host CPU, frontend server (jet1)",Linkerd,all,L2all-all,8000,8026.105093949045,11.938907369843756,cores,no,no
+(f),Every supported policy,"host CPU, frontend server (jet1)",Linkerd,all,L2all-all,8500,8493.58721437726,12.26667464687599,cores,no,no
+(f),Every supported policy,"host CPU, frontend server (jet1)",Linkerd,all,L2all-all,9000,8967.266997036095,12.522906372997111,cores,no,no
+(f),Every supported policy,"host CPU, frontend server (jet1)",Linkerd,all,L2all-all,9500,9443.619523669511,12.700705081924513,cores,no,no
+(f),Every supported policy,"host CPU, frontend server (jet1)",Linkerd,all,L2all-all,10000,9950.305528970035,12.895554237554977,cores,no,no
+(f),Every supported policy,"host CPU, frontend server (jet1)",Linkerd,all,L2all-all,10500,10469.062980030722,13.058053601439232,cores,no,no
+(f),Every supported policy,"host CPU, frontend server (jet1)",Linkerd,all,L2all-all,11000,10975.783218163217,13.115551820645988,cores,no,no
+(f),Every supported policy,"host CPU, frontend server (jet1)",Linkerd,all,L2all-all,11500,11473.438374459118,13.222133158909793,cores,no,no
+(f),Every supported policy,"host CPU, frontend server (jet1)",Linkerd,all,L2all-all,12000,11962.691358024691,13.252433952226298,cores,no,no
+(f),Every supported policy,"host CPU, frontend server (jet1)",Linkerd,all,L2all-all,12500,12444.765932190816,13.277436050902748,cores,no,no
+(f),Every supported policy,"host CPU, frontend server (jet1)",Linkerd,all,L2all-all,13000,13040.521127458263,13.311609613394173,cores,no,no
+(f),Every supported policy,"host CPU, frontend server (jet1)",Linkerd,all,L2all-all,13500,13345.693485576265,13.179293900697758,cores,no,no
+(f),Every supported policy,"host CPU, frontend server (jet1)",Linkerd,all,L2all-all,14000,13505.95659573411,13.198627543620747,cores,no,no
+(g),Every supported policy,p50,Linkerd,all,L2all-all,100,102.18144167946015,4.427,ms,no,no
+(g),Every supported policy,p50,Linkerd,all,L2all-all,250,253.0090360370013,4.115,ms,no,no
+(g),Every supported policy,p50,Linkerd,all,L2all-all,500,481.6504961129714,4.107,ms,no,no
+(g),Every supported policy,p50,Linkerd,all,L2all-all,1000,989.9770904925542,4.279,ms,no,no
+(g),Every supported policy,p50,Linkerd,all,L2all-all,1500,1482.5183676903425,4.292333333333333,ms,no,no
+(g),Every supported policy,p50,Linkerd,all,L2all-all,2000,1986.786450236181,4.4110000000000005,ms,no,no
+(g),Every supported policy,p50,Linkerd,all,L2all-all,2500,2453.0610563860605,4.643,ms,no,no
+(g),Every supported policy,p50,Linkerd,all,L2all-all,3000,2962.6288441844795,4.9270000000000005,ms,no,no
+(g),Every supported policy,p50,Linkerd,all,L2all-all,3500,3472.690720497854,5.235,ms,no,no
+(g),Every supported policy,p50,Linkerd,all,L2all-all,4000,3983.846852614402,5.661666666666666,ms,no,no
+(g),Every supported policy,p50,Linkerd,all,L2all-all,4500,4465.532321419462,6.2043333333333335,ms,no,no
+(g),Every supported policy,p50,Linkerd,all,L2all-all,5000,4931.7502045241135,6.831,ms,no,no
+(g),Every supported policy,p50,Linkerd,all,L2all-all,5500,5423.813297179028,7.665666666666667,ms,no,no
+(g),Every supported policy,p50,Linkerd,all,L2all-all,6000,5980.510324171952,8.823,ms,no,no
+(g),Every supported policy,p50,Linkerd,all,L2all-all,6500,6477.938476390031,9.993666666666668,ms,no,no
+(g),Every supported policy,p50,Linkerd,all,L2all-all,7000,6963.539689981954,11.767000000000001,ms,no,no
+(g),Every supported policy,p50,Linkerd,all,L2all-all,7500,7511.609814476361,13.900333333333334,ms,no,no
+(g),Every supported policy,p50,Linkerd,all,L2all-all,8000,8026.105093949045,16.303,ms,no,no
+(g),Every supported policy,p50,Linkerd,all,L2all-all,8500,8493.58721437726,19.273666666666667,ms,no,no
+(g),Every supported policy,p50,Linkerd,all,L2all-all,9000,8967.266997036095,23.055000000000003,ms,no,no
+(g),Every supported policy,p50,Linkerd,all,L2all-all,9500,9443.619523669511,27.78033333333333,ms,no,no
+(g),Every supported policy,p50,Linkerd,all,L2all-all,10000,9950.305528970035,34.37766666666667,ms,no,no
+(g),Every supported policy,p50,Linkerd,all,L2all-all,10500,10469.062980030722,44.084333333333326,ms,no,no
+(g),Every supported policy,p50,Linkerd,all,L2all-all,11000,10975.783218163217,56.863,ms,no,no
+(g),Every supported policy,p50,Linkerd,all,L2all-all,11500,11473.438374459118,73.407,ms,no,no
+(g),Every supported policy,p50,Linkerd,all,L2all-all,12000,11962.691358024691,103.01766666666667,ms,no,no
+(g),Every supported policy,p50,Linkerd,all,L2all-all,12500,12444.765932190816,154.28166666666667,ms,no,no
+(g),Every supported policy,p50,Linkerd,all,L2all-all,13000,13040.521127458263,220.79899999999998,ms,no,no
+(g),Every supported policy,p50,Linkerd,all,L2all-all,13500,13345.693485576265,388.5216666666667,ms,no,no
+(g),Every supported policy,p50,Linkerd,all,L2all-all,14000,13505.95659573411,600.2336666666666,ms,no,yes
+(h),Every supported policy,p99,Linkerd,all,L2all-all,100,102.18144167946015,6.115,ms,no,no
+(h),Every supported policy,p99,Linkerd,all,L2all-all,250,253.0090360370013,5.799,ms,no,no
+(h),Every supported policy,p99,Linkerd,all,L2all-all,500,481.6504961129714,5.867,ms,no,no
+(h),Every supported policy,p99,Linkerd,all,L2all-all,1000,989.9770904925542,6.931,ms,no,no
+(h),Every supported policy,p99,Linkerd,all,L2all-all,1500,1482.5183676903425,7.011,ms,no,no
+(h),Every supported policy,p99,Linkerd,all,L2all-all,2000,1986.786450236181,7.253666666666667,ms,no,no
+(h),Every supported policy,p99,Linkerd,all,L2all-all,2500,2453.0610563860605,8.908333333333333,ms,no,no
+(h),Every supported policy,p99,Linkerd,all,L2all-all,3000,2962.6288441844795,9.865666666666668,ms,no,no
+(h),Every supported policy,p99,Linkerd,all,L2all-all,3500,3472.690720497854,10.716333333333333,ms,no,no
+(h),Every supported policy,p99,Linkerd,all,L2all-all,4000,3983.846852614402,12.908333333333333,ms,no,no
+(h),Every supported policy,p99,Linkerd,all,L2all-all,4500,4465.532321419462,14.591,ms,no,no
+(h),Every supported policy,p99,Linkerd,all,L2all-all,5000,4931.7502045241135,15.703000000000001,ms,no,no
+(h),Every supported policy,p99,Linkerd,all,L2all-all,5500,5423.813297179028,18.991,ms,no,no
+(h),Every supported policy,p99,Linkerd,all,L2all-all,6000,5980.510324171952,24.255,ms,no,no
+(h),Every supported policy,p99,Linkerd,all,L2all-all,6500,6477.938476390031,25.83366666666667,ms,no,no
+(h),Every supported policy,p99,Linkerd,all,L2all-all,7000,6963.539689981954,34.82566666666667,ms,no,no
+(h),Every supported policy,p99,Linkerd,all,L2all-all,7500,7511.609814476361,38.50566666666666,ms,no,no
+(h),Every supported policy,p99,Linkerd,all,L2all-all,8000,8026.105093949045,48.574999999999996,ms,no,no
+(h),Every supported policy,p99,Linkerd,all,L2all-all,8500,8493.58721437726,54.975,ms,no,no
+(h),Every supported policy,p99,Linkerd,all,L2all-all,9000,8967.266997036095,67.30566666666667,ms,no,no
+(h),Every supported policy,p99,Linkerd,all,L2all-all,9500,9443.619523669511,82.02566666666667,ms,no,no
+(h),Every supported policy,p99,Linkerd,all,L2all-all,10000,9950.305528970035,103.33766666666666,ms,no,no
+(h),Every supported policy,p99,Linkerd,all,L2all-all,10500,10469.062980030722,135.97766666666666,ms,no,no
+(h),Every supported policy,p99,Linkerd,all,L2all-all,11000,10975.783218163217,210.08966666666666,ms,no,no
+(h),Every supported policy,p99,Linkerd,all,L2all-all,11500,11473.438374459118,255.487,ms,no,no
+(h),Every supported policy,p99,Linkerd,all,L2all-all,12000,11962.691358024691,362.9216666666666,ms,no,no
+(h),Every supported policy,p99,Linkerd,all,L2all-all,12500,12444.765932190816,537.9403333333333,ms,no,no
+(h),Every supported policy,p99,Linkerd,all,L2all-all,13000,13040.521127458263,773.8016666666667,ms,no,no
+(h),Every supported policy,p99,Linkerd,all,L2all-all,13500,13345.693485576265,1588.223,ms,no,yes
+(e),Every supported policy,"host CPU, backend server (jet2)",Istio sidecar,all,I2all-all,100,102.13432351200854,0.7218697049399236,cores,no,no
+(e),Every supported policy,"host CPU, backend server (jet2)",Istio sidecar,all,I2all-all,250,253.0090360370013,1.3155615991656493,cores,no,no
+(e),Every supported policy,"host CPU, backend server (jet2)",Istio sidecar,all,I2all-all,500,482.43626652514365,2.085370417010771,cores,no,no
+(e),Every supported policy,"host CPU, backend server (jet2)",Istio sidecar,all,I2all-all,1000,991.3161692088376,4.0699513364682325,cores,no,no
+(e),Every supported policy,"host CPU, backend server (jet2)",Istio sidecar,all,I2all-all,1500,1482.372501182801,5.964115257204597,cores,no,no
+(e),Every supported policy,"host CPU, backend server (jet2)",Istio sidecar,all,I2all-all,2000,1986.4220174790419,7.690315801074175,cores,no,no
+(e),Every supported policy,"host CPU, backend server (jet2)",Istio sidecar,all,I2all-all,2500,2456.5310466207516,9.276864588224209,cores,no,no
+(e),Every supported policy,"host CPU, backend server (jet2)",Istio sidecar,all,I2all-all,3000,2970.1961939187654,10.342451692760427,cores,no,no
+(e),Every supported policy,"host CPU, backend server (jet2)",Istio sidecar,all,I2all-all,3500,3472.5185906650668,11.538160547322525,cores,no,no
+(e),Every supported policy,"host CPU, backend server (jet2)",Istio sidecar,all,I2all-all,4000,3986.2744572284273,11.938464665897941,cores,no,no
+(e),Every supported policy,"host CPU, backend server (jet2)",Istio sidecar,all,I2all-all,4500,4467.378752427554,12.517350829403842,cores,no,no
+(e),Every supported policy,"host CPU, backend server (jet2)",Istio sidecar,all,I2all-all,5000,4934.886836106683,13.137763723743596,cores,no,no
+(e),Every supported policy,"host CPU, backend server (jet2)",Istio sidecar,all,I2all-all,5500,5422.45504533918,13.425283127392179,cores,no,no
+(e),Every supported policy,"host CPU, backend server (jet2)",Istio sidecar,all,I2all-all,6000,5970.254545454545,13.827036703657,cores,no,no
+(e),Every supported policy,"host CPU, backend server (jet2)",Istio sidecar,all,I2all-all,6500,6478.40337970719,14.144406156533453,cores,no,no
+(e),Every supported policy,"host CPU, backend server (jet2)",Istio sidecar,all,I2all-all,7000,6967.483969448155,14.317269445040305,cores,no,no
+(e),Every supported policy,"host CPU, backend server (jet2)",Istio sidecar,all,I2all-all,7500,7510.352310732302,14.663977231347063,cores,no,no
+(e),Every supported policy,"host CPU, backend server (jet2)",Istio sidecar,all,I2all-all,8000,8025.554260773864,14.885369093700513,cores,no,no
+(e),Every supported policy,"host CPU, backend server (jet2)",Istio sidecar,all,I2all-all,8500,8489.37184283325,15.06834613151244,cores,no,no
+(e),Every supported policy,"host CPU, backend server (jet2)",Istio sidecar,all,I2all-all,9000,8990.777296295424,15.172733429526836,cores,no,no
+(e),Every supported policy,"host CPU, backend server (jet2)",Istio sidecar,all,I2all-all,9500,9446.278695735526,15.288858436210115,cores,no,no
+(e),Every supported policy,"host CPU, backend server (jet2)",Istio sidecar,all,I2all-all,10000,9945.152028270633,15.372439822014655,cores,no,no
+(e),Every supported policy,"host CPU, backend server (jet2)",Istio sidecar,all,I2all-all,10500,10422.473195805991,15.454058392534364,cores,no,no
+(e),Every supported policy,"host CPU, backend server (jet2)",Istio sidecar,all,I2all-all,11000,10690.223879678519,15.518414029913222,cores,no,no
+(e),Every supported policy,"host CPU, backend server (jet2)",Istio sidecar,all,I2all-all,11500,10769.023220831239,15.53919130670373,cores,yes,no
+(f),Every supported policy,"host CPU, frontend server (jet1)",Istio sidecar,all,I2all-all,100,102.13432351200854,0.36892101860828824,cores,no,no
+(f),Every supported policy,"host CPU, frontend server (jet1)",Istio sidecar,all,I2all-all,250,253.0090360370013,0.6592112949806366,cores,no,no
+(f),Every supported policy,"host CPU, frontend server (jet1)",Istio sidecar,all,I2all-all,500,482.43626652514365,1.0553241903330242,cores,no,no
+(f),Every supported policy,"host CPU, frontend server (jet1)",Istio sidecar,all,I2all-all,1000,991.3161692088376,2.058145214937801,cores,no,no
+(f),Every supported policy,"host CPU, frontend server (jet1)",Istio sidecar,all,I2all-all,1500,1482.372501182801,3.0318310435562332,cores,no,no
+(f),Every supported policy,"host CPU, frontend server (jet1)",Istio sidecar,all,I2all-all,2000,1986.4220174790419,3.9611308691786267,cores,no,no
+(f),Every supported policy,"host CPU, frontend server (jet1)",Istio sidecar,all,I2all-all,2500,2456.5310466207516,4.931657325943927,cores,no,no
+(f),Every supported policy,"host CPU, frontend server (jet1)",Istio sidecar,all,I2all-all,3000,2970.1961939187654,5.856948453981168,cores,no,no
+(f),Every supported policy,"host CPU, frontend server (jet1)",Istio sidecar,all,I2all-all,3500,3472.5185906650668,6.882515142281469,cores,no,no
+(f),Every supported policy,"host CPU, frontend server (jet1)",Istio sidecar,all,I2all-all,4000,3986.2744572284273,7.666156474859378,cores,no,no
+(f),Every supported policy,"host CPU, frontend server (jet1)",Istio sidecar,all,I2all-all,4500,4467.378752427554,8.536653540764457,cores,no,no
+(f),Every supported policy,"host CPU, frontend server (jet1)",Istio sidecar,all,I2all-all,5000,4934.886836106683,9.387540492981032,cores,no,no
+(f),Every supported policy,"host CPU, frontend server (jet1)",Istio sidecar,all,I2all-all,5500,5422.45504533918,10.076890250427454,cores,no,no
+(f),Every supported policy,"host CPU, frontend server (jet1)",Istio sidecar,all,I2all-all,6000,5970.254545454545,10.646608462092672,cores,no,no
+(f),Every supported policy,"host CPU, frontend server (jet1)",Istio sidecar,all,I2all-all,6500,6478.40337970719,11.075050301067321,cores,no,no
+(f),Every supported policy,"host CPU, frontend server (jet1)",Istio sidecar,all,I2all-all,7000,6967.483969448155,11.223844758985864,cores,no,no
+(f),Every supported policy,"host CPU, frontend server (jet1)",Istio sidecar,all,I2all-all,7500,7510.352310732302,11.594024338196366,cores,no,no
+(f),Every supported policy,"host CPU, frontend server (jet1)",Istio sidecar,all,I2all-all,8000,8025.554260773864,11.801906799156813,cores,no,no
+(f),Every supported policy,"host CPU, frontend server (jet1)",Istio sidecar,all,I2all-all,8500,8489.37184283325,11.992448832894622,cores,no,no
+(f),Every supported policy,"host CPU, frontend server (jet1)",Istio sidecar,all,I2all-all,9000,8990.777296295424,12.141677882279225,cores,no,no
+(f),Every supported policy,"host CPU, frontend server (jet1)",Istio sidecar,all,I2all-all,9500,9446.278695735526,12.22042307888335,cores,no,no
+(f),Every supported policy,"host CPU, frontend server (jet1)",Istio sidecar,all,I2all-all,10000,9945.152028270633,12.206987431617542,cores,no,no
+(f),Every supported policy,"host CPU, frontend server (jet1)",Istio sidecar,all,I2all-all,10500,10422.473195805991,12.122367871140606,cores,no,no
+(f),Every supported policy,"host CPU, frontend server (jet1)",Istio sidecar,all,I2all-all,11000,10690.223879678519,11.851280488621939,cores,no,no
+(f),Every supported policy,"host CPU, frontend server (jet1)",Istio sidecar,all,I2all-all,11500,10769.023220831239,11.326836345423239,cores,yes,no
+(g),Every supported policy,p50,Istio sidecar,all,I2all-all,100,102.13432351200854,5.927,ms,no,no
+(g),Every supported policy,p50,Istio sidecar,all,I2all-all,250,253.0090360370013,5.575,ms,no,no
+(g),Every supported policy,p50,Istio sidecar,all,I2all-all,500,482.43626652514365,5.475,ms,no,no
+(g),Every supported policy,p50,Istio sidecar,all,I2all-all,1000,991.3161692088376,6.075,ms,no,no
+(g),Every supported policy,p50,Istio sidecar,all,I2all-all,1500,1482.372501182801,6.123,ms,no,no
+(g),Every supported policy,p50,Istio sidecar,all,I2all-all,2000,1986.4220174790419,6.483,ms,no,no
+(g),Every supported policy,p50,Istio sidecar,all,I2all-all,2500,2456.5310466207516,6.819,ms,no,no
+(g),Every supported policy,p50,Istio sidecar,all,I2all-all,3000,2970.1961939187654,7.416333333333334,ms,no,no
+(g),Every supported policy,p50,Istio sidecar,all,I2all-all,3500,3472.5185906650668,7.927,ms,no,no
+(g),Every supported policy,p50,Istio sidecar,all,I2all-all,4000,3986.2744572284273,8.871,ms,no,no
+(g),Every supported policy,p50,Istio sidecar,all,I2all-all,4500,4467.378752427554,9.951,ms,no,no
+(g),Every supported policy,p50,Istio sidecar,all,I2all-all,5000,4934.886836106683,11.263,ms,no,no
+(g),Every supported policy,p50,Istio sidecar,all,I2all-all,5500,5422.45504533918,12.807,ms,no,no
+(g),Every supported policy,p50,Istio sidecar,all,I2all-all,6000,5970.254545454545,15.815,ms,no,no
+(g),Every supported policy,p50,Istio sidecar,all,I2all-all,6500,6478.40337970719,19.599,ms,no,no
+(g),Every supported policy,p50,Istio sidecar,all,I2all-all,7000,6967.483969448155,23.199,ms,no,no
+(g),Every supported policy,p50,Istio sidecar,all,I2all-all,7500,7510.352310732302,29.935,ms,no,no
+(g),Every supported policy,p50,Istio sidecar,all,I2all-all,8000,8025.554260773864,39.647,ms,no,no
+(g),Every supported policy,p50,Istio sidecar,all,I2all-all,8500,8489.37184283325,51.583,ms,no,no
+(g),Every supported policy,p50,Istio sidecar,all,I2all-all,9000,8990.777296295424,66.92166666666667,ms,no,no
+(g),Every supported policy,p50,Istio sidecar,all,I2all-all,9500,9446.278695735526,91.02833333333335,ms,no,no
+(g),Every supported policy,p50,Istio sidecar,all,I2all-all,10000,9945.152028270633,140.30833333333334,ms,no,no
+(g),Every supported policy,p50,Istio sidecar,all,I2all-all,10500,10422.473195805991,235.34833333333336,ms,no,no
+(g),Every supported policy,p50,Istio sidecar,all,I2all-all,11000,10690.223879678519,440.7456666666667,ms,no,no
+(g),Every supported policy,p50,Istio sidecar,all,I2all-all,11500,10769.023220831239,857.855,ms,yes,yes
+(h),Every supported policy,p99,Istio sidecar,all,I2all-all,100,102.13432351200854,8.511,ms,no,no
+(h),Every supported policy,p99,Istio sidecar,all,I2all-all,250,253.0090360370013,8.263,ms,no,no
+(h),Every supported policy,p99,Istio sidecar,all,I2all-all,500,482.43626652514365,8.303,ms,no,no
+(h),Every supported policy,p99,Istio sidecar,all,I2all-all,1000,991.3161692088376,10.383,ms,no,no
+(h),Every supported policy,p99,Istio sidecar,all,I2all-all,1500,1482.372501182801,10.839,ms,no,no
+(h),Every supported policy,p99,Istio sidecar,all,I2all-all,2000,1986.4220174790419,11.175,ms,no,no
+(h),Every supported policy,p99,Istio sidecar,all,I2all-all,2500,2456.5310466207516,12.791,ms,no,no
+(h),Every supported policy,p99,Istio sidecar,all,I2all-all,3000,2970.1961939187654,14.745666666666667,ms,no,no
+(h),Every supported policy,p99,Istio sidecar,all,I2all-all,3500,3472.5185906650668,15.983,ms,no,no
+(h),Every supported policy,p99,Istio sidecar,all,I2all-all,4000,3986.2744572284273,21.279,ms,no,no
+(h),Every supported policy,p99,Istio sidecar,all,I2all-all,4500,4467.378752427554,27.599,ms,no,no
+(h),Every supported policy,p99,Istio sidecar,all,I2all-all,5000,4934.886836106683,27.17233333333333,ms,no,no
+(h),Every supported policy,p99,Istio sidecar,all,I2all-all,5500,5422.45504533918,34.367,ms,no,no
+(h),Every supported policy,p99,Istio sidecar,all,I2all-all,6000,5970.254545454545,44.479,ms,no,no
+(h),Every supported policy,p99,Istio sidecar,all,I2all-all,6500,6478.40337970719,58.335,ms,no,no
+(h),Every supported policy,p99,Istio sidecar,all,I2all-all,7000,6967.483969448155,72.319,ms,no,no
+(h),Every supported policy,p99,Istio sidecar,all,I2all-all,7500,7510.352310732302,89.023,ms,no,no
+(h),Every supported policy,p99,Istio sidecar,all,I2all-all,8000,8025.554260773864,126.527,ms,no,no
+(h),Every supported policy,p99,Istio sidecar,all,I2all-all,8500,8489.37184283325,178.303,ms,no,no
+(h),Every supported policy,p99,Istio sidecar,all,I2all-all,9000,8990.777296295424,293.503,ms,no,no
+(h),Every supported policy,p99,Istio sidecar,all,I2all-all,9500,9446.278695735526,424.703,ms,no,no
+(h),Every supported policy,p99,Istio sidecar,all,I2all-all,10000,9945.152028270633,623.359,ms,no,no
+(h),Every supported policy,p99,Istio sidecar,all,I2all-all,10500,10422.473195805991,1049.087,ms,no,yes
+(e),Every supported policy,"host CPU, backend server (jet2)",Istio ambient,all,A2all-all,100,102.03863044021561,0.7175020460704379,cores,no,no
+(e),Every supported policy,"host CPU, backend server (jet2)",Istio ambient,all,A2all-all,250,253.0090360370013,1.2869611071272424,cores,no,no
+(e),Every supported policy,"host CPU, backend server (jet2)",Istio ambient,all,A2all-all,500,481.82013000928646,2.37007143457266,cores,no,no
+(e),Every supported policy,"host CPU, backend server (jet2)",Istio ambient,all,A2all-all,1000,991.4560253438478,3.4792706982944215,cores,no,no
+(e),Every supported policy,"host CPU, backend server (jet2)",Istio ambient,all,A2all-all,1500,1482.1271975876743,5.728348653054005,cores,no,no
+(e),Every supported policy,"host CPU, backend server (jet2)",Istio ambient,all,A2all-all,2000,1981.7553274585225,7.558433927609853,cores,no,no
+(e),Every supported policy,"host CPU, backend server (jet2)",Istio ambient,all,A2all-all,2500,2448.095101646123,8.969101447406315,cores,no,no
+(e),Every supported policy,"host CPU, backend server (jet2)",Istio ambient,all,A2all-all,3000,2960.592641615328,10.2113644023355,cores,no,no
+(e),Every supported policy,"host CPU, backend server (jet2)",Istio ambient,all,A2all-all,3500,3452.488385388435,11.14221881504233,cores,no,no
+(e),Every supported policy,"host CPU, backend server (jet2)",Istio ambient,all,A2all-all,4000,3974.7656893023777,11.907015440286225,cores,no,no
+(e),Every supported policy,"host CPU, backend server (jet2)",Istio ambient,all,A2all-all,4500,4445.486449674146,12.483033991794729,cores,yes,no
+(e),Every supported policy,"host CPU, backend server (jet2)",Istio ambient,all,A2all-all,5000,4906.950022399185,12.947606419559575,cores,no,no
+(e),Every supported policy,"host CPU, backend server (jet2)",Istio ambient,all,A2all-all,5500,5407.281707370941,13.190567635732092,cores,no,no
+(e),Every supported policy,"host CPU, backend server (jet2)",Istio ambient,all,A2all-all,6000,5939.927272727273,13.794475159127714,cores,no,no
+(e),Every supported policy,"host CPU, backend server (jet2)",Istio ambient,all,A2all-all,6500,6462.571815863616,14.098295763530514,cores,yes,no
+(e),Every supported policy,"host CPU, backend server (jet2)",Istio ambient,all,A2all-all,7000,6918.856076123167,14.343204448259558,cores,yes,no
+(e),Every supported policy,"host CPU, backend server (jet2)",Istio ambient,all,A2all-all,7500,7465.8096961670735,14.638275082201734,cores,no,no
+(e),Every supported policy,"host CPU, backend server (jet2)",Istio ambient,all,A2all-all,8000,8008.151917029264,14.871424255346872,cores,yes,no
+(e),Every supported policy,"host CPU, backend server (jet2)",Istio ambient,all,A2all-all,8500,8456.970917041837,15.100051154574263,cores,no,no
+(e),Every supported policy,"host CPU, backend server (jet2)",Istio ambient,all,A2all-all,9000,8906.009677402486,15.324119613486834,cores,yes,no
+(e),Every supported policy,"host CPU, backend server (jet2)",Istio ambient,all,A2all-all,9500,9377.23249976315,15.406445461604944,cores,yes,no
+(e),Every supported policy,"host CPU, backend server (jet2)",Istio ambient,all,A2all-all,10000,9862.15447720128,15.460582495736679,cores,yes,no
+(e),Every supported policy,"host CPU, backend server (jet2)",Istio ambient,all,A2all-all,10500,10422.926432310365,15.562985428474489,cores,yes,no
+(e),Every supported policy,"host CPU, backend server (jet2)",Istio ambient,all,A2all-all,11000,10898.730918246372,15.627172861831298,cores,yes,no
+(e),Every supported policy,"host CPU, backend server (jet2)",Istio ambient,all,A2all-all,11500,11396.23616510405,15.652634822633948,cores,yes,no
+(e),Every supported policy,"host CPU, backend server (jet2)",Istio ambient,all,A2all-all,12000,11838.645344564919,15.701331220329507,cores,yes,no
+(e),Every supported policy,"host CPU, backend server (jet2)",Istio ambient,all,A2all-all,12500,12315.493440741739,15.732447579151268,cores,yes,no
+(e),Every supported policy,"host CPU, backend server (jet2)",Istio ambient,all,A2all-all,13000,12707.886469206038,15.76171695456659,cores,yes,no
+(e),Every supported policy,"host CPU, backend server (jet2)",Istio ambient,all,A2all-all,13500,13089.094142708826,15.744979596122404,cores,yes,no
+(e),Every supported policy,"host CPU, backend server (jet2)",Istio ambient,all,A2all-all,14000,13495.702146402044,15.76286319359562,cores,yes,no
+(f),Every supported policy,"host CPU, frontend server (jet1)",Istio ambient,all,A2all-all,100,102.03863044021561,0.26810336739134705,cores,no,no
+(f),Every supported policy,"host CPU, frontend server (jet1)",Istio ambient,all,A2all-all,250,253.0090360370013,0.44467786666666725,cores,no,no
+(f),Every supported policy,"host CPU, frontend server (jet1)",Istio ambient,all,A2all-all,500,481.82013000928646,0.6861398325941466,cores,no,no
+(f),Every supported policy,"host CPU, frontend server (jet1)",Istio ambient,all,A2all-all,1000,991.4560253438478,2.2974629875394275,cores,no,no
+(f),Every supported policy,"host CPU, frontend server (jet1)",Istio ambient,all,A2all-all,1500,1482.1271975876743,3.153598849572389,cores,no,no
+(f),Every supported policy,"host CPU, frontend server (jet1)",Istio ambient,all,A2all-all,2000,1981.7553274585225,4.068186972800311,cores,no,no
+(f),Every supported policy,"host CPU, frontend server (jet1)",Istio ambient,all,A2all-all,2500,2448.095101646123,4.995311303066616,cores,no,no
+(f),Every supported policy,"host CPU, frontend server (jet1)",Istio ambient,all,A2all-all,3000,2960.592641615328,5.930952217567359,cores,no,no
+(f),Every supported policy,"host CPU, frontend server (jet1)",Istio ambient,all,A2all-all,3500,3452.488385388435,6.735908678308653,cores,no,no
+(f),Every supported policy,"host CPU, frontend server (jet1)",Istio ambient,all,A2all-all,4000,3974.7656893023777,7.596445321929924,cores,no,no
+(f),Every supported policy,"host CPU, frontend server (jet1)",Istio ambient,all,A2all-all,4500,4445.486449674146,8.408179221482724,cores,yes,no
+(f),Every supported policy,"host CPU, frontend server (jet1)",Istio ambient,all,A2all-all,5000,4906.950022399185,9.226058943964372,cores,no,no
+(f),Every supported policy,"host CPU, frontend server (jet1)",Istio ambient,all,A2all-all,5500,5407.281707370941,9.701145599059243,cores,no,no
+(f),Every supported policy,"host CPU, frontend server (jet1)",Istio ambient,all,A2all-all,6000,5939.927272727273,11.069662025287368,cores,no,no
+(f),Every supported policy,"host CPU, frontend server (jet1)",Istio ambient,all,A2all-all,6500,6462.571815863616,11.371436404714075,cores,yes,no
+(f),Every supported policy,"host CPU, frontend server (jet1)",Istio ambient,all,A2all-all,7000,6918.856076123167,11.753176710518439,cores,yes,no
+(f),Every supported policy,"host CPU, frontend server (jet1)",Istio ambient,all,A2all-all,7500,7465.8096961670735,11.9707843731424,cores,no,no
+(f),Every supported policy,"host CPU, frontend server (jet1)",Istio ambient,all,A2all-all,8000,8008.151917029264,12.213612809307254,cores,yes,no
+(f),Every supported policy,"host CPU, frontend server (jet1)",Istio ambient,all,A2all-all,8500,8456.970917041837,12.3023373946317,cores,no,no
+(f),Every supported policy,"host CPU, frontend server (jet1)",Istio ambient,all,A2all-all,9000,8906.009677402486,12.70593718039928,cores,yes,no
+(f),Every supported policy,"host CPU, frontend server (jet1)",Istio ambient,all,A2all-all,9500,9377.23249976315,12.942168471616744,cores,yes,no
+(f),Every supported policy,"host CPU, frontend server (jet1)",Istio ambient,all,A2all-all,10000,9862.15447720128,13.014042667530072,cores,yes,no
+(f),Every supported policy,"host CPU, frontend server (jet1)",Istio ambient,all,A2all-all,10500,10422.926432310365,13.091443795065066,cores,yes,no
+(f),Every supported policy,"host CPU, frontend server (jet1)",Istio ambient,all,A2all-all,11000,10898.730918246372,13.013994523848487,cores,yes,no
+(f),Every supported policy,"host CPU, frontend server (jet1)",Istio ambient,all,A2all-all,11500,11396.23616510405,13.242662358346381,cores,yes,no
+(f),Every supported policy,"host CPU, frontend server (jet1)",Istio ambient,all,A2all-all,12000,11838.645344564919,12.882953863843577,cores,yes,no
+(f),Every supported policy,"host CPU, frontend server (jet1)",Istio ambient,all,A2all-all,12500,12315.493440741739,12.889864237229366,cores,yes,no
+(f),Every supported policy,"host CPU, frontend server (jet1)",Istio ambient,all,A2all-all,13000,12707.886469206038,12.829853804118342,cores,yes,no
+(f),Every supported policy,"host CPU, frontend server (jet1)",Istio ambient,all,A2all-all,13500,13089.094142708826,13.143624873965283,cores,yes,no
+(f),Every supported policy,"host CPU, frontend server (jet1)",Istio ambient,all,A2all-all,14000,13495.702146402044,13.062587661368589,cores,yes,no
+(g),Every supported policy,p50,Istio ambient,all,A2all-all,100,102.03863044021561,5.251,ms,no,no
+(g),Every supported policy,p50,Istio ambient,all,A2all-all,250,253.0090360370013,4.623,ms,no,no
+(g),Every supported policy,p50,Istio ambient,all,A2all-all,500,481.82013000928646,4.339,ms,no,no
+(g),Every supported policy,p50,Istio ambient,all,A2all-all,1000,991.4560253438478,4.679,ms,no,no
+(g),Every supported policy,p50,Istio ambient,all,A2all-all,1500,1482.1271975876743,4.787,ms,no,no
+(g),Every supported policy,p50,Istio ambient,all,A2all-all,2000,1981.7553274585225,4.931,ms,no,no
+(g),Every supported policy,p50,Istio ambient,all,A2all-all,2500,2448.095101646123,5.359,ms,no,no
+(g),Every supported policy,p50,Istio ambient,all,A2all-all,3000,2960.592641615328,5.759,ms,no,no
+(g),Every supported policy,p50,Istio ambient,all,A2all-all,3500,3452.488385388435,6.255,ms,no,no
+(g),Every supported policy,p50,Istio ambient,all,A2all-all,4000,3974.7656893023777,6.851,ms,no,no
+(g),Every supported policy,p50,Istio ambient,all,A2all-all,4500,4445.486449674146,7.515,ms,yes,no
+(g),Every supported policy,p50,Istio ambient,all,A2all-all,5000,4906.950022399185,8.287,ms,no,no
+(g),Every supported policy,p50,Istio ambient,all,A2all-all,5500,5407.281707370941,9.311,ms,no,no
+(g),Every supported policy,p50,Istio ambient,all,A2all-all,6000,5939.927272727273,11.975,ms,no,no
+(g),Every supported policy,p50,Istio ambient,all,A2all-all,6500,6462.571815863616,14.639,ms,yes,no
+(g),Every supported policy,p50,Istio ambient,all,A2all-all,7000,6918.856076123167,16.652333333333335,ms,yes,no
+(g),Every supported policy,p50,Istio ambient,all,A2all-all,7500,7465.8096961670735,20.591,ms,no,no
+(g),Every supported policy,p50,Istio ambient,all,A2all-all,8000,8008.151917029264,24.399,ms,yes,no
+(g),Every supported policy,p50,Istio ambient,all,A2all-all,8500,8456.970917041837,29.439,ms,no,no
+(g),Every supported policy,p50,Istio ambient,all,A2all-all,9000,8906.009677402486,36.75366666666667,ms,yes,no
+(g),Every supported policy,p50,Istio ambient,all,A2all-all,9500,9377.23249976315,41.01233333333334,ms,yes,no
+(g),Every supported policy,p50,Istio ambient,all,A2all-all,10000,9862.15447720128,50.345666666666666,ms,yes,no
+(g),Every supported policy,p50,Istio ambient,all,A2all-all,10500,10422.926432310365,63.31633333333334,ms,yes,no
+(g),Every supported policy,p50,Istio ambient,all,A2all-all,11000,10898.730918246372,86.79899999999999,ms,yes,no
+(g),Every supported policy,p50,Istio ambient,all,A2all-all,11500,11396.23616510405,102.42033333333332,ms,yes,no
+(g),Every supported policy,p50,Istio ambient,all,A2all-all,12000,11838.645344564919,185.57766666666666,ms,yes,no
+(g),Every supported policy,p50,Istio ambient,all,A2all-all,12500,12315.493440741739,254.84699999999998,ms,yes,no
+(g),Every supported policy,p50,Istio ambient,all,A2all-all,13000,12707.886469206038,387.07099999999997,ms,yes,no
+(g),Every supported policy,p50,Istio ambient,all,A2all-all,13500,13089.094142708826,424.447,ms,yes,no
+(g),Every supported policy,p50,Istio ambient,all,A2all-all,14000,13495.702146402044,593.7909999999999,ms,yes,yes
+(h),Every supported policy,p99,Istio ambient,all,A2all-all,100,102.03863044021561,9.503,ms,no,no
+(h),Every supported policy,p99,Istio ambient,all,A2all-all,250,253.0090360370013,8.927,ms,no,no
+(h),Every supported policy,p99,Istio ambient,all,A2all-all,500,481.82013000928646,7.751,ms,no,no
+(h),Every supported policy,p99,Istio ambient,all,A2all-all,1000,991.4560253438478,9.639,ms,no,no
+(h),Every supported policy,p99,Istio ambient,all,A2all-all,1500,1482.1271975876743,9.095,ms,no,no
+(h),Every supported policy,p99,Istio ambient,all,A2all-all,2000,1981.7553274585225,9.983,ms,no,no
+(h),Every supported policy,p99,Istio ambient,all,A2all-all,2500,2448.095101646123,11.479,ms,no,no
+(h),Every supported policy,p99,Istio ambient,all,A2all-all,3000,2960.592641615328,12.343,ms,no,no
+(h),Every supported policy,p99,Istio ambient,all,A2all-all,3500,3452.488385388435,12.807,ms,no,no
+(h),Every supported policy,p99,Istio ambient,all,A2all-all,4000,3974.7656893023777,15.079,ms,no,no
+(h),Every supported policy,p99,Istio ambient,all,A2all-all,4500,4445.486449674146,16.167,ms,yes,no
+(h),Every supported policy,p99,Istio ambient,all,A2all-all,5000,4906.950022399185,18.751,ms,no,no
+(h),Every supported policy,p99,Istio ambient,all,A2all-all,5500,5407.281707370941,24.815,ms,no,no
+(h),Every supported policy,p99,Istio ambient,all,A2all-all,6000,5939.927272727273,31.423,ms,no,no
+(h),Every supported policy,p99,Istio ambient,all,A2all-all,6500,6462.571815863616,41.695,ms,yes,no
+(h),Every supported policy,p99,Istio ambient,all,A2all-all,7000,6918.856076123167,45.833666666666666,ms,yes,no
+(h),Every supported policy,p99,Istio ambient,all,A2all-all,7500,7465.8096961670735,67.071,ms,no,no
+(h),Every supported policy,p99,Istio ambient,all,A2all-all,8000,8008.151917029264,82.687,ms,yes,no
+(h),Every supported policy,p99,Istio ambient,all,A2all-all,8500,8456.970917041837,97.663,ms,no,no
+(h),Every supported policy,p99,Istio ambient,all,A2all-all,9000,8906.009677402486,110.03633333333333,ms,yes,no
+(h),Every supported policy,p99,Istio ambient,all,A2all-all,9500,9377.23249976315,128.08433333333332,ms,yes,no
+(h),Every supported policy,p99,Istio ambient,all,A2all-all,10000,9862.15447720128,165.01233333333334,ms,yes,no
+(h),Every supported policy,p99,Istio ambient,all,A2all-all,10500,10422.926432310365,223.06033333333335,ms,yes,no
+(h),Every supported policy,p99,Istio ambient,all,A2all-all,11000,10898.730918246372,338.19633333333337,ms,yes,no
+(h),Every supported policy,p99,Istio ambient,all,A2all-all,11500,11396.23616510405,399.18833333333333,ms,yes,no
+(h),Every supported policy,p99,Istio ambient,all,A2all-all,12000,11838.645344564919,912.3829999999999,ms,yes,no
+(h),Every supported policy,p99,Istio ambient,all,A2all-all,12500,12315.493440741739,1360.895,ms,yes,yes
+(e),Every supported policy,"host CPU, backend server (jet2)",Cilium,all,C2all-all,100,102.18144167946015,0.6972456468718745,cores,no,no
+(e),Every supported policy,"host CPU, backend server (jet2)",Cilium,all,C2all-all,250,253.0090360370013,1.2572924007718058,cores,no,no
+(e),Every supported policy,"host CPU, backend server (jet2)",Cilium,all,C2all-all,500,482.2487320522895,2.0061388598175935,cores,no,no
+(e),Every supported policy,"host CPU, backend server (jet2)",Cilium,all,C2all-all,1000,985.8773019523234,3.718731621003108,cores,no,no
+(e),Every supported policy,"host CPU, backend server (jet2)",Cilium,all,C2all-all,1500,1482.8705973559647,5.469180527603725,cores,no,no
+(e),Every supported policy,"host CPU, backend server (jet2)",Cilium,all,C2all-all,2000,1988.7708043073922,7.0209158893138435,cores,no,no
+(e),Every supported policy,"host CPU, backend server (jet2)",Cilium,all,C2all-all,2500,2456.810752783321,8.35238784710104,cores,no,no
+(e),Every supported policy,"host CPU, backend server (jet2)",Cilium,all,C2all-all,3000,2963.356381949108,9.309726002568043,cores,no,no
+(e),Every supported policy,"host CPU, backend server (jet2)",Cilium,all,C2all-all,3500,3475.9496258525246,10.72168929436844,cores,no,no
+(e),Every supported policy,"host CPU, backend server (jet2)",Cilium,all,C2all-all,4000,3982.6757261163293,11.390687891646362,cores,no,no
+(e),Every supported policy,"host CPU, backend server (jet2)",Cilium,all,C2all-all,4500,4464.009990924037,12.042775290438573,cores,no,no
+(e),Every supported policy,"host CPU, backend server (jet2)",Cilium,all,C2all-all,5000,4933.041564507165,12.346575487869108,cores,no,no
+(e),Every supported policy,"host CPU, backend server (jet2)",Cilium,all,C2all-all,5500,5421.222208566251,12.794919719497713,cores,no,no
+(e),Every supported policy,"host CPU, backend server (jet2)",Cilium,all,C2all-all,6000,5972.29090909091,13.231334799999999,cores,no,no
+(e),Every supported policy,"host CPU, backend server (jet2)",Cilium,all,C2all-all,6500,6480.093080616036,13.675886895910681,cores,no,no
+(e),Every supported policy,"host CPU, backend server (jet2)",Cilium,all,C2all-all,7000,6962.976462499192,13.437595197125448,cores,yes,no
+(e),Every supported policy,"host CPU, backend server (jet2)",Cilium,all,C2all-all,7500,7514.336186068684,14.102051184344184,cores,no,no
+(e),Every supported policy,"host CPU, backend server (jet2)",Cilium,all,C2all-all,8000,8020.561226356419,14.4173428252391,cores,no,no
+(e),Every supported policy,"host CPU, backend server (jet2)",Cilium,all,C2all-all,8500,8492.396760836906,14.573867757127921,cores,no,no
+(e),Every supported policy,"host CPU, backend server (jet2)",Cilium,all,C2all-all,9000,8966.242757609094,14.252621453463172,cores,no,no
+(e),Every supported policy,"host CPU, backend server (jet2)",Cilium,all,C2all-all,9500,9446.780358718024,14.824031281187137,cores,no,no
+(e),Every supported policy,"host CPU, backend server (jet2)",Cilium,all,C2all-all,10000,9943.8268423765,14.893814155309745,cores,no,no
+(e),Every supported policy,"host CPU, backend server (jet2)",Cilium,all,C2all-all,10500,10476.501600467875,14.945626255608348,cores,no,no
+(e),Every supported policy,"host CPU, backend server (jet2)",Cilium,all,C2all-all,11000,10840.527268027914,14.409733924618527,cores,no,no
+(e),Every supported policy,"host CPU, backend server (jet2)",Cilium,all,C2all-all,11500,11022.459895666228,14.139702550565,cores,yes,no
+(e),Every supported policy,"host CPU, backend server (jet2)",Cilium,all,C2all-all,12000,11439.060755668474,14.258322903440963,cores,yes,no
+(e),Every supported policy,"host CPU, backend server (jet2)",Cilium,all,C2all-all,12500,11973.736924104163,14.559695488303861,cores,no,no
+(e),Every supported policy,"host CPU, backend server (jet2)",Cilium,all,C2all-all,13000,12177.409093258402,14.4853770944868,cores,yes,no
+(f),Every supported policy,"host CPU, frontend server (jet1)",Cilium,all,C2all-all,100,102.18144167946015,0.30294628493848585,cores,no,no
+(f),Every supported policy,"host CPU, frontend server (jet1)",Cilium,all,C2all-all,250,253.0090360370013,0.5289906841941812,cores,no,no
+(f),Every supported policy,"host CPU, frontend server (jet1)",Cilium,all,C2all-all,500,482.2487320522895,0.8083120861513972,cores,no,no
+(f),Every supported policy,"host CPU, frontend server (jet1)",Cilium,all,C2all-all,1000,985.8773019523234,1.4333374126418763,cores,no,no
+(f),Every supported policy,"host CPU, frontend server (jet1)",Cilium,all,C2all-all,1500,1482.8705973559647,2.0974031896029737,cores,no,no
+(f),Every supported policy,"host CPU, frontend server (jet1)",Cilium,all,C2all-all,2000,1988.7708043073922,2.68243771975316,cores,no,no
+(f),Every supported policy,"host CPU, frontend server (jet1)",Cilium,all,C2all-all,2500,2456.810752783321,3.302811138243019,cores,no,no
+(f),Every supported policy,"host CPU, frontend server (jet1)",Cilium,all,C2all-all,3000,2963.356381949108,3.908355624612527,cores,no,no
+(f),Every supported policy,"host CPU, frontend server (jet1)",Cilium,all,C2all-all,3500,3475.9496258525246,4.516073520832182,cores,no,no
+(f),Every supported policy,"host CPU, frontend server (jet1)",Cilium,all,C2all-all,4000,3982.6757261163293,5.069260985854498,cores,no,no
+(f),Every supported policy,"host CPU, frontend server (jet1)",Cilium,all,C2all-all,4500,4464.009990924037,5.691180979993671,cores,no,no
+(f),Every supported policy,"host CPU, frontend server (jet1)",Cilium,all,C2all-all,5000,4933.041564507165,6.2500990813404655,cores,no,no
+(f),Every supported policy,"host CPU, frontend server (jet1)",Cilium,all,C2all-all,5500,5421.222208566251,6.697789477232444,cores,no,no
+(f),Every supported policy,"host CPU, frontend server (jet1)",Cilium,all,C2all-all,6000,5972.29090909091,7.209254542278577,cores,no,no
+(f),Every supported policy,"host CPU, frontend server (jet1)",Cilium,all,C2all-all,6500,6480.093080616036,7.679532183154049,cores,no,no
+(f),Every supported policy,"host CPU, frontend server (jet1)",Cilium,all,C2all-all,7000,6962.976462499192,7.995643110846245,cores,yes,no
+(f),Every supported policy,"host CPU, frontend server (jet1)",Cilium,all,C2all-all,7500,7514.336186068684,8.306597552133034,cores,no,no
+(f),Every supported policy,"host CPU, frontend server (jet1)",Cilium,all,C2all-all,8000,8020.561226356419,8.65588819922184,cores,no,no
+(f),Every supported policy,"host CPU, frontend server (jet1)",Cilium,all,C2all-all,8500,8492.396760836906,8.908334739476832,cores,no,no
+(f),Every supported policy,"host CPU, frontend server (jet1)",Cilium,all,C2all-all,9000,8966.242757609094,9.170516701279688,cores,no,no
+(f),Every supported policy,"host CPU, frontend server (jet1)",Cilium,all,C2all-all,9500,9446.780358718024,9.350714961841842,cores,no,no
+(f),Every supported policy,"host CPU, frontend server (jet1)",Cilium,all,C2all-all,10000,9943.8268423765,9.510859339904746,cores,no,no
+(f),Every supported policy,"host CPU, frontend server (jet1)",Cilium,all,C2all-all,10500,10476.501600467875,9.617373942035638,cores,no,no
+(f),Every supported policy,"host CPU, frontend server (jet1)",Cilium,all,C2all-all,11000,10840.527268027914,9.281770413545157,cores,no,no
+(f),Every supported policy,"host CPU, frontend server (jet1)",Cilium,all,C2all-all,11500,11022.459895666228,8.728065770239846,cores,yes,no
+(f),Every supported policy,"host CPU, frontend server (jet1)",Cilium,all,C2all-all,12000,11439.060755668474,8.615028175353856,cores,yes,no
+(f),Every supported policy,"host CPU, frontend server (jet1)",Cilium,all,C2all-all,12500,11973.736924104163,8.76871032666762,cores,no,no
+(f),Every supported policy,"host CPU, frontend server (jet1)",Cilium,all,C2all-all,13000,12177.409093258402,8.472487586763005,cores,yes,no
+(g),Every supported policy,p50,Cilium,all,C2all-all,100,102.18144167946015,3.475,ms,no,no
+(g),Every supported policy,p50,Cilium,all,C2all-all,250,253.0090360370013,3.277,ms,no,no
+(g),Every supported policy,p50,Cilium,all,C2all-all,500,482.2487320522895,3.113,ms,no,no
+(g),Every supported policy,p50,Cilium,all,C2all-all,1000,985.8773019523234,3.115,ms,no,no
+(g),Every supported policy,p50,Cilium,all,C2all-all,1500,1482.8705973559647,3.257,ms,no,no
+(g),Every supported policy,p50,Cilium,all,C2all-all,2000,1988.7708043073922,3.341,ms,no,no
+(g),Every supported policy,p50,Cilium,all,C2all-all,2500,2456.810752783321,3.419,ms,no,no
+(g),Every supported policy,p50,Cilium,all,C2all-all,3000,2963.356381949108,3.5549999999999997,ms,no,no
+(g),Every supported policy,p50,Cilium,all,C2all-all,3500,3475.9496258525246,3.605,ms,no,no
+(g),Every supported policy,p50,Cilium,all,C2all-all,4000,3982.6757261163293,3.805,ms,no,no
+(g),Every supported policy,p50,Cilium,all,C2all-all,4500,4464.009990924037,4.079,ms,no,no
+(g),Every supported policy,p50,Cilium,all,C2all-all,5000,4933.041564507165,4.324333333333333,ms,no,no
+(g),Every supported policy,p50,Cilium,all,C2all-all,5500,5421.222208566251,5.007,ms,no,no
+(g),Every supported policy,p50,Cilium,all,C2all-all,6000,5972.29090909091,5.619,ms,no,no
+(g),Every supported policy,p50,Cilium,all,C2all-all,6500,6480.093080616036,6.323,ms,no,no
+(g),Every supported policy,p50,Cilium,all,C2all-all,7000,6962.976462499192,7.385666666666666,ms,yes,no
+(g),Every supported policy,p50,Cilium,all,C2all-all,7500,7514.336186068684,9.071,ms,no,no
+(g),Every supported policy,p50,Cilium,all,C2all-all,8000,8020.561226356419,10.695,ms,no,no
+(g),Every supported policy,p50,Cilium,all,C2all-all,8500,8492.396760836906,13.039,ms,no,no
+(g),Every supported policy,p50,Cilium,all,C2all-all,9000,8966.242757609094,15.639000000000001,ms,no,no
+(g),Every supported policy,p50,Cilium,all,C2all-all,9500,9446.780358718024,18.671,ms,no,no
+(g),Every supported policy,p50,Cilium,all,C2all-all,10000,9943.8268423765,21.023,ms,no,no
+(g),Every supported policy,p50,Cilium,all,C2all-all,10500,10476.501600467875,28.879,ms,no,no
+(g),Every supported policy,p50,Cilium,all,C2all-all,11000,10840.527268027914,159.30566666666667,ms,no,no
+(g),Every supported policy,p50,Cilium,all,C2all-all,11500,11022.459895666228,429.8016666666667,ms,yes,no
+(g),Every supported policy,p50,Cilium,all,C2all-all,12000,11439.060755668474,343.679,ms,yes,no
+(g),Every supported policy,p50,Cilium,all,C2all-all,12500,11973.736924104163,266.239,ms,no,no
+(g),Every supported policy,p50,Cilium,all,C2all-all,13000,12177.409093258402,475.647,ms,yes,no
+(h),Every supported policy,p99,Cilium,all,C2all-all,100,102.18144167946015,5.079,ms,no,no
+(h),Every supported policy,p99,Cilium,all,C2all-all,250,253.0090360370013,4.803,ms,no,no
+(h),Every supported policy,p99,Cilium,all,C2all-all,500,482.2487320522895,4.835,ms,no,no
+(h),Every supported policy,p99,Cilium,all,C2all-all,1000,985.8773019523234,5.583,ms,no,no
+(h),Every supported policy,p99,Cilium,all,C2all-all,1500,1482.8705973559647,6.491,ms,no,no
+(h),Every supported policy,p99,Cilium,all,C2all-all,2000,1988.7708043073922,6.755,ms,no,no
+(h),Every supported policy,p99,Cilium,all,C2all-all,2500,2456.810752783321,7.871,ms,no,no
+(h),Every supported policy,p99,Cilium,all,C2all-all,3000,2963.356381949108,8.121666666666666,ms,no,no
+(h),Every supported policy,p99,Cilium,all,C2all-all,3500,3475.9496258525246,8.359,ms,no,no
+(h),Every supported policy,p99,Cilium,all,C2all-all,4000,3982.6757261163293,9.799,ms,no,no
+(h),Every supported policy,p99,Cilium,all,C2all-all,4500,4464.009990924037,11.863,ms,no,no
+(h),Every supported policy,p99,Cilium,all,C2all-all,5000,4933.041564507165,12.519,ms,no,no
+(h),Every supported policy,p99,Cilium,all,C2all-all,5500,5421.222208566251,19.231,ms,no,no
+(h),Every supported policy,p99,Cilium,all,C2all-all,6000,5972.29090909091,21.199,ms,no,no
+(h),Every supported policy,p99,Cilium,all,C2all-all,6500,6480.093080616036,22.015,ms,no,no
+(h),Every supported policy,p99,Cilium,all,C2all-all,7000,6962.976462499192,28.87366666666667,ms,yes,no
+(h),Every supported policy,p99,Cilium,all,C2all-all,7500,7514.336186068684,36.671,ms,no,no
+(h),Every supported policy,p99,Cilium,all,C2all-all,8000,8020.561226356419,39.743,ms,no,no
+(h),Every supported policy,p99,Cilium,all,C2all-all,8500,8492.396760836906,47.487,ms,no,no
+(h),Every supported policy,p99,Cilium,all,C2all-all,9000,8966.242757609094,59.73233333333334,ms,no,no
+(h),Every supported policy,p99,Cilium,all,C2all-all,9500,9446.780358718024,68.287,ms,no,no
+(h),Every supported policy,p99,Cilium,all,C2all-all,10000,9943.8268423765,85.119,ms,no,no
+(h),Every supported policy,p99,Cilium,all,C2all-all,10500,10476.501600467875,117.567,ms,no,no
+(h),Every supported policy,p99,Cilium,all,C2all-all,11000,10840.527268027914,933.2043333333332,ms,no,no
+(h),Every supported policy,p99,Cilium,all,C2all-all,11500,11022.459895666228,3546.1110000000003,ms,yes,yes
